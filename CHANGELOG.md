@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kotlin: a connection that can't be established while the device has no network is now reported as `DeviceIsOfflineError` (`isDeviceOffline`), not `ConnectionError`, which said the site may be down. The executor already asked `NetworkAvailabilityProvider` after a DNS failure, but a connect can fail first, without a lookup: for example, a site addressed by IP fails in airplane mode with "Network is unreachable".
 - The Kotlin `WpRequestExecutor` no longer makes `WpApiClient.request` throw an `InternalException` for a header value with non-ASCII characters. It now sends the value as UTF-8, as reqwest does.
 - Cancelling the Kotlin coroutine that made a request now cancels the HTTP request. Before, the caller stopped waiting, but the Kotlin `WpRequestExecutor` kept the request running until the server answered, so a cancelled media upload kept sending the file.
 - `site_icons` and `preferred_site_icon` now treat whitespace in an icon address the way a browser does: only ASCII whitespace is stripped from the ends, so an address starting with a no-break space is no longer read as root-relative. An HTML icon link inside an SVG `<foreignObject>` is no longer skipped when an SVG element named `template` contains it.
