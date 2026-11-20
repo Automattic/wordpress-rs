@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Kotlin `WpRequestExecutor` no longer makes `WpApiClient.request` throw an `InternalException` when it's asked to request an address that isn't `http` or `https`, such as a `file:` API root. OkHttp refuses those addresses, and its `IllegalArgumentException` escaped the executor. The request now fails with `GenericError`, as it does with reqwest.
 
+### Security
+
+- Kotlin: `DebugMiddleware` no longer prints credentials. It prints `<redacted>` in place of the value of the `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-WP-Nonce` headers (keeping an `Authorization` scheme such as `Bearer`), on requests and responses, redacts secret query values in the URL, and redacts secret members such as `access_token` and `password` in a JSON response body.
+
 ## [0.11.1] - 2026-11-18
 
 ### Fixed
