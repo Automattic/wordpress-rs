@@ -1,3 +1,8 @@
+-- Every date is ISO 8601 in UTC with milliseconds, such as
+-- 2026-11-29T10:30:00.123Z, as SQLite's strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+-- writes it. Dates sort in date order as text. The one exception is
+-- `publish_date`, which is in the site's timezone, as WordPress's `date` is.
+
 -- A working copy: the user's version of a post or page. Its fields live in
 -- its versions. Each row has one row in `working_copy_remote_targets`, and at
 -- least one version. The repository writes them in one transaction.
@@ -153,9 +158,9 @@ CREATE TABLE `working_copy_remote_targets` (
   -- NULL: the working copy is a new post that isn't on the server yet
   `remote_post_id` INTEGER,
   -- The base version: the remote post's `modified_gmt` when the working copy
-  -- was created from it, or the one its last recorded push returned. A Unix
-  -- timestamp in seconds, set exactly when `remote_post_id` is.
-  `base_modified_gmt` INTEGER,
+  -- was created from it, or the one its last recorded push returned. Set
+  -- exactly when `remote_post_id` is.
+  `base_modified_gmt` TEXT,
 
   CHECK ((`remote_post_id` IS NULL) = (`base_modified_gmt` IS NULL)),
 
@@ -199,12 +204,11 @@ CREATE TABLE `editing_sessions` (
   -- Recorded as given. NULL: not given
   `identity` TEXT,
 
-  -- Unix timestamps in seconds
-  `started_at` INTEGER NOT NULL,
+  `started_at` TEXT NOT NULL,
   -- NULL: no change has been recorded in the session
-  `last_recorded_at` INTEGER,
+  `last_recorded_at` TEXT,
   -- For an abandoned session, when a later run found it not ended
-  `ended_at` INTEGER,
+  `ended_at` TEXT,
   -- 'normal', or 'abandoned' when a later run of its client found it not
   -- ended. Set exactly when `ended_at` is
   `ending` TEXT CHECK (`ending` IN ('normal', 'abandoned')),
@@ -237,8 +241,8 @@ CREATE TABLE `editing_session_requests` (
   `request_headers` TEXT NOT NULL CHECK (json_valid(`request_headers`) AND json_type(`request_headers`) = 'object'),
   -- NULL: the request had no body
   `request_body` BLOB,
-  -- Unix timestamp in seconds, when wordpress-rs recorded the report
-  `sent_at` INTEGER NOT NULL,
+  -- When wordpress-rs recorded that it was sent
+  `sent_at` TEXT NOT NULL,
 
   -- Set once the response arrives
   `status_code` INTEGER,
@@ -247,8 +251,8 @@ CREATE TABLE `editing_session_requests` (
   `response_body` BLOB,
   -- Set when the request failed without a response
   `failure` TEXT,
-  -- Unix timestamp in seconds, when wordpress-rs recorded the response or the failure
-  `completed_at` INTEGER,
+  -- When wordpress-rs recorded the response or the failure
+  `completed_at` TEXT,
 
   CHECK (`status_code` IS NULL OR `failure` IS NULL),
   CHECK ((`status_code` IS NULL) = (`response_headers` IS NULL)),

@@ -3,6 +3,7 @@
 
 use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use uuid::Uuid;
+use wp_api::date::WpGmtDateTime;
 
 use crate::db_types::editing_session::EditingSessionId;
 
@@ -41,6 +42,6 @@ pub struct WorkingCopyVersion {
     pub parent: Option<WorkingCopyVersionId>,
     /// The editing session the version was saved in.
     pub session_id: EditingSessionId,
-    /// When the version was saved, as an ISO 8601 UTC timestamp.
-    pub created_at: String,
+    /// When the version was saved.
+    pub created_at: WpGmtDateTime,
 }

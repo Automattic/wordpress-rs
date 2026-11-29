@@ -257,7 +257,7 @@ pub struct WorkingCopyVersion {
     /// `None` for the working copy's first version.
     pub parent: Option<WorkingCopyVersionId>,
     pub session_id: EditingSessionId,
-    pub created_at: String,
+    pub created_at: WpGmtDateTime,
 }
 
 pub fn read_working_copy_versions(&self, id: WorkingCopyId) -> Result<Vec<WorkingCopyVersion>>;

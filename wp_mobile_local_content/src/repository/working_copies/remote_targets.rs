@@ -13,7 +13,7 @@ use super::{
 use crate::{
     LocalContentError,
     db_types::{
-        working_copy::{WorkingCopyId, WorkingCopyKind, date_from_timestamp},
+        working_copy::{WorkingCopyId, WorkingCopyKind, date_from_text, date_to_text},
         working_copy_remote_target::{
             RemotePostReference, SiteIdentity, WorkingCopyRemoteTarget,
             WorkingCopyRemoteTargetColumn,
@@ -38,7 +38,7 @@ pub(super) fn insert_remote_target(
         remote_target.remote_post.map(|remote| remote.post_id.0),
         remote_target
             .remote_post
-            .map(|remote| remote.base_modified_gmt.0.timestamp()),
+            .map(|remote| date_to_text(&remote.base_modified_gmt)),
     ]);
     match remote_target.remote_post {
         Some(remote_post) => remote_post_conflict(result, remote_post.post_id),
@@ -84,12 +84,12 @@ pub(super) fn select_remote_target(
 
         let site_rowid: i64 = row.get_column(SiteRowid)?;
         let remote_post_id: Option<i64> = row.get_column(RemotePostId)?;
-        let base_modified_gmt: Option<i64> = row.get_column(BaseModifiedGmt)?;
+        let base_modified_gmt: Option<String> = row.get_column(BaseModifiedGmt)?;
         let remote_post = match (remote_post_id, base_modified_gmt) {
-            (Some(post_id), Some(seconds)) => Some(RemotePostReference {
+            (Some(post_id), Some(text)) => Some(RemotePostReference {
                 post_id: PostId(post_id),
-                base_modified_gmt: date_from_timestamp(seconds)
-                    .map_err(|e| conversion_error(BaseModifiedGmt, Type::Integer, e))?,
+                base_modified_gmt: date_from_text(&text)
+                    .map_err(|e| conversion_error(BaseModifiedGmt, Type::Text, e))?,
             }),
             (None, None) => None,
             _ => {
@@ -144,7 +144,7 @@ pub(super) fn record_push(
     ))?;
     let result = update.execute(rusqlite::params![
         remote_post.post_id.0,
-        remote_post.base_modified_gmt.0.timestamp(),
+        date_to_text(&remote_post.base_modified_gmt),
         rowid,
     ]);
     remote_post_conflict(result, remote_post.post_id)?;

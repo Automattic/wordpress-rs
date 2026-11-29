@@ -6,7 +6,7 @@ use crate::{
     MIGRATIONS,
     db_types::{
         editing_session::{ActivitySource, EditingSessionId, EditorName},
-        working_copy::{StatusSetting, WorkingCopyId, date_from_timestamp},
+        working_copy::{StatusSetting, WorkingCopyId},
         working_copy_version::WorkingCopyVersion,
     },
 };
@@ -42,7 +42,9 @@ fn migrated_connection() -> Connection {
 }
 
 fn date(seconds: i64) -> WpGmtDateTime {
-    date_from_timestamp(seconds).expect("Timestamp should be in range")
+    WpGmtDateTime(
+        chrono::DateTime::from_timestamp(seconds, 0).expect("Timestamp should be in range"),
+    )
 }
 
 fn common(title: &str) -> WorkingCopyCommonFields {

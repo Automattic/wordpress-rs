@@ -184,3 +184,34 @@ fn test_relationships_are_deleted_with_their_working_copy_and_not_without_one() 
         assert_eq!(count_rows(&conn, table), 0, "{table} should be empty");
     }
 }
+
+/// Dates are stored as the cache stores them: ISO 8601 in UTC, with
+/// milliseconds, so they sort in date order as text.
+#[test]
+fn test_dates_are_stored_as_utc_text_with_milliseconds() {
+    let mut conn = migrated_connection();
+    insert_post(
+        &mut conn,
+        &simple_post("Title"),
+        &wordpress_com_target_editing(99),
+    );
+
+    let base: String = conn
+        .query_row(
+            &format!("SELECT base_modified_gmt FROM {REMOTE_TARGETS}"),
+            [],
+            |row| row.get(0),
+        )
+        .expect("Select should succeed");
+    let created: String = conn
+        .query_row(&format!("SELECT created_at FROM {VERSIONS}"), [], |row| {
+            row.get(0)
+        })
+        .expect("Select should succeed");
+
+    assert_eq!(base, "2023-11-14T22:13:20.000Z");
+    assert!(
+        created.len() == "2023-11-14T22:13:20.000Z".len() && created.ends_with('Z'),
+        "{created}"
+    );
+}

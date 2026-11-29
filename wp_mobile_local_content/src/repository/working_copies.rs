@@ -1,6 +1,7 @@
 use rusqlite::types::{FromSqlError, Type};
 use rusqlite::{OptionalExtension, Row};
 use wp_api::{
+    date::WpGmtDateTime,
     posts::{PostCommentStatus, PostFormat, PostId, PostPingStatus},
     users::UserId,
 };
@@ -15,8 +16,8 @@ use crate::{
             FeaturedImage, FieldSetColumn, PageFieldsColumn, PageWorkingCopy,
             PageWorkingCopyFields, PostFieldsColumn, PostWorkingCopy, PostWorkingCopyFields,
             PublishDate, StatusSetting, WorkingCopyCommonFields, WorkingCopyId, WorkingCopyKind,
-            additional_fields_from_json, additional_fields_to_json, meta_from_json, meta_to_json,
-            term_ids_from_json, term_ids_to_json,
+            additional_fields_from_json, additional_fields_to_json, date_from_text, meta_from_json,
+            meta_to_json, term_ids_from_json, term_ids_to_json,
         },
         working_copy_remote_target::{RemotePostReference, SiteIdentity, WorkingCopyRemoteTarget},
         working_copy_version::{WorkingCopyVersion, WorkingCopyVersionId},
@@ -377,7 +378,7 @@ impl WorkingCopyRepository {
                     id: row.get(0)?,
                     parent: row.get(1)?,
                     session_id: row.get(2)?,
-                    created_at: row.get(3)?,
+                    created_at: date_at(row, 3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -500,7 +501,7 @@ const NEWEST_VERSION_FIRST: &str = "(SELECT MAX(v.rowid) FROM working_copy_versi
 struct WorkingCopyRow {
     rowid: i64,
     id: WorkingCopyId,
-    created_at: String,
+    created_at: WpGmtDateTime,
 }
 
 /// The rows a version refers to.
@@ -508,7 +509,7 @@ struct VersionRows {
     rowid: i64,
     content_rowid: i64,
     field_set_rowid: i64,
-    created_at: String,
+    created_at: WpGmtDateTime,
 }
 
 /// What a save changes, compared with the version it's made from.
@@ -706,7 +707,7 @@ fn select_working_copy_row(
             Ok(WorkingCopyRow {
                 rowid: row.get(0)?,
                 id: row.get(1)?,
-                created_at: row.get(2)?,
+                created_at: date_at(row, 2)?,
             })
         })
         .optional()?)
@@ -745,7 +746,7 @@ fn version_rows_from_row(row: &Row) -> rusqlite::Result<VersionRows> {
         rowid: row.get(0)?,
         content_rowid: row.get(1)?,
         field_set_rowid: row.get(2)?,
-        created_at: row.get(3)?,
+        created_at: date_at(row, 3)?,
     })
 }
 
@@ -902,6 +903,13 @@ fn common_from_row(row: &Row, content: String) -> rusqlite::Result<WorkingCopyCo
         template: row.get_column(C::Template)?,
         menu_order: row.get_column(C::MenuOrder)?,
     })
+}
+
+/// A date stored as `date_to_text` writes it, at column `index`.
+fn date_at(row: &Row, index: usize) -> rusqlite::Result<WpGmtDateTime> {
+    let text: String = row.get(index)?;
+    date_from_text(&text)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(e)))
 }
 
 fn conversion_error(

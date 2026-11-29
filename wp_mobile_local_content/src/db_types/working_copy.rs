@@ -156,11 +156,11 @@ pub struct PostWorkingCopy {
     pub id: WorkingCopyId,
     pub fields: PostWorkingCopyFields,
     pub remote_target: WorkingCopyRemoteTarget,
-    /// When the working copy was created, as an ISO 8601 UTC timestamp.
-    pub created_at: String,
-    /// When its newest version was saved, as an ISO 8601 UTC timestamp. Until
-    /// a save changes something, it's the same as `created_at`.
-    pub updated_at: String,
+    /// When the working copy was created.
+    pub created_at: WpGmtDateTime,
+    /// When its newest version was saved. Until a save changes something,
+    /// it's the same as `created_at`.
+    pub updated_at: WpGmtDateTime,
 }
 
 /// A stored page working copy: the user's version of a page, and where pushing
@@ -170,11 +170,11 @@ pub struct PageWorkingCopy {
     pub id: WorkingCopyId,
     pub fields: PageWorkingCopyFields,
     pub remote_target: WorkingCopyRemoteTarget,
-    /// When the working copy was created, as an ISO 8601 UTC timestamp.
-    pub created_at: String,
-    /// When its newest version was saved, as an ISO 8601 UTC timestamp. Until
-    /// a save changes something, it's the same as `created_at`.
-    pub updated_at: String,
+    /// When the working copy was created.
+    pub created_at: WpGmtDateTime,
+    /// When its newest version was saved. Until a save changes something,
+    /// it's the same as `created_at`.
+    pub updated_at: WpGmtDateTime,
 }
 
 /// The kind of a working copy, stored in `working_copies.kind`.
@@ -324,10 +324,18 @@ impl FeaturedImage {
     }
 }
 
-pub(crate) fn date_from_timestamp(seconds: i64) -> Result<WpGmtDateTime, FromSqlError> {
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(WpGmtDateTime)
-        .ok_or_else(|| FromSqlError::Other(format!("Timestamp out of range: {seconds}").into()))
+/// A date as stored: ISO 8601 in UTC, with milliseconds, such as
+/// `2026-11-29T10:30:00.123Z`, as the cache stores its dates. It sorts in date
+/// order, and SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` writes the same
+/// format.
+pub(crate) fn date_to_text(date: &WpGmtDateTime) -> String {
+    date.0.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// Reads a date written by [`date_to_text`] or by SQLite's `strftime`.
+pub(crate) fn date_from_text(text: &str) -> Result<WpGmtDateTime, FromSqlError> {
+    text.parse::<WpGmtDateTime>()
+        .map_err(|e| FromSqlError::Other(format!("Invalid date {text:?}: {e}").into()))
 }
 
 /// Column indexes for the working_copy_field_sets table.

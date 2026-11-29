@@ -10,7 +10,7 @@ use crate::{
             ActivitySource, EditingSession, EditingSessionId, SessionEnd, SessionRequest,
             SessionRequestOutcome, SessionRequestRecord, SessionResponse, current_run,
         },
-        working_copy::{WorkingCopyId, date_from_timestamp},
+        working_copy::{WorkingCopyId, date_from_text},
     },
     repository::QueryExecutor,
 };
@@ -19,8 +19,8 @@ const EDITING_SESSIONS: &str = "editing_sessions";
 const REQUESTS: &str = "editing_session_requests";
 const WORKING_COPIES: &str = "working_copies";
 
-/// The current time as a Unix timestamp in seconds, in SQL.
-const NOW: &str = "CAST(strftime('%s', 'now') AS INTEGER)";
+/// The current time in SQL, stored as `date_to_text` writes dates.
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// The `uuid` of the newest version of the working copy `w`, in SQL, or NULL
 /// if it has none yet.
@@ -343,10 +343,10 @@ const SELECT_REQUESTS: &str = "
     JOIN editing_sessions s ON s.rowid = r.session_rowid";
 
 fn date_at(row: &Row, index: usize) -> rusqlite::Result<Option<WpGmtDateTime>> {
-    row.get::<_, Option<i64>>(index)?
-        .map(|seconds| {
-            date_from_timestamp(seconds).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(index, Type::Integer, Box::new(e))
+    row.get::<_, Option<String>>(index)?
+        .map(|text| {
+            date_from_text(&text).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(e))
             })
         })
         .transpose()
