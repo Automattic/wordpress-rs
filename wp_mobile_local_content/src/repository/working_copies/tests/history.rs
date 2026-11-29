@@ -113,7 +113,9 @@ fn test_a_version_records_the_session_it_was_made_in() {
         .insert(
             &conn,
             &id,
-            &ActivitySource::Editor { name: None },
+            &ActivitySource::Editor {
+                name: EditorName::GutenbergKit,
+            },
             CLIENT,
             None,
         )

@@ -141,7 +141,7 @@ The app implements the editor protocol's listener by calling the session protoco
 
 ```kotlin
 // Opening a post starts an editing session in the editor.
-val session = postEditorService.openPost(postId = postId, editorName = "GutenbergKit", identity = identity)
+val session = postEditorService.openPost(postId = postId, editor = EditorName.GutenbergKit, identity = identity)
 val editorPost = session.editorPost()      // the working copy, as the latest post
 val gutenbergView = GutenbergView(configuration.withPost(editorPost), /* ... */)
 
@@ -173,14 +173,14 @@ The proposal adds `PostEditorService` beside it. Opening a post returns a `PostE
 
 ```rust
 impl PostEditorService {
-    /// Start an editing session for a post from the server, in the editor
-    /// named `editor_name`. Uses the post's working copy if it has one,
-    /// otherwise creates one from the post in the cache, fetching it if
-    /// needed. `identity` is recorded on the session as given.
-    pub async fn open_post(&self, post_id: PostId, editor_name: Option<String>, identity: Option<String>) -> Result<PostEditorSession>;
+    /// Start an editing session for a post from the server, in `editor`.
+    /// Uses the post's working copy if it has one, otherwise creates one from
+    /// the post in the cache, fetching it if needed. `identity` is recorded
+    /// on the session as given.
+    pub async fn open_post(&self, post_id: PostId, editor: EditorName, identity: Option<String>) -> Result<PostEditorSession>;
 
     /// Start an editing session for a new post: a working copy with no remote post.
-    pub fn open_new_post(&self, editor_name: Option<String>, identity: Option<String>) -> Result<PostEditorSession>;
+    pub fn open_new_post(&self, editor: EditorName, identity: Option<String>) -> Result<PostEditorSession>;
 
     /// Send a working copy to the server, when the app asks, in a one-off
     /// session named `push`, so its requests are logged. Not for use while
@@ -293,11 +293,20 @@ pub struct EditingSession {
     pub end: Option<SessionEnd>,
 }
 
-/// An editor or the app, each with an optional name, such as
-/// `Editor { name: "GutenbergKit" }` or `App { name: "post-settings" }`.
+/// An editor, or the app with an optional name of its own, such as
+/// `App { name: "post-settings" }`.
 pub enum ActivitySource {
-    Editor { name: Option<String> },
+    Editor { name: EditorName },
     App { name: Option<String> },
+}
+
+/// The editors wordpress-rs knows by name, so every app records them the
+/// same way. `Custom` covers the others.
+pub enum EditorName {
+    GutenbergKit,
+    GutenbergMobile,
+    Aztec,
+    Custom { name: String },
 }
 
 pub enum SessionEnd {

@@ -22,7 +22,7 @@ use wp_mobile_integration_tests::*;
 use wp_mobile_local_content::{
     WpLocalContentStore,
     db_types::{
-        editing_session::{SessionRequest, SessionResponse},
+        editing_session::{EditorName, SessionRequest, SessionResponse},
         working_copy::{PostWorkingCopyFields, PublishDate},
         working_copy_remote_target::SiteIdentity,
     },
@@ -248,7 +248,7 @@ async fn test_editor_save_is_recorded_and_its_response_becomes_the_base_version(
     ));
     let session = service
         .clone()
-        .open_post(post_id, None, None)
+        .open_post(post_id, EditorName::GutenbergKit, None)
         .await
         .expect("Opening the post should succeed");
 
@@ -296,7 +296,7 @@ async fn test_new_post_the_editor_creates_becomes_the_working_copy_remote_post()
     ));
     let session = service
         .clone()
-        .open_new_post(None, None)
+        .open_new_post(EditorName::GutenbergKit, None)
         .expect("Opening a new post should succeed");
     session
         .record_change(
@@ -357,7 +357,7 @@ async fn test_editor_date_is_pushed_in_the_site_timezone_and_null_floats_it() {
     ));
     let session = service
         .clone()
-        .open_post(post_id, None, None)
+        .open_post(post_id, EditorName::GutenbergKit, None)
         .await
         .expect("Opening the post should succeed");
     let change_date_and_push = |date: Value| {
@@ -419,7 +419,7 @@ async fn test_push_matching_the_server_is_not_a_conflict() {
     ));
     let session = service
         .clone()
-        .open_post(post_id, None, None)
+        .open_post(post_id, EditorName::GutenbergKit, None)
         .await
         .expect("Opening the post should succeed");
 

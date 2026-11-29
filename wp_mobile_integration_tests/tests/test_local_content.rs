@@ -14,7 +14,7 @@ use wp_mobile::service::local_content::LocalContentService;
 use wp_mobile_local_content::{
     LocalContentError, WpLocalContentStore,
     db_types::{
-        editing_session::{ActivitySource, SessionRequest},
+        editing_session::{ActivitySource, EditorName, SessionRequest},
         working_copy::{
             FeaturedImage, PageWorkingCopyFields, PostWorkingCopyFields, PublishDate,
             StatusSetting, WorkingCopyCommonFields, WorkingCopyId,
@@ -25,7 +25,7 @@ use wp_mobile_local_content::{
 
 fn editor() -> ActivitySource {
     ActivitySource::Editor {
-        name: Some("GutenbergKit".to_string()),
+        name: EditorName::GutenbergKit,
     }
 }
 

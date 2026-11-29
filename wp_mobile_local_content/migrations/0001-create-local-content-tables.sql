@@ -181,8 +181,8 @@ CREATE TABLE `editing_sessions` (
   -- Where the work happens: 'editor' for an editor, 'app' for the app itself
   `source` TEXT NOT NULL CHECK (`source` IN ('editor', 'app')),
   -- Which editor or part of the app, such as GutenbergKit or post-settings.
-  -- NULL: not given
-  `source_name` TEXT,
+  -- Always set for an editor. NULL: an app source without a name
+  `source_name` TEXT CHECK (`source` <> 'editor' OR `source_name` IS NOT NULL),
 
   -- The client that opened the session, such as the app or one of its
   -- extensions, as the client names itself
@@ -227,8 +227,8 @@ CREATE TABLE `editing_session_requests` (
 
   -- Who sent it: 'editor' or 'app', as for a session's `source`
   `source` TEXT NOT NULL CHECK (`source` IN ('editor', 'app')),
-  -- NULL: not given
-  `source_name` TEXT,
+  -- As for a session's `source_name`
+  `source_name` TEXT CHECK (`source` <> 'editor' OR `source_name` IS NOT NULL),
 
   `method` TEXT NOT NULL,
   -- The REST API path with its query, as the editor sent it

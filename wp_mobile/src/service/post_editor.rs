@@ -35,7 +35,8 @@ use wp_mobile_local_content::{
     LocalContentError,
     db_types::{
         editing_session::{
-            ActivitySource, EditingSessionId, SessionRequest, SessionRequestRecord, SessionResponse,
+            ActivitySource, EditingSessionId, EditorName, SessionRequest, SessionRequestRecord,
+            SessionResponse,
         },
         working_copy::{
             FeaturedImage, PostWorkingCopy, PostWorkingCopyFields, PublishDate, StatusSetting,
@@ -172,8 +173,8 @@ impl PostEditorService {
         )
     }
 
-    /// Start an editing session for post `post_id` from the server, in the
-    /// editor named `editor_name`, such as GutenbergKit.
+    /// Start an editing session for post `post_id` from the server, in
+    /// `editor`.
     ///
     /// Uses the post's working copy if it has one. Otherwise creates one from
     /// the post in the cache, fetching the post if the cache doesn't have it.
@@ -184,7 +185,7 @@ impl PostEditorService {
     pub async fn open_post(
         self: Arc<Self>,
         post_id: PostId,
-        editor_name: Option<String>,
+        editor: EditorName,
         identity: Option<String>,
     ) -> Result<Arc<PostEditorSession>, PostEditorError> {
         let working_copy = match self
@@ -210,20 +211,20 @@ impl PostEditorService {
         };
         self.start_session(
             working_copy.id,
-            ActivitySource::Editor { name: editor_name },
+            ActivitySource::Editor { name: editor },
             identity,
         )
     }
 
-    /// Start an editing session for a new post, in the editor named
-    /// `editor_name`: a working copy with no remote post. The editor creates
+    /// Start an editing session for a new post, in `editor`: a working copy
+    /// with no remote post. The editor creates
     /// the post on the server when it first saves it, and reporting that save
     /// links the working copy to the new post.
     ///
     /// `identity` is recorded as `open_post` records it.
     pub fn open_new_post(
         self: Arc<Self>,
-        editor_name: Option<String>,
+        editor: EditorName,
         identity: Option<String>,
     ) -> Result<Arc<PostEditorSession>, PostEditorError> {
         let working_copy = self.local_content.create_post_working_copy(
@@ -235,7 +236,7 @@ impl PostEditorService {
         )?;
         self.start_session(
             working_copy.id,
-            ActivitySource::Editor { name: editor_name },
+            ActivitySource::Editor { name: editor },
             identity,
         )
     }

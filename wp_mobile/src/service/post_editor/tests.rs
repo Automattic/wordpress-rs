@@ -25,7 +25,7 @@ use wp_mobile_cache::{
 };
 use wp_mobile_local_content::{
     WpLocalContentStore,
-    db_types::editing_session::{ActivitySource, SessionEnd, SessionRequestOutcome},
+    db_types::editing_session::{ActivitySource, EditorName, SessionEnd, SessionRequestOutcome},
 };
 use wp_mobile_sqlite::MigrationManager;
 
@@ -303,7 +303,7 @@ async fn open_post_42(ctx: &Context) -> Arc<PostEditorSession> {
         .clone()
         .open_post(
             PostId(42),
-            Some("GutenbergKit".to_string()),
+            EditorName::GutenbergKit,
             Some("identity-hash".to_string()),
         )
         .await
@@ -355,7 +355,7 @@ async fn test_a_new_post_opens_without_an_id() {
     let session = ctx
         .service
         .clone()
-        .open_new_post(None, None)
+        .open_new_post(EditorName::GutenbergKit, None)
         .expect("Opening should succeed");
 
     let editor_post = session.editor_post().expect("Reading should succeed");
@@ -445,7 +445,7 @@ async fn test_a_new_post_the_editor_creates_becomes_the_working_copy_remote_post
     let session = ctx
         .service
         .clone()
-        .open_new_post(None, None)
+        .open_new_post(EditorName::GutenbergKit, None)
         .expect("Opening should succeed");
 
     report(

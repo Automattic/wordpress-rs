@@ -37,11 +37,26 @@ impl FromSql for EditingSessionId {
 /// Where a session's work happens, or who sent a request in it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ActivitySource {
-    /// An editor, such as GutenbergKit, named by `name` if given.
-    Editor { name: Option<String> },
+    /// An editor.
+    Editor { name: EditorName },
     /// The app itself, such as one of its screens, or wordpress-rs working
     /// for it, named by `name` if given.
     App { name: Option<String> },
+}
+
+/// Which editor a session's work happens in.
+///
+/// It's stored as text. A `Custom` name that one of the other variants has,
+/// such as `Aztec`, is stored as that variant, so it reads back as it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum EditorName {
+    GutenbergKit,
+    GutenbergMobile,
+    Aztec,
+    /// An editor the other variants don't cover.
+    Custom {
+        name: String,
+    },
 }
 
 /// How a session ended.
@@ -145,14 +160,16 @@ impl ActivitySource {
     /// The `source` and `source_name` column values.
     pub(crate) fn to_columns(&self) -> (&'static str, Option<&str>) {
         match self {
-            Self::Editor { name } => ("editor", name.as_deref()),
+            Self::Editor { name } => ("editor", Some(name.as_str())),
             Self::App { name } => ("app", name.as_deref()),
         }
     }
 
     pub(crate) fn from_columns(source: &str, name: Option<String>) -> Option<Self> {
         match source {
-            "editor" => Some(Self::Editor { name }),
+            "editor" => Some(Self::Editor {
+                name: EditorName::from_stored(name?),
+            }),
             "app" => Some(Self::App { name }),
             _ => None,
         }
@@ -164,4 +181,25 @@ impl ActivitySource {
 pub(crate) fn current_run() -> &'static str {
     static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     RUN.get_or_init(|| Uuid::new_v4().hyphenated().to_string())
+}
+
+impl EditorName {
+    /// The name as stored.
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::GutenbergKit => "GutenbergKit",
+            Self::GutenbergMobile => "GutenbergMobile",
+            Self::Aztec => "Aztec",
+            Self::Custom { name } => name,
+        }
+    }
+
+    pub(crate) fn from_stored(name: String) -> Self {
+        match name.as_str() {
+            "GutenbergKit" => Self::GutenbergKit,
+            "GutenbergMobile" => Self::GutenbergMobile,
+            "Aztec" => Self::Aztec,
+            _ => Self::Custom { name },
+        }
+    }
 }

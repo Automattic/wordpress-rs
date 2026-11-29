@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     MIGRATIONS,
     db_types::{
-        editing_session::{ActivitySource, EditingSessionId},
+        editing_session::{ActivitySource, EditingSessionId, EditorName},
         working_copy::{StatusSetting, WorkingCopyId, date_from_timestamp},
         working_copy_version::WorkingCopyVersion,
     },

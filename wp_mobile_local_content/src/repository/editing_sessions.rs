@@ -491,6 +491,7 @@ mod tests {
     use super::*;
     use crate::{
         MIGRATIONS,
+        db_types::editing_session::EditorName,
         db_types::{
             working_copy::{
                 FeaturedImage, PostWorkingCopyFields, PublishDate, StatusSetting,
@@ -513,7 +514,7 @@ mod tests {
 
     fn editor() -> ActivitySource {
         ActivitySource::Editor {
-            name: Some("GutenbergKit".to_string()),
+            name: EditorName::GutenbergKit,
         }
     }
 
@@ -647,6 +648,43 @@ mod tests {
         let ended = select(&conn, &id);
         assert!(ended.last_recorded_at.is_some());
         assert!(matches!(ended.end, Some(SessionEnd::Normal { .. })));
+    }
+
+    #[test]
+    fn test_editor_names_read_back_as_they_were_given() {
+        let (conn, working_copy_id) = connection_with_working_copy();
+
+        for name in [
+            EditorName::GutenbergMobile,
+            EditorName::Custom {
+                name: "An editor".to_string(),
+            },
+        ] {
+            let source = ActivitySource::Editor { name };
+            let id = EditingSessionRepository
+                .insert(&conn, &working_copy_id, &source, CLIENT, None)
+                .expect("Insert should succeed");
+            assert_eq!(select(&conn, &id).source, source);
+        }
+        let custom_known = EditingSessionRepository
+            .insert(
+                &conn,
+                &working_copy_id,
+                &ActivitySource::Editor {
+                    name: EditorName::Custom {
+                        name: "Aztec".to_string(),
+                    },
+                },
+                CLIENT,
+                None,
+            )
+            .expect("Insert should succeed");
+        assert_eq!(
+            select(&conn, &custom_known).source,
+            ActivitySource::Editor {
+                name: EditorName::Aztec
+            }
+        );
     }
 
     #[test]

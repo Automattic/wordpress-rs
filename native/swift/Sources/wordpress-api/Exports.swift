@@ -61,6 +61,7 @@ public typealias WpDateString = WordPressAPIInternal.WpDateString
 public typealias EditingSessionId = WordPressAPIInternal.EditingSessionId
 public typealias EditingSession = WordPressAPIInternal.EditingSession
 public typealias ActivitySource = WordPressAPIInternal.ActivitySource
+public typealias EditorName = WordPressAPIInternal.EditorName
 public typealias SessionEnd = WordPressAPIInternal.SessionEnd
 public typealias SessionRequest = WordPressAPIInternal.SessionRequest
 public typealias SessionResponse = WordPressAPIInternal.SessionResponse
