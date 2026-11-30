@@ -1460,7 +1460,7 @@ mod tests {
                         api_root_body("https://example.com/blog"),
                     ),
                 ],
-                requested_urls: Mutex::new(vec![]),
+                ..Default::default()
             },
             failing_url: advertised,
             reason,
