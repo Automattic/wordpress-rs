@@ -255,6 +255,7 @@ impl WpLoginClient {
         }
         let Some(root_wp_json_url) = Self::root_wp_json_url((*parsed_site_url).clone())
             .filter(|url| !same_ignoring_trailing_slash(&url.inner, &api_root_url.0.inner))
+            .filter(|url| fallback_can_help(&failure, &api_root_url.0.inner, &url.inner))
             .map(Arc::new)
         else {
             return Err(advertised_failure(failure));
@@ -724,6 +725,32 @@ impl PerformsRequests for WpLoginClient {
 
 /// Whether `a` and `b` differ at most by a trailing `/` on the path. WordPress serves the same
 /// REST API root at `<site>/wp-json` and `<site>/wp-json/`.
+/// Returns whether requesting `fallback` could succeed after `advertised` failed with `failure`.
+///
+/// A request that never got an answer fails the same way on the same host, so retrying there
+/// only makes the user wait twice. A cancelled request must not be followed by another one.
+fn fallback_can_help(
+    failure: &FetchAndParseApiRootFailure,
+    advertised: &Url,
+    fallback: &Url,
+) -> bool {
+    match failure {
+        FetchAndParseApiRootFailure::FetchApiRoot {
+            error:
+                RequestExecutionError::RequestExecutionFailed {
+                    reason:
+                        RequestExecutionErrorReason::CancellationError
+                        | RequestExecutionErrorReason::DeviceIsOfflineError { .. },
+                    ..
+                },
+        } => false,
+        FetchAndParseApiRootFailure::FetchApiRoot { .. } => {
+            advertised.origin() != fallback.origin()
+        }
+        _ => true,
+    }
+}
+
 fn same_ignoring_trailing_slash(a: &Url, b: &Url) -> bool {
     let trimmed = |url: &Url| {
         let mut url = url.clone();
@@ -1286,7 +1313,153 @@ mod tests {
         )
         .await;
         assert_eq!(requested_urls, ["https://example.com/blog", advertised]);
-        assert!(result.is_err());
+        match result {
+            Err(AutoDiscoveryAttemptFailure::FetchAndParseApiRoot {
+                api_root_url,
+                fetch_and_parse_api_root_failure: FetchAndParseApiRootFailure::ParseApiRoot { .. },
+                ..
+            }) => assert_eq!(api_root_url.url(), advertised),
+            other => panic!("unexpected result: {other:#?}"),
+        }
+    }
+
+    /// Answers like `RoutingExecutor`, except that a request for `failing_url` fails with
+    /// `reason` without an answer.
+    struct FailingUrlExecutor {
+        inner: RoutingExecutor,
+        failing_url: &'static str,
+        reason: RequestExecutionErrorReason,
+    }
+
+    #[async_trait]
+    impl RequestExecutor for FailingUrlExecutor {
+        async fn execute(
+            &self,
+            request: Arc<WpNetworkRequest>,
+        ) -> Result<WpNetworkResponse, RequestExecutionError> {
+            if request.url.0 != self.failing_url {
+                return self.inner.execute(request).await;
+            }
+            self.inner
+                .requested_urls
+                .lock()
+                .unwrap()
+                .push(request.url.0.clone());
+            Err(RequestExecutionError::RequestExecutionFailed {
+                status_code: None,
+                redirects: None,
+                reason: self.reason.clone(),
+                request_url: request.url.0.clone(),
+                request_method: request.method.clone(),
+            })
+        }
+
+        async fn upload(
+            &self,
+            _request: Arc<WpMultipartFormRequest>,
+        ) -> Result<WpNetworkResponse, RequestExecutionError> {
+            unimplemented!()
+        }
+
+        async fn sleep(&self, _: u64) {}
+
+        fn cancel(&self, _: Arc<RequestContext>) {}
+    }
+
+    /// Runs one discovery attempt for `https://example.com/blog`, whose homepage advertises
+    /// `advertised`, when the request for `advertised` fails with `reason`. Returns the result
+    /// and every URL requested.
+    async fn discover_with_failing_advertised_root(
+        advertised: &'static str,
+        reason: RequestExecutionErrorReason,
+    ) -> (
+        Result<AutoDiscoveryAttemptSuccess, AutoDiscoveryAttemptFailure>,
+        Vec<String>,
+    ) {
+        let executor = Arc::new(FailingUrlExecutor {
+            inner: RoutingExecutor {
+                routes: vec![
+                    (
+                        "https://example.com/blog",
+                        homepage_with_api_root_link(advertised),
+                    ),
+                    (
+                        "https://example.com/blog/wp-json",
+                        api_root_body("https://example.com/blog"),
+                    ),
+                ],
+                requested_urls: Mutex::new(vec![]),
+            },
+            failing_url: advertised,
+            reason,
+        });
+        let client = WpLoginClient::new_with_default_middleware_pipeline(executor.clone());
+        let result = client
+            .attempt_api_discovery(
+                AutoDiscoveryAttempt {
+                    attempt_site_url: "https://example.com/blog".to_string(),
+                    attempt_type: url_discovery::AutoDiscoveryAttemptType::UserInput,
+                },
+                None,
+            )
+            .await;
+        let requested_urls = executor.inner.requested_urls.lock().unwrap().clone();
+        (result.api_discovery_result, requested_urls)
+    }
+
+    // A request that got no answer would fail the same way on the same host, and a cancelled
+    // or offline one must not be retried at all.
+    #[rstest]
+    #[case::timeout_same_host(
+        "https://example.com/api/",
+        RequestExecutionErrorReason::HttpTimeoutError
+    )]
+    #[case::cancelled_other_host(
+        "https://api.example.net/wp-json/",
+        RequestExecutionErrorReason::CancellationError
+    )]
+    #[case::offline_other_host(
+        "https://api.example.net/wp-json/",
+        RequestExecutionErrorReason::DeviceIsOfflineError { error_message: String::new() }
+    )]
+    #[tokio::test]
+    async fn test_api_discovery_doesnt_fall_back_when_advertised_root_got_no_answer(
+        #[case] advertised: &'static str,
+        #[case] reason: RequestExecutionErrorReason,
+    ) {
+        let (result, requested_urls) =
+            discover_with_failing_advertised_root(advertised, reason).await;
+        assert_eq!(requested_urls, ["https://example.com/blog", advertised]);
+        match result {
+            Err(AutoDiscoveryAttemptFailure::FetchAndParseApiRoot {
+                api_root_url,
+                fetch_and_parse_api_root_failure: FetchAndParseApiRootFailure::FetchApiRoot { .. },
+                ..
+            }) => assert_eq!(api_root_url.url(), advertised),
+            other => panic!("unexpected result: {other:#?}"),
+        }
+    }
+
+    // A stale root on another host says nothing about the site's own host.
+    #[tokio::test]
+    async fn test_api_discovery_falls_back_when_advertised_root_on_other_host_got_no_answer() {
+        let (result, requested_urls) = discover_with_failing_advertised_root(
+            "https://old.example.net/wp-json/",
+            RequestExecutionErrorReason::HttpTimeoutError,
+        )
+        .await;
+        assert_eq!(
+            requested_urls,
+            [
+                "https://example.com/blog",
+                "https://old.example.net/wp-json/",
+                "https://example.com/blog/wp-json",
+            ]
+        );
+        assert_eq!(
+            result.unwrap().api_root_url.url(),
+            "https://example.com/blog/wp-json"
+        );
     }
 
     /// An API root for the site at `home` that offers no way to sign in.
