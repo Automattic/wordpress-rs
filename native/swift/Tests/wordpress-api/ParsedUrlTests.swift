@@ -49,12 +49,23 @@ class ParsedUrlTests {
     )
     func testByAppendingQueryPairs(_ input: String, _ pairs: [QueryPair], _ expected: String) throws {
         let parsedUrl = try ParsedUrl.parse(input: input)
-        #expect(parsedUrl.byAppendingQueryPairs(pairs: pairs).url() == expected)
+        #expect(try parsedUrl.byAppendingQueryPairs(pairs: pairs).url() == expected)
     }
 
     @Test("Appending an empty array leaves the URL unchanged")
     func testByAppendingEmptyQueryPairs() throws {
         let parsedUrl = try ParsedUrl.parse(input: "https://example.com/wp-json/wp/v2/themes")
-        #expect(parsedUrl.byAppendingQueryPairs(pairs: []).url() == parsedUrl.url())
+        #expect(try parsedUrl.byAppendingQueryPairs(pairs: []).url() == parsedUrl.url())
+    }
+
+    @Test(
+        "A pair that reaches WordPress as `rest_route` throws",
+        arguments: ["rest_route", "rest.route", "rest route"]
+    )
+    func testByAppendingRestRouteThrows(_ name: String) throws {
+        let parsedUrl = try ParsedUrl.parse(input: "https://example.com/wp-json/wp/v2/themes")
+        #expect(throws: QueryPairError.ReservedName(name: name)) {
+            try parsedUrl.byAppendingQueryPairs(pairs: [QueryPair(name: name, value: "/wp/v2/users")])
+        }
     }
 }

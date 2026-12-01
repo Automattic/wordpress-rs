@@ -5,7 +5,9 @@ import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
 import uniffi.wp_api.ParsedUrl
 import uniffi.wp_api.QueryPair
+import uniffi.wp_api.QueryPairException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 @Execution(ExecutionMode.CONCURRENT)
 class ParsedUrlTest {
@@ -57,5 +59,16 @@ class ParsedUrlTest {
         val url = ParsedUrl.parse("https://example.com/wp-json/wp/v2/themes")
         val result = url.byAppendingQueryPairs(emptyList())
         assertEquals(url.url(), result.url())
+    }
+
+    @Test
+    fun testAppendRestRoutePairThrows() {
+        val url = ParsedUrl.parse("https://example.com/wp-json/wp/v2/themes")
+        for (name in listOf("rest_route", "rest.route", "rest route")) {
+            val error = assertFailsWith<QueryPairException.ReservedName> {
+                url.byAppendingQueryPairs(listOf(QueryPair(name = name, value = "/wp/v2/users")))
+            }
+            assertEquals(name, error.name)
+        }
     }
 }

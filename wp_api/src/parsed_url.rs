@@ -162,24 +162,33 @@ impl ParsedUrl {
     /// `core,gutenberg` is written as `core%2Cgutenberg`. An empty `pairs`
     /// returns the URL unchanged (no trailing `?` is added).
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if any pair is named `rest_route`. WordPress lets a query-string
+    /// Returns [`QueryPairError::ReservedName`] if any pair's name reaches
+    /// WordPress as `rest_route` — including spellings PHP rewrites to it, such
+    /// as `rest.route` or `rest route`. WordPress lets a query-string
     /// `rest_route` override the route on both root forms, so the request would
     /// silently go to a different endpoint. Choose the route with
     /// `ApiUrlResolver::resolve` instead.
-    pub fn by_appending_query_pairs(&self, pairs: Vec<QueryPair>) -> Arc<ParsedUrl> {
+    pub fn by_appending_query_pairs(
+        &self,
+        pairs: Vec<QueryPair>,
+    ) -> Result<Arc<ParsedUrl>, QueryPairError> {
+        if let Some(pair) = pairs
+            .iter()
+            .find(|pair| php_query_var_name(&pair.name) == "rest_route")
+        {
+            return Err(QueryPairError::ReservedName {
+                name: pair.name.clone(),
+            });
+        }
+
         // Returning early keeps the URL byte-for-byte identical. `query_pairs_mut()`
         // pushes a `?` as soon as it is called, even if nothing is appended, so we
         // must avoid touching it when there is nothing to add.
         if pairs.is_empty() {
-            return Arc::new(self.clone());
+            return Ok(Arc::new(self.clone()));
         }
-
-        assert!(
-            pairs.iter().all(|pair| pair.name != "rest_route"),
-            "`rest_route` must not be passed to `by_appending_query_pairs`: it would override the route. Choose the route with `ApiUrlResolver::resolve` instead."
-        );
 
         let mut url = self.inner.clone();
         {
@@ -188,7 +197,7 @@ impl ParsedUrl {
                 query_pairs.append_pair(&pair.name, &pair.value);
             }
         }
-        Arc::new(ParsedUrl::new(url))
+        Ok(Arc::new(ParsedUrl::new(url)))
     }
 
     /// A user-facing URL string that omits unnecessary details.
@@ -254,6 +263,51 @@ impl From<url::ParseError> for ParseUrlError {
             },
         }
     }
+}
+
+/// Why [`ParsedUrl::by_appending_query_pairs`] rejected its `pairs`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    thiserror::Error,
+    uniffi::Error,
+    WpDeriveLocalizable,
+)]
+pub enum QueryPairError {
+    /// A pair's name reaches WordPress as `rest_route`, which would override
+    /// the resolved route. `name` is the name as the caller passed it.
+    ReservedName { name: String },
+}
+
+impl WpSupportsLocalization for QueryPairError {
+    fn message_bundle(&self) -> MessageBundle<'_> {
+        WpMessages::url_parsing_error()
+    }
+}
+
+/// The key PHP stores a query-string variable under in `$_GET`, given the
+/// decoded name from the URL.
+///
+/// PHP rewrites incoming names before storing them: it drops leading spaces,
+/// treats a `[` that has a later `]` as the start of an array index (so only
+/// the part before it is the key), and turns `.`, ` ` and an unmatched `[` into
+/// `_`. Without this, `rest.route` or `rest route` would slip past a plain
+/// `== "rest_route"` check and still override the route.
+///
+/// PHP converts only the first unmatched `[`, while this converts every `[`.
+/// That only changes names containing two or more `[`, which can never come
+/// out as `rest_route`, so the one comparison this exists for is unaffected.
+fn php_query_var_name(name: &str) -> String {
+    let name = name.trim_start_matches(' ');
+    let key = match name.find('[') {
+        Some(open) if name[open..].contains(']') => &name[..open],
+        _ => name,
+    };
+    key.replace(['.', ' ', '['], "_")
 }
 
 impl TryFrom<&str> for ParsedUrl {
@@ -442,22 +496,65 @@ mod tests {
         #[case] expected: &str,
     ) {
         let parsed = ParsedUrl::parse(input).expect("valid url");
-        let result = parsed.by_appending_query_pairs(query_pairs(&pairs));
+        let result = parsed
+            .by_appending_query_pairs(query_pairs(&pairs))
+            .expect("no reserved names");
         assert_eq!(result.url(), expected);
     }
 
-    /// A `rest_route` pair would override the route WordPress serves, on both
-    /// root forms, so it is rejected rather than appended.
+    /// A pair that reaches WordPress as `rest_route` would override the route
+    /// it serves, on both root forms, so it is rejected rather than appended.
     #[rstest]
-    #[case::path_root("https://example.com/wp-json/wp/v2/themes")]
-    #[case::query_root("https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes")]
-    #[should_panic(expected = "`rest_route` must not be passed")]
-    fn by_appending_rest_route_panics(#[case] input: &str) {
+    #[case::path_root_exact("https://example.com/wp-json/wp/v2/themes", "rest_route")]
+    #[case::query_root_exact(
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
+        "rest_route"
+    )]
+    #[case::path_root_dot("https://example.com/wp-json/wp/v2/themes", "rest.route")]
+    #[case::query_root_space(
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
+        "rest route"
+    )]
+    fn by_appending_rest_route_is_rejected(#[case] input: &str, #[case] name: &str) {
         let parsed = ParsedUrl::parse(input).expect("valid url");
-        parsed.by_appending_query_pairs(query_pairs(&[
-            ("context", "edit"),
-            ("rest_route", "/wp/v2/users"),
-        ]));
+        let result = parsed
+            .by_appending_query_pairs(query_pairs(&[("context", "edit"), (name, "/wp/v2/users")]));
+        assert_eq!(
+            result,
+            Err(QueryPairError::ReservedName {
+                name: name.to_string()
+            })
+        );
+    }
+
+    /// The `$_GET` key PHP stores each name under. Every expected value was
+    /// taken from PHP 8.5's `parse_str` on the form-urlencoded name, which
+    /// applies the same rules as `$_GET`.
+    #[rstest]
+    // --- Reach WordPress as `rest_route` ---
+    #[case::exact("rest_route", "rest_route")]
+    #[case::dot("rest.route", "rest_route")]
+    #[case::space("rest route", "rest_route")]
+    #[case::unmatched_bracket("rest[route", "rest_route")]
+    #[case::leading_space(" rest_route", "rest_route")]
+    #[case::leading_spaces_and_dot("  rest.route", "rest_route")]
+    #[case::empty_array_index("rest_route[]", "rest_route")]
+    #[case::array_index("rest_route[x]", "rest_route")]
+    #[case::dot_with_array_index("rest.route[x]", "rest_route")]
+    // --- Reach WordPress as some other name ---
+    #[case::nested_brackets("rest[route[x]]", "rest")]
+    #[case::array_of_rest("rest[route]", "rest")]
+    #[case::trailing_underscore("rest_route_", "rest_route_")]
+    #[case::stray_closing_bracket("rest_route]", "rest_route]")]
+    #[case::unmatched_bracket_suffix("rest_route[x", "rest_route_x")]
+    #[case::trailing_space("rest_route ", "rest_route_")]
+    #[case::trailing_dot("rest_route.", "rest_route_")]
+    #[case::double_dot("rest..route", "rest__route")]
+    #[case::uppercase("REST_ROUTE", "REST_ROUTE")]
+    #[case::no_separator("restroute", "restroute")]
+    #[case::unrelated("context", "context")]
+    fn php_query_var_name_matches_php(#[case] name: &str, #[case] expected: &str) {
+        assert_eq!(php_query_var_name(name), expected);
     }
 
     /// Appending an empty `pairs` must return the URL byte-for-byte unchanged —
@@ -472,7 +569,9 @@ mod tests {
     #[case::with_fragment("https://example.com/wp-json?foo=bar#section")]
     fn by_appending_empty_query_pairs_is_unchanged(#[case] input: &str) {
         let parsed = ParsedUrl::parse(input).expect("valid url");
-        let result = parsed.by_appending_query_pairs(Vec::new());
+        let result = parsed
+            .by_appending_query_pairs(Vec::new())
+            .expect("no reserved names");
         assert_eq!(result.url(), parsed.url());
         assert_eq!(*result, parsed);
     }
@@ -496,7 +595,9 @@ mod tests {
         #[case] expected: &str,
     ) {
         let parsed = ParsedUrl::parse(input).expect("valid url");
-        let result = parsed.by_appending_query_pairs(query_pairs(&pairs));
+        let result = parsed
+            .by_appending_query_pairs(query_pairs(&pairs))
+            .expect("no reserved names");
         assert_eq!(result.url(), expected);
     }
 }

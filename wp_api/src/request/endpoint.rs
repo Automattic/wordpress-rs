@@ -283,16 +283,18 @@ mod tests {
             WpNamespace::WpV2.namespace_value().to_string(),
             vec!["themes".to_string()],
         );
-        let result = resolved.by_appending_query_pairs(vec![
-            QueryPair {
-                name: "context".to_string(),
-                value: "edit".to_string(),
-            },
-            QueryPair {
-                name: "exclude".to_string(),
-                value: "core,gutenberg".to_string(),
-            },
-        ]);
+        let result = resolved
+            .by_appending_query_pairs(vec![
+                QueryPair {
+                    name: "context".to_string(),
+                    value: "edit".to_string(),
+                },
+                QueryPair {
+                    name: "exclude".to_string(),
+                    value: "core,gutenberg".to_string(),
+                },
+            ])
+            .expect("no reserved names");
         assert_eq!(result.url(), expected);
     }
 }
