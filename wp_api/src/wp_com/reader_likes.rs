@@ -216,16 +216,12 @@ impl From<RawPreferredBlog> for ReaderLikePreferredBlog {
     }
 }
 
-/// The answer to liking or unliking a post.
-///
-/// It's built from the answer to an unlike that changed nothing, the only one seen. In trials the
-/// API refused every like with a 400 `like_failed`, so no post was ever liked, and every unlike
-/// found nothing to remove. A like is taken to answer in the same shape: the web Reader reads both
-/// the same way.
+/// The answer to liking or unliking a post. Both answer in the same shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostLikeResponse {
-    /// Whether the like changed. `false`, in a 200, for an unlike of a post the user doesn't
-    /// like. The web Reader takes `false` as a failure for a like too.
+    /// Whether the like or unlike went through. `false`, in a 200, for an unlike of a post the
+    /// user doesn't like, and for a like WordPress.com refused after its spam check, such as for
+    /// flood control. The web Reader takes `false` as a failure for a like too.
     pub success: bool,
     /// Whether the user likes the post now.
     pub i_like: bool,
@@ -239,15 +235,13 @@ pub struct ReaderPostLikeResponse {
     pub liker: ReaderLiker,
 }
 
-/// The answer to liking or unliking a comment. Unlike a post's, it has no IDs and no user.
-///
-/// It's built the way [`ReaderPostLikeResponse`] is, from the answer to an unlike that changed
-/// nothing. In trials the API refused the like with a 400 `comment_like_failed`, so the comment
-/// was never liked.
+/// The answer to liking or unliking a comment. Both answer in the same shape. Unlike a post's, it
+/// has no IDs and no user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderCommentLikeResponse {
-    /// Whether the like changed. `false`, in a 200, for an unlike of a comment the user doesn't
-    /// like. The apps and the web Reader take `false` as a failure for a like too.
+    /// Whether the like or unlike went through. `false`, in a 200, for an unlike of a comment the
+    /// user doesn't like, and for a like WordPress.com refused after its spam check, such as for
+    /// flood control. The apps and the web Reader take `false` as a failure for a like too.
     pub success: bool,
     /// Whether the user likes the comment now.
     pub i_like: bool,
