@@ -57,14 +57,11 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    if let Some(unreadable) = page.unreadable_likes.first() {
-                        return Err(format!("A like couldn't be read: {}", unreadable.error).into());
-                    }
                     if page.likes.len() != 20 {
                         return Err(format!("Expected 20 likes, got {}", page.likes.len()).into());
                     }
-                    if page.found < Some(1000) || page.i_like.is_none() {
-                        return Err("The page is missing its count or whether I like it".into());
+                    if page.found < 1000 {
+                        return Err(format!("Expected over 1,000 likes, got {}", page.found).into());
                     }
                     if page.likes.iter().any(|like| like.date_liked.is_none()) {
                         return Err("A like has no date".into());
@@ -117,12 +114,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         if distinct.len() != users.len() {
                             return Err("A like was listed twice".into());
                         }
-                        if Some(users.len() as u64) != found {
-                            return Err(format!(
-                                "The pages have {} of {found:?} likes",
-                                users.len()
-                            )
-                            .into());
+                        if users.len() as u64 != found {
+                            return Err(
+                                format!("The pages have {} of {found} likes", users.len()).into()
+                            );
                         }
                         return Ok(());
                     }
@@ -209,15 +204,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             .await
                             .map_err(|e| e.to_string())?
                             .data;
-                        if let Some(unreadable) = page.unreadable_likes.first() {
-                            return Err(
-                                format!("A like couldn't be read: {}", unreadable.error).into()
-                            );
-                        }
                         if page.likes.is_empty() {
                             return Err("The comment should have likes".into());
                         }
-                        if page.found == Some(page.likes.len() as u64) {
+                        if page.found == page.likes.len() as u64 {
                             break page;
                         }
                         answers.push((page.likes.len(), page.found));

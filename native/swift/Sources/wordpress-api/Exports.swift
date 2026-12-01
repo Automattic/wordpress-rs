@@ -321,7 +321,6 @@ public typealias ReaderLikesRequestUnlikeCommentResponse = WordPressAPIInternal.
 public typealias ReaderLikesRequestUnlikePostResponse = WordPressAPIInternal.ReaderLikesRequestUnlikePostResponse
 public typealias ReaderLikesResponse = WordPressAPIInternal.ReaderLikesResponse
 public typealias ReaderPostLikeResponse = WordPressAPIInternal.ReaderPostLikeResponse
-public typealias ReaderUnreadableLike = WordPressAPIInternal.ReaderUnreadableLike
 
 // MARK: Reader Saved Posts
 public typealias ReaderFeedId = WordPressAPIInternal.ReaderFeedId
