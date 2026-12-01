@@ -141,13 +141,16 @@ pub struct ReaderLiker {
     pub id: WpComUserId,
     /// The user's username.
     pub login: String,
-    /// The name to show for the user.
+    /// The name to show for the user. Can carry character references such as `&amp;`. Decode it
+    /// with `decode_html_entities` to show it as text.
     pub name: String,
-    /// `None` when it's empty.
+    /// `None` when it's empty. Can carry character references such as `&amp;`. Decode it with
+    /// `decode_html_entities` to show it as text.
     #[serde(deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub first_name: Option<String>,
-    /// `None` when it's empty.
+    /// `None` when it's empty. Can carry character references such as `&amp;`. Decode it with
+    /// `decode_html_entities` to show it as text.
     #[serde(deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub last_name: Option<String>,
