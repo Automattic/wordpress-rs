@@ -27,6 +27,10 @@ import uniffi.wp_api.requestExecutionErrorReasonIsSiteUnreachable
  * same way. To tell them apart — a domain that doesn't resolve vs. a server
  * that's down — match the two variants directly.
  *
+ * On Kotlin, [RequestExecutionErrorReason.ConnectionError] also covers a
+ * connection that dropped before the response arrived, so this is `true` for
+ * that too.
+ *
  * Distinct from [isDeviceOffline]: this indicates a problem reaching *this
  * particular site*, not a loss of device connectivity. A connect timeout is not
  * included (it stays [RequestExecutionErrorReason.HttpTimeoutError]); a malformed
@@ -42,11 +46,11 @@ val RequestExecutionErrorReason.isSiteUnreachable: Boolean
  * Distinct from [isSiteUnreachable]: the site itself may be perfectly healthy.
  *
  * This is only reported when the [NetworkAvailabilityProvider] supplied to the
- * executor reports the device offline at the moment a DNS lookup fails or a
- * connection can't be established. It is therefore best-effort: with no real
- * provider wired in (the default reports the device as always available) this
- * never returns `true`, and a device that drops offline after the connection is
- * made — surfacing as a timeout or I/O error — is not detected here either.
+ * executor reports the device offline at the moment a DNS lookup fails, or a
+ * connection fails or drops. It is therefore best-effort: with no real provider
+ * wired in (the default reports the device as always available) this never
+ * returns `true`, and a request that times out after the device goes offline is
+ * not detected here either.
  */
 val RequestExecutionErrorReason.isDeviceOffline: Boolean
     get() = requestExecutionErrorReasonIsDeviceOffline(this)

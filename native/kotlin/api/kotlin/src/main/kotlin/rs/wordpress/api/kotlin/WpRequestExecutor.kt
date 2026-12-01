@@ -8,6 +8,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.Handshake
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -38,12 +40,11 @@ import uniffi.wp_api.parseCertificate
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 const val USER_AGENT_HEADER_NAME = "User-Agent"
@@ -235,6 +236,8 @@ class WpRequestExecutor @JvmOverloads constructor(
         requestHeaderMap: WpNetworkHeaderMap,
         notifyUploadListener: Boolean = false
     ): WpNetworkResponse {
+        val tlsHandshake = TlsHandshakeTracker()
+        call.addEventListener(tlsHandshake)
         val reason: RequestExecutionErrorReason = try {
             // Notify upload listener if this is an upload request
             if (notifyUploadListener) {
@@ -263,20 +266,34 @@ class WpRequestExecutor @JvmOverloads constructor(
             // uncaught `InternalException` out of `WpApiClient.request` (which only catches `WpApiException`).
             // Classifying it as a cancellation keeps the executor's no-throw contract and reports an honest
             // cause. Real coroutine cancellation reaches this function as a cancelled `call` instead (see
-            // `executeCancellably`), and is handled by the `IOException` branch below.
+            // `executeCancellably`), which the I/O branches below report as `CancellationError`.
             RequestExecutionErrorReason.CancellationError
         } catch (e: SSLPeerUnverifiedException) {
             RequestExecutionErrorReason.invalidSSLError(e, call.request().url)
         } catch (e: UnknownHostException) {
             RequestExecutionErrorReason.unknownHost(e, networkAvailabilityProvider)
-        } catch (e: NoRouteToHostException) {
-            // The host resolved, but `connect()` failed at once with EHOSTUNREACH. Not a
-            // `ConnectException`, so it needs its own branch. The JVM always reports EHOSTUNREACH this
-            // way. Android does only when the client has no connect timeout; with one (the
-            // `DefaultHttpClient` default), it reports a `ConnectException` instead.
-            RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
-        } catch (e: ConnectException) {
-            RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
+        } catch (e: SocketException) {
+            // The connection never opened (`ConnectException`, `NoRouteToHostException`), or it dropped
+            // mid-request ("Connection reset", "Broken pipe", or "Software caused connection abort" when
+            // the device loses its network). Cancelling a call closes its socket, which also lands here.
+            if (call.isCanceled()) {
+                RequestExecutionErrorReason.CancellationError
+            } else {
+                RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
+            }
+        } catch (e: SSLException) {
+            // `SSLPeerUnverifiedException` is handled above. During the handshake, an `SSLException` is a
+            // certificate or protocol problem, so it stays generic. That includes a plain `SSLException`,
+            // which the JVM throws for a server that doesn't speak TLS. After the handshake, it means the
+            // connection dropped: Android reports a reset as "Read error: ssl=…: I/O error during system
+            // call, Connection reset by peer".
+            when {
+                call.isCanceled() -> RequestExecutionErrorReason.CancellationError
+                tlsHandshake.inProgress -> RequestExecutionErrorReason.GenericError(
+                    errorMessage = e.localizedMessage ?: e.toString()
+                )
+                else -> RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
+            }
         } catch (e: SocketTimeoutException) {
             RequestExecutionErrorReason.HttpTimeoutError
         } catch (e: InterruptedIOException) {
@@ -377,7 +394,7 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
 }
 
 /**
- * A connection to the server could not be established, so the request never reached it.
+ * A connection to the server could not be established, or it dropped before the response arrived.
  *
  * If the device has no network, that is the cause, so it is reported instead of blaming the site.
  * A connect can fail this way without a DNS failure first, for example when the address was
@@ -387,7 +404,7 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
  * starts with "Couldn't connect to the server", so a prefix here would repeat it.
  */
 private fun RequestExecutionErrorReason.Companion.connectionError(
-    e: SocketException,
+    e: IOException,
     networkAvailabilityProvider: NetworkAvailabilityProvider
 ): RequestExecutionErrorReason {
     if (!networkAvailabilityProvider.isNetworkAvailable()) {
@@ -395,6 +412,24 @@ private fun RequestExecutionErrorReason.Companion.connectionError(
     }
 
     return RequestExecutionErrorReason.ConnectionError(reason = e.localizedMessage ?: e.toString())
+}
+
+/**
+ * Records whether a call's TLS handshake is under way, so an [SSLException] thrown during the
+ * handshake can be told apart from one thrown after the connection was set up.
+ */
+private class TlsHandshakeTracker : EventListener() {
+    @Volatile
+    var inProgress = false
+        private set
+
+    override fun secureConnectStart(call: Call) {
+        inProgress = true
+    }
+
+    override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+        inProgress = false
+    }
 }
 
 // Leave the message empty so the library renders its own localized, translated offline string

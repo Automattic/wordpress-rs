@@ -698,9 +698,10 @@ pub enum RequestExecutionErrorReason {
         error_message: String,
     },
     CancellationError,
-    // The host resolved, but a connection to the server could not be
-    // established — refused, no route, or the host was unreachable. Distinct
-    // from `HttpError`, which is a failure *after* a connection was established.
+    // The host resolved, but the connection failed: it could not be
+    // established (refused, no route, or the host was unreachable), or, on
+    // Kotlin, it dropped before the response arrived. `reqwest` reports a
+    // failure after the connection was established as `HttpError`.
     ConnectionError {
         reason: String,
     },
@@ -741,6 +742,11 @@ impl RequestExecutionErrorReason {
     /// vs. a server that's down — match `NonExistentSiteError` and
     /// `ConnectionError` directly.
     ///
+    /// On Kotlin, `ConnectionError` also covers a connection that dropped before
+    /// the response arrived, so this is `true` for that too. `reqwest` reports
+    /// such a drop as `HttpError`, and Swift reports a lost connection
+    /// (`networkConnectionLost`) as `DeviceIsOfflineError`.
+    ///
     /// Distinct from [`RequestExecutionErrorReason::is_device_offline`]: this
     /// indicates a problem reaching *this particular site*, not a loss of device
     /// connectivity.
@@ -776,8 +782,8 @@ impl RequestExecutionErrorReason {
     /// connection (`notConnectedToInternet`, `networkConnectionLost`) or is barred
     /// from using one right now (`dataNotAllowed`, `internationalRoamingOff`,
     /// `callIsActive`). Kotlin consults a caller-supplied
-    /// `NetworkAvailabilityProvider` when a DNS lookup fails or a connection
-    /// can't be established. The
+    /// `NetworkAvailabilityProvider` when a DNS lookup fails, or a connection
+    /// fails or drops. The
     /// `reqwest` executor has neither and never constructs `DeviceIsOfflineError`,
     /// so this always returns `false` there — an offline request typically
     /// surfaces as a DNS failure (`NonExistentSiteError`) or a connect error
