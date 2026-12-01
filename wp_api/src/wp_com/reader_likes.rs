@@ -68,8 +68,7 @@ impl ReaderLikesResponse {
             .filter(|number| *number > 0)
             .unwrap_or(DEFAULT_PAGE_SIZE)
             .min(MAX_PAGE_SIZE);
-        let count = self.likes.len();
-        if count == 0 || (count as u64) < u64::from(page_size) {
+        if (self.likes.len() as u64) < u64::from(page_size) {
             return None;
         }
         let last = self.likes.last()?.date_liked?;
@@ -180,17 +179,18 @@ pub struct ReaderLiker {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawPreferredBlog")]
 pub struct ReaderLikePreferredBlog {
-    /// `None` for a private site the signed-in user isn't a member of, and for a Jetpack site
-    /// without the JSON API module.
+    /// `None` for a site that isn't on WordPress.com, for a private site the signed-in user isn't a
+    /// member of, and for a Jetpack site without the JSON API module.
     #[uniffi(default = None)]
     pub id: Option<WpComSiteId>,
-    /// `None` for a private site the signed-in user isn't a member of.
+    /// `None` for a site that isn't on WordPress.com, and for a private site the signed-in user
+    /// isn't a member of.
     #[uniffi(default = None)]
     pub name: Option<String>,
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// The site's icon. `None` for a private site the signed-in user isn't a member of, and for
-    /// one without an icon.
+    /// The site's icon. `None` for a site that isn't on WordPress.com, for a private site the
+    /// signed-in user isn't a member of, and for one without an icon.
     #[uniffi(default = None)]
     pub icon_url: Option<String>,
 }
