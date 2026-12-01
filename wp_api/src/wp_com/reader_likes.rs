@@ -62,8 +62,7 @@ impl ReaderLikesResponse {
     /// page, so a like that shares a second with the last like of a page is neither skipped nor
     /// listed again, however many pages that second spans.
     ///
-    /// `exclude` keeps every user it gains, so it grows by at least one user per page. Only a
-    /// long walk through one list sends a long query.
+    /// `exclude` keeps every user it gains, so it grows by at least one user per page.
     pub fn next_page_params(&self, params: &ReaderLikesParams) -> Option<ReaderLikesParams> {
         // The API returns 20 unless more than 0 is asked for, and 90 at most.
         let page_size = params
