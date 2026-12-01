@@ -81,10 +81,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     // unlike the post during a walk, which moves the pages and the count, so a
                     // walk that saw the count change is walked again.
                     let client = signed_out_client(&ctx);
-                    let number = 200;
                     for _ in 0..WALKS {
                         let mut params = ReaderLikesParams {
-                            number: Some(number),
+                            number: Some(200),
                             ..Default::default()
                         };
                         let mut users = Vec::new();
@@ -101,7 +100,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             }
                             users.extend(page.likes.iter().map(|like| like.user.id));
                             counts.insert(page.found);
-                            match page.next_page_params(number) {
+                            match page.next_page_params(&params) {
                                 Some(next) => params = next,
                                 None => break,
                             }
@@ -224,7 +223,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         return Err("A like has no date".into());
                     }
                     // A page that isn't full is the last.
-                    if page.next_page_params(20).is_some() {
+                    if page
+                        .next_page_params(&ReaderLikesParams::default())
+                        .is_some()
+                    {
                         return Err("There shouldn't be another page".into());
                     }
 

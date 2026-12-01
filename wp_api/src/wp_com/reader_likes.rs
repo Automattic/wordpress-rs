@@ -52,43 +52,59 @@ pub struct ReaderLikesResponse {
 }
 
 impl ReaderLikesResponse {
-    /// The parameters for the page after this one, of `number` likes. `None` when this is the
-    /// last page: it has fewer likes than `number`, or its last like has no date to page from.
+    /// The parameters for the page after this one, where `params` asked for this one. `None` when
+    /// this is the last page: it has fewer likes than were asked for, or its last like has no date
+    /// to page from.
     ///
     /// The list pages by the date of the last like. `before` leaves out every like in the second
-    /// it names, so the next page asks for likes before the second after the last one, and leaves
-    /// out the users whose likes in that second are on this page. That way a like isn't skipped
-    /// for sharing a second with the last like of a page.
-    pub fn next_page_params(&self, number: u32) -> Option<ReaderLikesParams> {
+    /// it names, so the next page asks for likes before the second after the last one. It leaves
+    /// out every user `params` leaves out, and the users whose likes in that second are on this
+    /// page, so a like that shares a second with the last like of a page is neither skipped nor
+    /// listed again, however many pages that second spans.
+    pub fn next_page_params(&self, params: &ReaderLikesParams) -> Option<ReaderLikesParams> {
+        // The API returns 20 unless more than 0 is asked for, and 90 at most.
+        let page_size = params
+            .number
+            .filter(|number| *number > 0)
+            .unwrap_or(DEFAULT_PAGE_SIZE)
+            .min(MAX_PAGE_SIZE);
         let count = self.likes.len();
-        if count == 0 || (count as u64) < u64::from(number.min(MAX_PAGE_SIZE)) {
+        if count == 0 || (count as u64) < u64::from(page_size) {
             return None;
         }
         let last = self.likes.last()?.date_liked?;
-        let exclude = self
-            .likes
+        let exclude = params
+            .exclude
             .iter()
-            .filter(|like| like.date_liked == Some(last))
-            .map(|like| like.user.id)
+            .copied()
+            .chain(
+                self.likes
+                    .iter()
+                    .filter(|like| like.date_liked == Some(last))
+                    .map(|like| like.user.id),
+            )
             .collect();
         Some(ReaderLikesParams {
-            number: Some(number),
+            number: params.number,
             before: Some(WpGmtDateTime(last.0 + Duration::seconds(1))),
             exclude,
         })
     }
 }
 
-/// The parameters for the page after `response`, asking for `number` likes, or `None` when it's
-/// the last page. It's [`ReaderLikesResponse::next_page_params`], for Swift and Kotlin, which
-/// can't call a method of a record.
+/// The parameters for the page after `response`, where `params` asked for `response`, or `None`
+/// when it's the last page. It's [`ReaderLikesResponse::next_page_params`], for Swift and Kotlin,
+/// which can't call a method of a record.
 #[uniffi::export]
 pub fn reader_likes_next_page_params(
     response: &ReaderLikesResponse,
-    number: u32,
+    params: &ReaderLikesParams,
 ) -> Option<ReaderLikesParams> {
-    response.next_page_params(number)
+    response.next_page_params(params)
 }
+
+/// How many likes the API returns in a page when `number` isn't given.
+const DEFAULT_PAGE_SIZE: u32 = 20;
 
 /// The most likes the API returns in a page.
 const MAX_PAGE_SIZE: u32 = 90;
@@ -250,11 +266,14 @@ mod tests {
             like(2, "2026-11-18 09:00:00"),
         ]);
 
-        let next = reader_likes_next_page_params(&response, 2);
+        let next = reader_likes_next_page_params(&response, &with_number(2));
 
         assert!(next.is_some());
-        assert_eq!(next, response.next_page_params(2));
-        assert_eq!(reader_likes_next_page_params(&response, 20), None);
+        assert_eq!(next, response.next_page_params(&with_number(2)));
+        assert_eq!(
+            reader_likes_next_page_params(&response, &with_number(20)),
+            None
+        );
     }
     use rstest::rstest;
     use serde_json::json;
@@ -292,6 +311,43 @@ mod tests {
 
     fn date(text: &str) -> WpGmtDateTime {
         text.parse().expect("a valid date")
+    }
+
+    fn with_number(number: u32) -> ReaderLikesParams {
+        ReaderLikesParams {
+            number: Some(number),
+            ..Default::default()
+        }
+    }
+
+    /// The page the API returns for `params`, out of `likes` given as (user, date liked). It
+    /// follows the query in wpcom's `Likes::likers_for_post`: newest first, then by user, before
+    /// `before`, without the users in `exclude`, and as many as the endpoint allows.
+    fn api_page(likes: &[(u64, &str)], params: &ReaderLikesParams) -> ReaderLikesResponse {
+        let mut matching: Vec<_> = likes
+            .iter()
+            .filter(|(user, added)| {
+                params.before.is_none_or(|before| date(added).0 < before.0)
+                    && !params.exclude.contains(&WpComUserId(*user))
+            })
+            .collect();
+        matching.sort_by(|(a_user, a_added), (b_user, b_added)| {
+            date(b_added)
+                .0
+                .cmp(&date(a_added).0)
+                .then(a_user.cmp(b_user))
+        });
+        let limit = match params.number {
+            Some(number) if number > 0 => number.min(90),
+            _ => 20,
+        };
+        page_of(
+            matching
+                .into_iter()
+                .take(limit as usize)
+                .map(|(user, added)| like(*user, added))
+                .collect(),
+        )
     }
 
     /// A page recorded from WordPress.com, with the users replaced. It keeps the three kinds of
@@ -371,7 +427,7 @@ mod tests {
         let page = page(r#"{ "found": 0, "i_like": false, "likes": [], "meta": { "links": {} } }"#);
         assert!(page.likes.is_empty());
         assert_eq!(page.found, 0);
-        assert_eq!(page.next_page_params(20), None);
+        assert_eq!(page.next_page_params(&ReaderLikesParams::default()), None);
     }
 
     #[test]
@@ -383,7 +439,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            page.next_page_params(3),
+            page.next_page_params(&with_number(3)),
             Some(ReaderLikesParams {
                 number: Some(3),
                 before: Some(date("2026-11-01T10:00:01+00:00")),
@@ -402,22 +458,26 @@ mod tests {
             like(3, "2026-11-01 10:00:00"),
         ]);
 
-        let next = page.next_page_params(3).expect("a next page");
+        let next = page.next_page_params(&with_number(3)).expect("a next page");
         assert_eq!(next.before, Some(date("2026-11-01T10:00:01+00:00")));
         assert_eq!(next.exclude, [WpComUserId(2), WpComUserId(3)]);
     }
 
     #[rstest]
     // A page with fewer likes than were asked for is the last.
-    #[case::short_page(2, 3, false)]
-    #[case::full_page(3, 3, true)]
+    #[case::short_page(2, Some(3), false)]
+    #[case::full_page(3, Some(3), true)]
     // The API returns 90 at most, so 90 of 200 asked for is a full page.
-    #[case::full_page_of_the_most(90, 200, true)]
-    #[case::short_page_of_the_most(89, 200, false)]
-    #[case::empty_page(0, 20, false)]
+    #[case::full_page_of_the_most(90, Some(200), true)]
+    #[case::short_page_of_the_most(89, Some(200), false)]
+    #[case::empty_page(0, Some(20), false)]
+    // The API returns 20 when no number, or one that isn't more than 0, is asked for.
+    #[case::full_default_page(20, None, true)]
+    #[case::short_default_page(19, None, false)]
+    #[case::full_page_for_zero(20, Some(0), true)]
     fn test_next_page_params_at_the_end(
         #[case] likes: u64,
-        #[case] number: u32,
+        #[case] number: Option<u32>,
         #[case] has_next: bool,
     ) {
         let page = page_of(
@@ -425,14 +485,72 @@ mod tests {
                 .map(|id| like(id + 1, "2026-11-01 10:00:00"))
                 .collect(),
         );
-        assert_eq!(page.next_page_params(number).is_some(), has_next);
+        let params = ReaderLikesParams {
+            number,
+            ..Default::default()
+        };
+        assert_eq!(page.next_page_params(&params).is_some(), has_next);
     }
 
     #[test]
     fn test_no_next_page_when_the_last_like_has_no_date() {
         let page = page_of(vec![like(1, "0000-00-00 00:00:00")]);
         assert_eq!(page.likes[0].date_liked, None);
-        assert_eq!(page.next_page_params(1), None);
+        assert_eq!(page.next_page_params(&with_number(1)), None);
+    }
+
+    /// The users the caller left out stay left out on the next page.
+    #[test]
+    fn test_next_page_params_keeps_the_excluded_users() {
+        let page = page_of(vec![
+            like(1, "2026-11-01 10:00:02"),
+            like(2, "2026-11-01 10:00:01"),
+        ]);
+        let params = ReaderLikesParams {
+            number: Some(2),
+            exclude: vec![WpComUserId(99)],
+            ..Default::default()
+        };
+
+        let next = page.next_page_params(&params).expect("a next page");
+        assert_eq!(next.number, Some(2));
+        assert_eq!(next.exclude, [WpComUserId(99), WpComUserId(2)]);
+    }
+
+    /// Walking every page lists each like once, in the API's order, including likes that share a
+    /// second across more than one page.
+    #[rstest]
+    #[case::two_in_a_second_one_per_page(1, &[(1, "2026-11-01 10:00:00"), (2, "2026-11-01 10:00:00")])]
+    #[case::three_in_a_second_two_per_page(
+        2,
+        &[(1, "2026-11-01 10:00:01"), (2, "2026-11-01 10:00:00"), (3, "2026-11-01 10:00:00"), (4, "2026-11-01 10:00:00")]
+    )]
+    #[case::a_second_spanning_three_pages(
+        2,
+        &[
+            (1, "2026-11-01 10:00:02"),
+            (2, "2026-11-01 10:00:01"),
+            (3, "2026-11-01 10:00:01"),
+            (4, "2026-11-01 10:00:01"),
+            (5, "2026-11-01 10:00:01"),
+            (6, "2026-11-01 10:00:01"),
+            (7, "2026-11-01 10:00:00"),
+        ]
+    )]
+    fn test_walking_every_page(#[case] number: u32, #[case] likes: &[(u64, &str)]) {
+        let mut params = with_number(number);
+        let mut users = Vec::new();
+        for _ in 0..likes.len() + 1 {
+            let page = api_page(likes, &params);
+            users.extend(page.likes.iter().map(|like| like.user.id.0));
+            match page.next_page_params(&params) {
+                Some(next) => params = next,
+                None => break,
+            }
+        }
+
+        let expected: Vec<_> = likes.iter().map(|(user, _)| *user).collect();
+        assert_eq!(users, expected);
     }
 
     /// The answer to unliking a post the user doesn't like, recorded from WordPress.com, with the
