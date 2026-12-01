@@ -221,7 +221,7 @@ impl From<RawPreferredBlog> for ReaderLikePreferredBlog {
 pub struct ReaderPostLikeResponse {
     /// Whether the like or unlike went through. `false`, in a 200, for an unlike of a post the
     /// user doesn't like, and for a like WordPress.com refused after its spam check, such as for
-    /// flood control. The web Reader takes `false` as a failure for a like too.
+    /// flood control.
     pub success: bool,
     /// Whether the user likes the post now.
     pub i_like: bool,
@@ -241,7 +241,7 @@ pub struct ReaderPostLikeResponse {
 pub struct ReaderCommentLikeResponse {
     /// Whether the like or unlike went through. `false`, in a 200, for an unlike of a comment the
     /// user doesn't like, and for a like WordPress.com refused after its spam check, such as for
-    /// flood control. The apps and the web Reader take `false` as a failure for a like too.
+    /// flood control.
     pub success: bool,
     /// Whether the user likes the comment now.
     pub i_like: bool,
