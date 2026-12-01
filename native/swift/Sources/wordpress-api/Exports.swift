@@ -310,6 +310,7 @@ public typealias WPComLanguage = WordPressAPIInternal.WpComLanguage
 public typealias ReaderCommentLikeResponse = WordPressAPIInternal.ReaderCommentLikeResponse
 public typealias ReaderLike = WordPressAPIInternal.ReaderLike
 public typealias ReaderLikePreferredBlog = WordPressAPIInternal.ReaderLikePreferredBlog
+public typealias ReaderLiker = WordPressAPIInternal.ReaderLiker
 public typealias ReaderLikesParams = WordPressAPIInternal.ReaderLikesParams
 public typealias ReaderLikesRequestCommentLikesResponse = WordPressAPIInternal.ReaderLikesRequestCommentLikesResponse
 public typealias ReaderLikesRequestExecutor = WordPressAPIInternal.ReaderLikesRequestExecutor

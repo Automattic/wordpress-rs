@@ -79,7 +79,7 @@ impl ReaderLikesResponse {
             .likes
             .iter()
             .filter(|like| like.date_liked == Some(last))
-            .map(|like| like.id)
+            .map(|like| like.user.id)
             .collect();
         Some(ReaderLikesParams {
             number: Some(number),
@@ -152,57 +152,99 @@ pub struct ReaderUnreadableLike {
     pub error: String,
 }
 
-/// A like: the user who liked, and when.
+/// A like: the user who liked, when, and the details a list of likes adds about the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(from = "RawReaderLike")]
 pub struct ReaderLike {
-    /// The user's ID.
-    pub id: WpComUserId,
+    /// The user who liked it.
+    #[serde(flatten)]
+    pub user: ReaderLiker,
     /// When the user liked it.
+    #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     #[uniffi(default = None)]
     pub date_liked: Option<WpGmtDateTime>,
-    /// The user's username.
-    #[uniffi(default = None)]
-    pub login: Option<String>,
-    /// The name to show for the user.
-    #[uniffi(default = None)]
-    pub name: Option<String>,
-    #[uniffi(default = None)]
-    pub first_name: Option<String>,
-    #[uniffi(default = None)]
-    pub last_name: Option<String>,
-    #[uniffi(default = None)]
-    pub nice_name: Option<String>,
-    /// The user's website, as they gave it.
-    #[uniffi(default = None)]
-    pub url: Option<String>,
-    #[uniffi(default = None)]
-    pub avatar_url: Option<String>,
-    /// Whether [`Self::avatar_url`] is the placeholder for a user who has set no picture.
-    #[uniffi(default = None)]
-    pub default_avatar: Option<bool>,
-    /// The user's Gravatar profile.
-    #[uniffi(default = None)]
-    pub profile_url: Option<String>,
     /// What the user says about themselves.
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub bio: Option<String>,
-    /// The user's main site. Some users have none.
-    #[uniffi(default = None)]
-    pub site_id: Option<WpComSiteId>,
-    /// Whether the user's main site can be shown. `None` for a user without one.
-    #[uniffi(default = None)]
-    pub site_visible: Option<bool>,
-    /// The address of the user's main site. Only sent when [`Self::site_visible`] is true.
+    /// The address of the user's main site. Only sent when [`ReaderLiker::site_visible`] is
+    /// true.
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub primary_blog: Option<String>,
     /// The user's preferred site. Some users have none.
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
     pub preferred_blog: Option<ReaderLikePreferredBlog>,
 }
 
+/// A user who liked something: [`ReaderLike::user`], and the user in the answer to liking or
+/// unliking a post. `email` and `ip_address` are always `false`, and aren't kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ReaderLiker {
+    /// The user's ID.
+    #[serde(rename = "ID", deserialize_with = "deserialize_u64_or_string_as_t")]
+    pub id: WpComUserId,
+    /// The user's username.
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[uniffi(default = None)]
+    pub login: Option<String>,
+    /// The name to show for the user.
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[uniffi(default = None)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[uniffi(default = None)]
+    pub first_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[uniffi(default = None)]
+    pub last_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[uniffi(default = None)]
+    pub nice_name: Option<String>,
+    /// The user's website, as they gave it.
+    #[serde(
+        rename = "URL",
+        default,
+        deserialize_with = "deserialize_optional_text"
+    )]
+    #[uniffi(default = None)]
+    pub url: Option<String>,
+    #[serde(
+        rename = "avatar_URL",
+        default,
+        deserialize_with = "deserialize_optional_text"
+    )]
+    #[uniffi(default = None)]
+    pub avatar_url: Option<String>,
+    /// Whether [`Self::avatar_url`] is the placeholder for a user who has set no picture.
+    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
+    #[uniffi(default = None)]
+    pub default_avatar: Option<bool>,
+    /// The user's Gravatar profile.
+    #[serde(
+        rename = "profile_URL",
+        default,
+        deserialize_with = "deserialize_optional_text"
+    )]
+    #[uniffi(default = None)]
+    pub profile_url: Option<String>,
+    /// The user's main site. Some users have none.
+    #[serde(
+        rename = "site_ID",
+        default,
+        deserialize_with = "deserialize_optional_site_id"
+    )]
+    #[uniffi(default = None)]
+    pub site_id: Option<WpComSiteId>,
+    /// Whether the user's main site can be shown. `None` for a user without one.
+    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
+    #[uniffi(default = None)]
+    pub site_visible: Option<bool>,
+}
+
 /// A user's preferred site, as a like carries it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(from = "RawPreferredBlog")]
 pub struct ReaderLikePreferredBlog {
     /// Missing for about a fifth of the sites seen.
     #[uniffi(default = None)]
@@ -214,61 +256,6 @@ pub struct ReaderLikePreferredBlog {
     /// The site's icon: `icon.img`, else `icon.ico`. Most have none.
     #[uniffi(default = None)]
     pub icon_url: Option<String>,
-}
-
-/// Every field a like can arrive with. `email` and `ip_address` are always `false`, and aren't
-/// kept.
-#[derive(Deserialize)]
-struct RawReaderLike {
-    #[serde(rename = "ID", deserialize_with = "deserialize_u64_or_string_as_t")]
-    id: WpComUserId,
-    /// Without an offset, in UTC.
-    #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
-    date_liked: Option<WpGmtDateTime>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    login: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    first_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    last_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    nice_name: Option<String>,
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    url: Option<String>,
-    #[serde(
-        rename = "avatar_URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    avatar_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    default_avatar: Option<bool>,
-    #[serde(
-        rename = "profile_URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    profile_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    bio: Option<String>,
-    #[serde(
-        rename = "site_ID",
-        default,
-        deserialize_with = "deserialize_optional_site_id"
-    )]
-    site_id: Option<WpComSiteId>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    site_visible: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    primary_blog: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
-    preferred_blog: Option<RawPreferredBlog>,
 }
 
 #[derive(Deserialize)]
@@ -291,30 +278,13 @@ struct RawIcon {
     ico: Option<String>,
 }
 
-impl From<RawReaderLike> for ReaderLike {
-    fn from(raw: RawReaderLike) -> Self {
+impl From<RawPreferredBlog> for ReaderLikePreferredBlog {
+    fn from(raw: RawPreferredBlog) -> Self {
         Self {
             id: raw.id,
-            date_liked: raw.date_liked,
-            login: raw.login,
             name: raw.name,
-            first_name: raw.first_name,
-            last_name: raw.last_name,
-            nice_name: raw.nice_name,
             url: raw.url,
-            avatar_url: raw.avatar_url,
-            default_avatar: raw.default_avatar,
-            profile_url: raw.profile_url,
-            bio: raw.bio,
-            site_id: raw.site_id,
-            site_visible: raw.site_visible,
-            primary_blog: raw.primary_blog,
-            preferred_blog: raw.preferred_blog.map(|blog| ReaderLikePreferredBlog {
-                id: blog.id,
-                name: blog.name,
-                url: blog.url,
-                icon_url: blog.icon.and_then(|icon| icon.img.or(icon.ico)),
-            }),
+            icon_url: raw.icon.and_then(|icon| icon.img.or(icon.ico)),
         }
     }
 }
@@ -353,11 +323,10 @@ pub struct ReaderPostLikeResponse {
     )]
     #[uniffi(default = None)]
     pub post_id: Option<PostId>,
-    /// The user, as a like of theirs lists them, without a `date_liked`. `None` when it can't be
-    /// read, which doesn't fail the answer.
+    /// The signed-in user. `None` when it can't be read, which doesn't fail the answer.
     #[serde(default, deserialize_with = "deserialize_liker")]
     #[uniffi(default = None)]
-    pub liker: Option<ReaderLike>,
+    pub liker: Option<ReaderLiker>,
 }
 
 /// The answer to liking or unliking a comment. Unlike a post's, it has no IDs and no user.
@@ -424,7 +393,7 @@ where
 }
 
 /// The user in the answer to a like. `None` for anything that isn't a user.
-fn deserialize_liker<'de, D>(deserializer: D) -> Result<Option<ReaderLike>, D::Error>
+fn deserialize_liker<'de, D>(deserializer: D) -> Result<Option<ReaderLiker>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -494,17 +463,17 @@ mod tests {
             panic!("Expected three likes");
         };
 
-        assert_eq!(with_site.id, WpComUserId(1001));
+        assert_eq!(with_site.user.id, WpComUserId(1001));
         // Sent as `2015-10-02 23:40:29`, without an offset, and read as UTC.
         assert_eq!(
             with_site.date_liked,
             Some("2015-10-02T23:40:29+00:00".parse().unwrap())
         );
-        assert_eq!(with_site.login.as_deref(), Some("exampleuser1"));
-        assert_eq!(with_site.name.as_deref(), Some("Example User One"));
-        assert_eq!(with_site.default_avatar, Some(false));
-        assert_eq!(with_site.site_id, Some(WpComSiteId(2001)));
-        assert_eq!(with_site.site_visible, Some(true));
+        assert_eq!(with_site.user.login.as_deref(), Some("exampleuser1"));
+        assert_eq!(with_site.user.name.as_deref(), Some("Example User One"));
+        assert_eq!(with_site.user.default_avatar, Some(false));
+        assert_eq!(with_site.user.site_id, Some(WpComSiteId(2001)));
+        assert_eq!(with_site.user.site_visible, Some(true));
         assert_eq!(
             with_site.primary_blog.as_deref(),
             Some("http://exampleuser1.wordpress.com")
@@ -519,18 +488,18 @@ mod tests {
             })
         );
 
-        assert_eq!(hidden_site.site_id, Some(WpComSiteId(2002)));
-        assert_eq!(hidden_site.site_visible, Some(false));
+        assert_eq!(hidden_site.user.site_id, Some(WpComSiteId(2002)));
+        assert_eq!(hidden_site.user.site_visible, Some(false));
         assert_eq!(hidden_site.primary_blog, None);
-        assert_eq!(hidden_site.first_name, None, "Sent as an empty string");
+        assert_eq!(hidden_site.user.first_name, None, "Sent as an empty string");
         let preferred = hidden_site.preferred_blog.as_ref().expect("a blog");
         assert_eq!((preferred.id, &preferred.name), (None, &None));
         assert_eq!(preferred.icon_url, None);
 
-        assert_eq!(no_site.site_id, None);
-        assert_eq!(no_site.site_visible, None);
+        assert_eq!(no_site.user.site_id, None);
+        assert_eq!(no_site.user.site_visible, None);
         assert_eq!(no_site.preferred_blog, None);
-        assert_eq!(no_site.default_avatar, Some(true));
+        assert_eq!(no_site.user.default_avatar, Some(true));
     }
 
     /// A comment's likes, recorded from WordPress.com, with the user replaced. They arrive in the
@@ -544,7 +513,7 @@ mod tests {
         assert_eq!(page.found, Some(6));
         assert_eq!(page.i_like, Some(false));
         assert_eq!(page.likes.len(), 1);
-        assert_eq!(page.likes[0].id, WpComUserId(1001));
+        assert_eq!(page.likes[0].user.id, WpComUserId(1001));
         assert_eq!(
             page.likes[0].date_liked,
             Some("2026-04-30T16:24:55+00:00".parse().unwrap())
@@ -645,11 +614,11 @@ mod tests {
         }))
         .expect("the like parses");
 
-        assert_eq!(like.id, WpComUserId(7));
-        assert_eq!(like.url, None);
+        assert_eq!(like.user.id, WpComUserId(7));
+        assert_eq!(like.user.url, None);
         assert_eq!(like.bio, None);
-        assert_eq!(like.site_id, None);
-        assert_eq!(like.site_visible, Some(true));
+        assert_eq!(like.user.site_id, None);
+        assert_eq!(like.user.site_visible, Some(true));
         assert_eq!(like.date_liked, None);
         let preferred = like.preferred_blog.expect("a blog");
         assert_eq!(preferred.url.as_deref(), Some("https://example.com"));
@@ -687,7 +656,7 @@ mod tests {
             }"#,
         );
 
-        let ids: Vec<_> = page.likes.iter().map(|like| like.id).collect();
+        let ids: Vec<_> = page.likes.iter().map(|like| like.user.id).collect();
         assert_eq!(ids, [WpComUserId(1), WpComUserId(4)]);
         let unreadable: Vec<_> = page.unreadable_likes.iter().map(|l| l.user_id).collect();
         assert_eq!(unreadable, [Some(WpComUserId(2)), None]);
@@ -727,7 +696,6 @@ mod tests {
         assert_eq!(liker.id, WpComUserId(1001));
         assert_eq!(liker.login.as_deref(), Some("exampleuser1"));
         assert_eq!(liker.site_id, Some(WpComSiteId(2001)));
-        assert_eq!(liker.date_liked, None);
     }
 
     /// The shape a like that works is taken to have. It wasn't seen: see

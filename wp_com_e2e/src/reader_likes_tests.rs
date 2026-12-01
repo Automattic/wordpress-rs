@@ -102,7 +102,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             if page.likes.len() > 90 {
                                 return Err("A page has more than 90 likes".into());
                             }
-                            users.extend(page.likes.iter().map(|like| like.id));
+                            users.extend(page.likes.iter().map(|like| like.user.id));
                             counts.insert(page.found);
                             match page.next_page_params(number) {
                                 Some(next) => params = next,
@@ -156,13 +156,22 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     };
 
                     let first = page(vec![]).await?;
-                    let excluded: Vec<_> = first.likes.iter().take(2).map(|like| like.id).collect();
+                    let excluded: Vec<_> = first
+                        .likes
+                        .iter()
+                        .take(2)
+                        .map(|like| like.user.id)
+                        .collect();
                     if excluded.len() != 2 {
                         return Err("The post has too few likes".into());
                     }
                     // Both are left out, and the count still includes them.
                     let rest = page(excluded.clone()).await?;
-                    if rest.likes.iter().any(|like| excluded.contains(&like.id)) {
+                    if rest
+                        .likes
+                        .iter()
+                        .any(|like| excluded.contains(&like.user.id))
+                    {
                         return Err("An excluded user is on the page".into());
                     }
                     if rest.found != first.found || rest.likes.first() != first.likes.get(2) {
