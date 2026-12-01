@@ -225,8 +225,7 @@ impl From<RawPreferredBlog> for ReaderLikePreferredBlog {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostLikeResponse {
     /// Whether the like or unlike went through. `false`, in a 200, for an unlike of a post the
-    /// user doesn't like, and for a like WordPress.com refused after its spam check, such as for
-    /// flood control.
+    /// user doesn't like, and for some likes WordPress.com refuses.
     pub success: bool,
     /// Whether the user likes the post now.
     pub i_like: bool,
@@ -245,8 +244,7 @@ pub struct ReaderPostLikeResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderCommentLikeResponse {
     /// Whether the like or unlike went through. `false`, in a 200, for an unlike of a comment the
-    /// user doesn't like, and for a like WordPress.com refused after its spam check, such as for
-    /// flood control.
+    /// user doesn't like, and for some likes WordPress.com refuses.
     pub success: bool,
     /// Whether the user likes the comment now.
     pub i_like: bool,
@@ -302,9 +300,9 @@ mod tests {
         }
     }
 
-    /// The page the API returns for `params`, out of `likes` given as (user, date liked). It
-    /// follows the query in wpcom's `Likes::likers_for_post`: newest first, then by user, before
-    /// `before`, without the users in `exclude`, and as many as the endpoint allows.
+    /// The page the API returns for `params`, out of `likes` given as (user, date liked): newest
+    /// first, then by user ID, before `before`, without the users in `exclude`, and as many as the
+    /// endpoint allows.
     fn api_page(likes: &[(u64, &str)], params: &ReaderLikesParams) -> ReaderLikesResponse {
         let mut matching: Vec<_> = likes
             .iter()
