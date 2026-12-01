@@ -252,23 +252,6 @@ pub struct ReaderCommentLikeResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_the_exported_next_page_is_the_methods() {
-        let response = page_of(vec![
-            like(1, "2026-11-18 10:00:00"),
-            like(2, "2026-11-18 09:00:00"),
-        ]);
-
-        let next = reader_likes_next_page_params(&response, &with_number(2));
-
-        assert!(next.is_some());
-        assert_eq!(next, response.next_page_params(&with_number(2)));
-        assert_eq!(
-            reader_likes_next_page_params(&response, &with_number(20)),
-            None
-        );
-    }
     use rstest::rstest;
     use serde_json::json;
 

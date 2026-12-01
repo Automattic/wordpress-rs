@@ -77,7 +77,7 @@ mod tests {
     fn all_params() -> ReaderLikesParams {
         ReaderLikesParams {
             number: Some(90),
-            before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
+            before: Some("2026-11-01T00:00:00Z".parse().expect("a valid date")),
             exclude: vec![WpComUserId(11), WpComUserId(22)],
         }
     }
