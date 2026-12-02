@@ -6,6 +6,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -24,6 +25,7 @@ import uniffi.wp_api.WpAuthenticationProvider
 import uniffi.wp_api.WpErrorCode
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -564,7 +566,13 @@ class WpRequestExecutorTest {
             }
         }
 
-        val result = WpLoginClient(emptyList(), NetworkAvailabilityProvider { true })
+        // Discovery also tries `https://` on this port. MockWebServer only speaks plain HTTP, and a TLS
+        // handshake with it can stall until the read timeout, so refuse it, like a site without HTTPS.
+        val refuseHttps = Interceptor { chain ->
+            if (chain.request().url.isHttps) throw ConnectException("This test site has no HTTPS")
+            chain.proceed(chain.request())
+        }
+        val result = WpLoginClient(listOf(refuseHttps), NetworkAvailabilityProvider { true })
             .apiDiscovery(mockWebServer.url("/start").toString())
 
         assertIs<ApiDiscoveryResult.Success>(result)
