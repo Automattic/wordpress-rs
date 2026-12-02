@@ -700,8 +700,8 @@ pub enum RequestExecutionErrorReason {
     CancellationError,
     // The host resolved, but the connection failed: it could not be
     // established (refused, no route, or the host was unreachable), or, on
-    // Kotlin, it dropped before the response arrived. `reqwest` reports a
-    // failure after the connection was established as `HttpError`.
+    // Kotlin, it broke after it opened. On Kotlin, then, the request may
+    // already have reached the server.
     ConnectionError {
         reason: String,
     },
@@ -731,21 +731,21 @@ pub enum RequestExecutionErrorReason {
 }
 
 impl RequestExecutionErrorReason {
-    /// Whether the site could not be reached at all — either its host did not
-    /// resolve (`NonExistentSiteError`) or the host resolved but no connection
-    /// could be established (`ConnectionError`: the connection was refused, there
-    /// was no route, or the host was unreachable).
+    /// Whether the site couldn't be reached: its host did not resolve
+    /// (`NonExistentSiteError`), or the connection to it failed
+    /// (`ConnectionError`).
     ///
-    /// This is a portable signal: every executor (Swift, Kotlin, and `reqwest`)
-    /// classifies both failure modes the same way, so it returns the same answer
-    /// on every platform. To tell the two apart — a domain that doesn't resolve
-    /// vs. a server that's down — match `NonExistentSiteError` and
-    /// `ConnectionError` directly.
+    /// For a DNS failure, or a connection that couldn't be established (refused,
+    /// no route, or the host was unreachable), this is portable: every executor
+    /// (Swift, Kotlin, and `reqwest`) classifies both the same way. To tell the
+    /// two apart — a domain that doesn't resolve vs. a server that's down —
+    /// match `NonExistentSiteError` and `ConnectionError` directly.
     ///
-    /// On Kotlin, `ConnectionError` also covers a connection that dropped before
-    /// the response arrived, so this is `true` for that too. `reqwest` reports
-    /// such a drop as `HttpError`, and Swift reports a lost connection
-    /// (`networkConnectionLost`) as `DeviceIsOfflineError`.
+    /// A connection that breaks after it opened, such as a reset mid-upload,
+    /// differs by platform. Kotlin reports it as `ConnectionError`, so this is
+    /// `true` for it, and the request may already have reached the server.
+    /// `reqwest` reports it as `HttpError` or `GenericError`, and Swift reports a
+    /// lost connection (`networkConnectionLost`) as `DeviceIsOfflineError`.
     ///
     /// Distinct from [`RequestExecutionErrorReason::is_device_offline`]: this
     /// indicates a problem reaching *this particular site*, not a loss of device
@@ -782,12 +782,11 @@ impl RequestExecutionErrorReason {
     /// connection (`notConnectedToInternet`, `networkConnectionLost`) or is barred
     /// from using one right now (`dataNotAllowed`, `internationalRoamingOff`,
     /// `callIsActive`). Kotlin consults a caller-supplied
-    /// `NetworkAvailabilityProvider` when a DNS lookup fails, or a connection
-    /// fails or drops. The
-    /// `reqwest` executor has neither and never constructs `DeviceIsOfflineError`,
-    /// so this always returns `false` there — an offline request typically
-    /// surfaces as a DNS failure (`NonExistentSiteError`) or a connect error
-    /// (`ConnectionError`) instead.
+    /// `NetworkAvailabilityProvider` when a DNS lookup fails, and before it
+    /// reports a `ConnectionError`. The `reqwest` executor has neither and never
+    /// constructs `DeviceIsOfflineError`, so this always returns `false` there —
+    /// an offline request typically surfaces as a DNS failure
+    /// (`NonExistentSiteError`) or a connect error (`ConnectionError`) instead.
     pub fn is_device_offline(&self) -> bool {
         matches!(self, Self::DeviceIsOfflineError { .. })
     }

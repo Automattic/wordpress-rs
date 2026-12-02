@@ -273,20 +273,18 @@ class WpRequestExecutor @JvmOverloads constructor(
         } catch (e: UnknownHostException) {
             RequestExecutionErrorReason.unknownHost(e, networkAvailabilityProvider)
         } catch (e: SocketException) {
-            // The connection never opened (`ConnectException`, `NoRouteToHostException`), or it dropped
-            // mid-request ("Connection reset", "Broken pipe", or "Software caused connection abort" when
-            // the device loses its network). Cancelling a call closes its socket, which also lands here.
+            // The connection never opened (`ConnectException`, `NoRouteToHostException`), or it broke after
+            // it opened ("Connection reset", "Broken pipe", or "Software caused connection abort" when the
+            // device loses its network). Cancelling a call closes its socket, which also lands here.
             if (call.isCanceled()) {
                 RequestExecutionErrorReason.CancellationError
             } else {
                 RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
             }
         } catch (e: SSLException) {
-            // `SSLPeerUnverifiedException` is handled above. During the handshake, an `SSLException` is a
-            // certificate or protocol problem, so it stays generic. That includes a plain `SSLException`,
-            // which the JVM throws for a server that doesn't speak TLS. After the handshake, it means the
-            // connection dropped: Android reports a reset as "Read error: ssl=…: I/O error during system
-            // call, Connection reset by peer".
+            // During the TLS handshake, an `SSLException` is usually a certificate or protocol problem, such
+            // as a server that doesn't speak TLS. After it, Android reports a reset connection this way
+            // ("Read error: ssl=…: I/O error during system call, Connection reset by peer").
             when {
                 call.isCanceled() -> RequestExecutionErrorReason.CancellationError
                 tlsHandshake.inProgress -> RequestExecutionErrorReason.GenericError(
@@ -394,7 +392,8 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
 }
 
 /**
- * A connection to the server could not be established, or it dropped before the response arrived.
+ * A connection to the server could not be established, or it broke after it opened. In that case
+ * the request may already have reached the server.
  *
  * If the device has no network, that is the cause, so it is reported instead of blaming the site.
  * A connect can fail this way without a DNS failure first, for example when the address was
