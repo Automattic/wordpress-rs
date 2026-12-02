@@ -1351,6 +1351,7 @@ mod tests {
             request_url: request.url.clone(),
             request_method: RequestMethod::GET,
             request_header_map: Arc::new(header_map_with_credentials()),
+            response_url: None,
         };
         let parsed: ParsedResponse<(), ()> = ParsedResponse {
             data: (),
