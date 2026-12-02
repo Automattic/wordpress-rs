@@ -34,6 +34,8 @@ else
     if [ -n "${BADSSL_ROOT_CERT:-}" ]; then
         xcrun simctl bootstatus "${device_id}" -b
         xcrun simctl keychain "${device_id}" add-root-cert "${BADSSL_ROOT_CERT}"
+        # Tells the tests that need the copy's certificates to be trusted that they can run here.
+        export TEST_RUNNER_BADSSL_ROOT_TRUSTED=1
     fi
 
     destination="id=${device_id}"

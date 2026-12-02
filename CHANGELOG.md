@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OAuth2ConfigurationStore.configuration_for(endpoints)`: like `find_configuration`, but fails with a localized `OAuth2ConfigurationStoreError` when the site's OAuth2 provider isn't registered, so apps can show a message instead of silently doing nothing.
 - **Internal:** `wp_rs_cli wpcom-login` signs in to WordPress.com in a browser with the OAuth2 authorization code flow and saves the account's bearer token to a file only you can read, without printing it. It reads the application's client ID and secret from a JSON file such as `wp_com_test_credentials.json`. It catches the sign-in itself when the application lists `http://localhost:8765/callback` as a redirect URL, and asks for the address the browser was sent to for any other redirect URL.
 - `WpNetworkResponse.response_url`: the URL a response came from, after any redirects. The Swift, Kotlin and `reqwest` executors set it. It defaults to `nil`/`null`, so Swift and Kotlin code that builds a `WpNetworkResponse` itself keeps compiling; a response without it resolves relative links against `request_url`.
+- **Swift:** `WpRequestExecutor.allowAlternativeNames(_:forCommonName:)` accepts an otherwise-valid certificate whose common name / alternative names don't cover the host being connected to. The chain is still validated — only the hostname check is relaxed. Replaces the ambiguously-named `allowSSL(altNames:forCommonName:)` (now deprecated).
+- **Swift:** `WpRequestExecutor.disableCertificateValidation(forHost:)` accepts *any* TLS certificate — self-signed, expired, or issued by an untrusted root — for a named host, disabling validation entirely. It's the explicit, opt-in counterpart to `allowAlternativeNames(_:forCommonName:)`. Intended for hosts the caller controls, such as a local development or staging server; it exposes the connection to man-in-the-middle attacks and should not be used for production hosts.
+- **Kotlin:** `WpHttpClient.DefaultHttpClient.disableCertificateValidation(host:)` accepts *any* TLS certificate for a named host by routing it to a separate, validation-disabled OkHttp client. Mirrors Swift's `disableCertificateValidation(forHost:)`; the same man-in-the-middle caveats apply, so use it only for hosts the caller controls.
 
 ### Changed
 
@@ -25,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** Two integration tests pass on WordPress 7.2 as well as 6.8.1. The comment test for a missing author accepts the permission error that 7.2 returns first, and the `show_on_front` settings test uses `page`, since WordPress 7.1.5 and later store any other value as `posts`.
 - **Internal:** Moved the browser-style link resolution that `site_icons` uses (relative addresses, `<base href>`, `http`/`https` only) into a shared `html_links` module, so other code that reads links from a page can use it.
 - **Internal:** Replaced the `parse_link_header` dependency with a small RFC 8288 parser.
+- **Internal:** The Swift and Kotlin tests of the certificate exceptions use the local copy of badssl.com, and the login spec's reference implementation for invalid certificates is badssl.com. No test uses `vanilla1.wpmt.co` or the `wordpress-1315525-4803651.cloudwaysapps.com` instance any more, so both can be decommissioned.
+
+### Deprecated
+
+- **Swift:** `WpRequestExecutor.allowSSL(altNames:forCommonName:)` is deprecated. Its name didn't convey what it did, and it conflated two behaviors that are now separate methods: use `allowAlternativeNames(_:forCommonName:)` to accept an otherwise-valid certificate whose name doesn't cover the host, or `disableCertificateValidation(forHost:)` to accept an invalid or self-signed certificate. The shim forwards to `allowAlternativeNames`, so it now validates the certificate chain (see Security).
 
 ### Fixed
 
@@ -43,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The Kotlin `WpRequestExecutor` no longer makes `WpApiClient.request` throw an `InternalException` when it's asked to request an address that isn't `http` or `https`, such as a `file:` API root. OkHttp refuses those addresses, and its `IllegalArgumentException` escaped the executor. The request now fails with `GenericError`, as it does with reqwest.
+- **Kotlin:** TLS chain-validation failures (self-signed, expired, or untrusted-root certificates) are now reported as `RequestExecutionErrorReason.InvalidSslError` (with `GenericSslError`) rather than a generic error. Previously only hostname mismatches (`SSLPeerUnverifiedException`) were classified as SSL errors; other `SSLException`s fell through to `GenericError`, losing the "this is a certificate problem" signal.
+- The certificate-name exception (`allowAlternativeNames(_:forCommonName:)` on Swift, `addAllowedAlternativeNamesForHostname` on Kotlin) now matches the connecting host against the certificate's full set of presented names — Common Name *and* Subject Alternative Names — via a single shared matcher in the Rust core (`SslCertificateInfo.hostIsAllowListed`), instead of hand-rolled per-platform Common Name parsing. Kotlin extracted the Common Name with a bare `session.peerPrincipal.name.replace("CN=", "")`, which left any other subject RDNs (`O`, `L`, `C`, …) attached and so never matched the configured key: the exception silently did nothing for the ordinary multi-RDN certificate it exists to serve, and the opted-in host still failed with the certificate error. Swift keyed on the Common Name alone, so a SAN-only certificate (which omits the Common Name) could not be allow-listed at all. The matcher is case-insensitive and unit-tested in `wp_api` against multi-RDN and SAN-only certificates, and the native trust callbacks now skip the certificate parse entirely when no exception is configured.
+
+### Security
+
+- **Swift:** The certificate-name exception — `allowAlternativeNames(_:forCommonName:)`, formerly `allowSSL(altNames:forCommonName:)` — now re-evaluates the server trust with `SecTrustEvaluateWithError` — under a hostname-relaxed `SecPolicyCreateSSL(true, nil)` policy — before accepting the authentication challenge. Previously the executor's server-trust delegate returned `.useCredential` as soon as the leaf certificate's common name matched the allow-list, so chain signature, issuer, and validity-date checks were skipped entirely and a self-signed certificate copying a legitimate common name would be accepted for any allow-listed host. Chain validation is now enforced; only the hostname check the feature is meant to waive is relaxed, and a certificate that fails re-evaluation falls through to default handling. Consumers that deliberately relied on the previous accept-anything behavior can opt back into it per host with the new `disableCertificateValidation(forHost:)`.
 
 ## [0.11.1] - 2026-11-18
 
