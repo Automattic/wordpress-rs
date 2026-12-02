@@ -11,6 +11,10 @@ import FoundationNetworking
 /// `badssl.localhost`. See `Documentation/local-development.md`.
 private let badsslDomain = ProcessInfo.processInfo.environment["BADSSL_DOMAIN"]
 
+/// Whether the device trusts the root that signs the badssl.com copy's certificates. CI trusts it in
+/// the simulators only, so a test that needs a valid chain on a mismatched name can't run elsewhere.
+private let badsslRootTrusted = ProcessInfo.processInfo.environment["BADSSL_ROOT_TRUSTED"] == "1"
+
 // swiftlint:disable line_length
 @Suite("Login Tests", .enabled(if: !isLinux()))
 class LoginTests {
@@ -295,89 +299,12 @@ class LoginTests {
         )
     }
 
-    @Test("Login Spec Example 17: Invalid SSL Certificate")
+    @Test("Login Spec Example 17: Invalid SSL Certificate", .enabled(if: badsslDomain != nil, "Needs BADSSL_DOMAIN"))
     func testInvalidHTTPsFails() async throws {
-        // `wrong.host.badssl.com` serves a valid, trusted certificate for `*.badssl.com`. A
-        // single-label wildcard doesn't cover the three-label host, so the chain is fine but the
-        // name doesn't match — the pure name-mismatch case.
+        let domain = try #require(badsslDomain)
         await #expect(
             performing: {
-                _ = try await self.client.details(ofSite: "https://wrong.host.badssl.com")
-            },
-            throws: { error in
-                let reason = try #require(try self.getRequestExecutionErrorReason(from: error))
-
-                guard case .invalidSslError(let underlyingReason) = reason else {
-                    Issue.record("The transport error must be `invalidSslError`")
-                    return false
-                }
-
-                #if os(watchOS) // watchOS doesn't make the underlying certificate available to us
-                guard case .genericSslError = underlyingReason else {
-                    Issue.record("The underlying error must be `genericSslError`")
-                    return false
-                }
-                #else
-                guard case .certificateNotValidForName(let hostname, let presentedHostnames) = underlyingReason else {
-                    Issue.record("The underlying error must be `certificateNotValidForName`")
-                    return false
-                }
-
-                #expect(hostname == "wrong.host.badssl.com")
-                // The presented names are the leaf certificate's Common Name and
-                // its SANs, not only the CN. Assert the certificate's identity is
-                // reported and the requested host is absent, without pinning the
-                // exact SAN list (it changes when the certificate is reissued).
-                #expect(presentedHostnames.contains("*.badssl.com"))
-                #expect(!presentedHostnames.contains("wrong.host.badssl.com"))
-                #endif
-
-                return true
-            }
-        )
-    }
-
-    /// This test is unavailable in Linux until https://github.com/swiftlang/swift-corelibs-foundation/pull/4937 lands
-    @Test("Login Spec Example 17: Invalid SSL Certificate with explicit exception", .enabled(if: !isLinux()))
-    func testInvalidHttpsWithExceptionWorks() async throws {
-        // Allow-list the name-mismatched host for the certificate's common name. The chain is
-        // still valid, so `allowAlternativeNames` accepts it and the request gets past the handshake.
-        let executor = WpRequestExecutor(urlSession: .init(configuration: .ephemeral))
-        executor.allowAlternativeNames(["wrong.host.badssl.com"], forCommonName: "*.badssl.com")
-        let client = WordPressLoginClient(requestExecutor: executor)
-
-        await #expect(
-            performing: {
-                _ = try await client.details(ofSite: "https://wrong.host.badssl.com")
-            },
-            throws: { error in
-                // The certificate is accepted, so discovery gets past the handshake and fails only
-                // because badssl.com isn't a WordPress site. Assert that specific failure so the
-                // test pins that the request actually reached the host — "not an SSL error" would
-                // also hold for a DNS failure, a timeout, or a reset that never touched badssl.com.
-                guard let failure = try self.getFindApiRootFailure(from: error),
-                    case .probablyNotAWordPressSite = failure
-                else {
-                    Issue.record("Expected discovery to reach the host and fail as .probablyNotAWordPressSite")
-                    return false
-                }
-                return true
-            }
-        )
-    }
-
-    /// `allowAlternativeNames(_:forCommonName:)` must not become a blanket bypass: a self-signed
-    /// certificate is rejected even when its host is allow-listed, because the chain is still
-    /// validated. Regression test for https://github.com/Automattic/wordpress-rs/issues/1512.
-    @Test("Alternative-name exception still validates the certificate chain", .enabled(if: !isLinux()))
-    func testAllowAlternativeNamesStillValidatesChain() async throws {
-        let executor = WpRequestExecutor(urlSession: .init(configuration: .ephemeral))
-        executor.allowAlternativeNames(["self-signed.badssl.com"], forCommonName: "*.badssl.com")
-        let client = WordPressLoginClient(requestExecutor: executor)
-
-        await #expect(
-            performing: {
-                _ = try await client.details(ofSite: "https://self-signed.badssl.com")
+                _ = try await self.client.details(ofSite: "https://self-signed.\(domain)")
             },
             throws: { error in
                 let reason = try #require(try self.getRequestExecutionErrorReason(from: error))
@@ -390,22 +317,79 @@ class LoginTests {
         )
     }
 
-    /// `disableCertificateValidation(forHost:)` is the explicit full-bypass counterpart to
-    /// `allowAlternativeNames(_:forCommonName:)`: it accepts even a self-signed certificate.
-    /// This test is unavailable in Linux until https://github.com/swiftlang/swift-corelibs-foundation/pull/4937 lands
-    @Test("Disable certificate validation for a host", .enabled(if: !isLinux()))
-    func testDisableCertificateValidationWorks() async throws {
+    /// `wrong.host.<badssl domain>` serves a valid `*.<badssl domain>` certificate on a host it
+    /// doesn't cover. The chain must be trusted for the exception to apply, so this needs the
+    /// copy's root trusted.
+    @Test(
+        "Login Spec Example 17: Invalid SSL Certificate with explicit exception",
+        .enabled(if: badsslDomain != nil && badsslRootTrusted, "Needs BADSSL_DOMAIN and BADSSL_ROOT_TRUSTED")
+    )
+    func testInvalidHttpsWithExceptionWorks() async throws {
+        let domain = try #require(badsslDomain)
         let executor = WpRequestExecutor(urlSession: .init(configuration: .ephemeral))
-        executor.disableCertificateValidation(forHost: "self-signed.badssl.com")
+        executor.allowAlternativeNames(["wrong.host.\(domain)"], forCommonName: "*.\(domain)")
         let client = WordPressLoginClient(requestExecutor: executor)
 
         await #expect(
             performing: {
-                _ = try await client.details(ofSite: "https://self-signed.badssl.com")
+                _ = try await client.details(ofSite: "https://wrong.host.\(domain)")
             },
             throws: { error in
-                // The self-signed certificate is accepted, so discovery reaches the host and fails
-                // only because badssl.com isn't a WordPress site — not merely "not an SSL error".
+                // Failing as "not a WordPress site" shows the request got past the handshake.
+                // "Not an SSL error" would also hold for a DNS failure or a timeout.
+                guard let failure = try self.getFindApiRootFailure(from: error),
+                    case .probablyNotAWordPressSite = failure
+                else {
+                    Issue.record("Expected discovery to reach the host and fail as .probablyNotAWordPressSite")
+                    return false
+                }
+                return true
+            }
+        )
+    }
+
+    /// `allowAlternativeNames(_:forCommonName:)` waives only the name check, so a self-signed
+    /// certificate is rejected even when its host is allow-listed. Regression test for
+    /// https://github.com/Automattic/wordpress-rs/issues/1512.
+    @Test(
+        "Alternative-name exception still validates the certificate chain",
+        .enabled(if: badsslDomain != nil, "Needs BADSSL_DOMAIN")
+    )
+    func testAllowAlternativeNamesStillValidatesChain() async throws {
+        let domain = try #require(badsslDomain)
+        let executor = WpRequestExecutor(urlSession: .init(configuration: .ephemeral))
+        executor.allowAlternativeNames(["self-signed.\(domain)"], forCommonName: "*.\(domain)")
+        let client = WordPressLoginClient(requestExecutor: executor)
+
+        await #expect(
+            performing: {
+                _ = try await client.details(ofSite: "https://self-signed.\(domain)")
+            },
+            throws: { error in
+                let reason = try #require(try self.getRequestExecutionErrorReason(from: error))
+                guard case .invalidSslError = reason else {
+                    Issue.record("A self-signed certificate must be rejected as an `invalidSslError`")
+                    return false
+                }
+                return true
+            }
+        )
+    }
+
+    /// `disableCertificateValidation(forHost:)` accepts any certificate, even a self-signed one.
+    @Test("Disable certificate validation for a host", .enabled(if: badsslDomain != nil, "Needs BADSSL_DOMAIN"))
+    func testDisableCertificateValidationWorks() async throws {
+        let domain = try #require(badsslDomain)
+        let executor = WpRequestExecutor(urlSession: .init(configuration: .ephemeral))
+        executor.disableCertificateValidation(forHost: "self-signed.\(domain)")
+        let client = WordPressLoginClient(requestExecutor: executor)
+
+        await #expect(
+            performing: {
+                _ = try await client.details(ofSite: "https://self-signed.\(domain)")
+            },
+            throws: { error in
+                // Failing as "not a WordPress site" shows the request got past the handshake.
                 guard let failure = try self.getFindApiRootFailure(from: error),
                     case .probablyNotAWordPressSite = failure
                 else {

@@ -272,24 +272,12 @@ class ApiUrlDiscoveryTest {
     }
 
     @Test // Spec Example 17
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
     fun testInvalidHTTPsFails() = runTest {
-        // `wrong.host.badssl.com` serves a valid, trusted `*.badssl.com` certificate that doesn't
-        // cover the host, so the chain is fine but the name doesn't match.
-        val reason = loginClient.apiDiscovery("https://wrong.host.badssl.com")
+        val domain = assertNotNull(badsslDomain)
+        val reason = loginClient.apiDiscovery("https://self-signed.$domain")
             .assertFailureFindApiRoot().getRequestExecutionErrorReason()
         assertInstanceOf(RequestExecutionErrorReason.InvalidSslError::class.java, reason)
-
-        val sslError = (reason as RequestExecutionErrorReason.InvalidSslError).reason
-        assertInstanceOf(
-            InvalidSslErrorReason.CertificateNotValidForName::class.java,
-            sslError
-        )
-
-        val hostname = (sslError as InvalidSslErrorReason.CertificateNotValidForName).hostname
-        val presentedHostnames = sslError.presentedHostnames
-
-        assertEquals(hostname, "wrong.host.badssl.com")
-        assertContains(presentedHostnames, "*.badssl.com")
     }
 
     // `wrong.host.<badssl domain>` serves a valid `*.<badssl domain>` certificate on a host
@@ -330,56 +318,51 @@ class ApiUrlDiscoveryTest {
     }
 
     @Test // Spec Example 17 (with exception)
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
     fun testAllowedHostnamesDoesNotBreakValidSites() = runTest {
+        val domain = assertNotNull(badsslDomain)
         val httpClient = WpHttpClient.DefaultHttpClient(emptyList())
         val executor = WpRequestExecutor(httpClient, NetworkAvailabilityProvider { true })
         val loginClient = WpLoginClient(requestExecutor = executor)
+        httpClient.addAllowedAlternativeNamesForHostname("*.$domain", listOf("wrong.host.$domain"))
 
-        // First, configure an allowed hostname override for a specific cert/hostname pair
-        httpClient.addAllowedAlternativeNamesForHostname(
-            "*.badssl.com",
-            listOf("wrong.host.badssl.com")
-        )
-
-        // The override gets the mismatched host past the handshake; it then fails discovery only
-        // because badssl.com isn't a WordPress site.
-        val overrideReason = loginClient.apiDiscovery("https://wrong.host.badssl.com").assertFailureFindApiRoot()
+        // Failing as "not a WordPress site" shows the request got past the handshake.
+        val overrideReason = loginClient.apiDiscovery("https://wrong.host.$domain").assertFailureFindApiRoot()
         assertInstanceOf(FindApiRootFailure.ProbablyNotAWordPressSite::class.java, overrideReason)
 
-        // Other valid SSL sites should still work via fallback to default hostname verification.
-        // google.com uses wildcard/SAN certificates which require proper OkHttp verification.
+        // Sites the exception doesn't name still get OkHttp's own hostname verification.
         val reason = loginClient.apiDiscovery("https://google.com").assertFailureFindApiRoot()
         assertInstanceOf(FindApiRootFailure.ProbablyNotAWordPressSite::class.java, reason)
     }
 
-    @Test // Alternative-name exception must not bypass chain validation
+    // The alternative-name exception waives only the name check, so a self-signed certificate is
+    // rejected even when its host is allow-listed.
+    @Test
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
     fun testAllowedHostnamesStillValidatesCertificateChain() = runTest {
+        val domain = assertNotNull(badsslDomain)
         val httpClient = WpHttpClient.DefaultHttpClient(emptyList())
         val executor = WpRequestExecutor(httpClient, NetworkAvailabilityProvider { true })
-        httpClient.addAllowedAlternativeNamesForHostname(
-            "*.badssl.com",
-            listOf("self-signed.badssl.com")
-        )
+        httpClient.addAllowedAlternativeNamesForHostname("*.$domain", listOf("self-signed.$domain"))
 
-        // Allow-listing only relaxes the hostname check; the chain is still validated by the default
-        // trust manager, so a self-signed certificate is rejected even for an allow-listed host.
         val reason = WpLoginClient(requestExecutor = executor)
-            .apiDiscovery("https://self-signed.badssl.com")
+            .apiDiscovery("https://self-signed.$domain")
             .assertFailureFindApiRoot().getRequestExecutionErrorReason()
         assertInstanceOf(RequestExecutionErrorReason.InvalidSslError::class.java, reason)
     }
 
-    @Test // Layer 2: disabling validation accepts any certificate
+    // Disabling validation for a host accepts any certificate, even a self-signed one.
+    @Test
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
     fun testDisableCertificateValidationWorks() = runTest {
+        val domain = assertNotNull(badsslDomain)
         val httpClient = WpHttpClient.DefaultHttpClient(emptyList())
         val executor = WpRequestExecutor(httpClient, NetworkAvailabilityProvider { true })
-        httpClient.disableCertificateValidation("self-signed.badssl.com")
+        httpClient.disableCertificateValidation("self-signed.$domain")
 
-        // With validation disabled for the host, even a self-signed certificate is accepted, so the
-        // request gets past the handshake; discovery then fails only because badssl.com isn't a
-        // WordPress site.
+        // Failing as "not a WordPress site" shows the request got past the handshake.
         val reason = WpLoginClient(requestExecutor = executor)
-            .apiDiscovery("https://self-signed.badssl.com").assertFailureFindApiRoot()
+            .apiDiscovery("https://self-signed.$domain").assertFailureFindApiRoot()
         assertInstanceOf(FindApiRootFailure.ProbablyNotAWordPressSite::class.java, reason)
     }
 
