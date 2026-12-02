@@ -52,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Kotlin: `DebugMiddleware` no longer prints credentials. On requests and responses, it prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`. It redacts secret query values in the URL, and secret members such as `access_token` and `password` in a JSON response body with `redactJsonBodyForLog`, which prints the body compactly.
+- Kotlin: `DebugMiddleware` redacts credentials. On requests and responses, it prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`. It redacts secret query values in the URL, and secret members such as `access_token` and `password` in a JSON response body with `redactJsonBodyForLog`, which prints the body compactly. A response body that isn't JSON is printed as it is.
 - `redact_request_url_for_log` also redacts the value of a `cookie` query parameter.
 - The reqwest executor's `GenericError` and `NonExistentSiteError` messages end with the request's URL as `redact_request_url_for_log` prints it, so a secret query value, such as `token`, is redacted.
 - The `Debug` output of `WpNetworkHeaderMap`, and so of `WpNetworkRequest`, `WpMultipartFormRequest`, `WpNetworkResponse` and `ParsedResponse`, prints a header that carries a credential with its value redacted by `redact_header_value_for_log`. `WpNetworkRequest`'s prints the body's size in place of the body, and `WpNetworkResponse`'s prints the body through `redact_json_body_for_log`. `WpAuthentication`'s `Debug` output no longer includes its token or nonce, and the headers it adds are marked sensitive.
