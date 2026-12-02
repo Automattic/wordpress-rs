@@ -345,6 +345,15 @@ impl WpAuthenticationProvider {
         is_bearer
     }
 
+    /// Returns a provider that passes on `provider`'s credential only while it's a bearer token,
+    /// such as a WordPress.com account's, and otherwise sends none. Requests made with it never
+    /// carry a self-hosted site's password or nonce.
+    pub fn bearer_only(provider: Arc<WpAuthenticationProvider>) -> Self {
+        Self::DynamicAuthenticationProvider {
+            inner: Arc::new(BearerOnly(provider)),
+        }
+    }
+
     pub fn insert_header(&self, headers: &mut HeaderMap) {
         match self {
             WpAuthenticationProvider::StaticAuthenticationProvider { auth } => {
@@ -365,6 +374,73 @@ impl WpAuthenticationProvider {
             }
             WpAuthenticationProvider::Modifiable { .. } => false,
         }
+    }
+}
+
+struct BearerOnly(Arc<WpAuthenticationProvider>);
+
+impl Debug for BearerOnly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BearerOnly")
+    }
+}
+
+#[async_trait::async_trait]
+impl WpDynamicAuthenticationProvider for BearerOnly {
+    fn auth(&self) -> WpAuthentication {
+        match self.0.current_auth() {
+            bearer @ WpAuthentication::Bearer { .. } => bearer,
+            _ => WpAuthentication::None,
+        }
+    }
+
+    async fn refresh(&self) -> bool {
+        matches!(self.0.current_auth(), WpAuthentication::Bearer { .. }) && self.0.refresh().await
+    }
+}
+
+#[cfg(test)]
+mod bearer_only_tests {
+    use super::*;
+
+    fn header(auth: WpAuthentication) -> Option<String> {
+        let provider = WpAuthenticationProvider::bearer_only(Arc::new(
+            WpAuthenticationProvider::static_with_auth(auth),
+        ));
+        let mut headers = HeaderMap::new();
+        provider.insert_header(&mut headers);
+        assert!(headers.get("X-WP-Nonce").is_none());
+        headers
+            .get(http::header::AUTHORIZATION)
+            .map(|value| value.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn passes_on_a_bearer_token() {
+        assert_eq!(
+            header(WpAuthentication::Bearer {
+                token: "token".to_string()
+            }),
+            Some("Bearer token".to_string())
+        );
+    }
+
+    #[test]
+    fn sends_nothing_for_other_credentials() {
+        assert_eq!(
+            header(WpAuthentication::from_username_and_password(
+                "user".to_string(),
+                "password".to_string()
+            )),
+            None
+        );
+        assert_eq!(
+            header(WpAuthentication::Nonce {
+                nonce: "nonce".to_string()
+            }),
+            None
+        );
+        assert_eq!(header(WpAuthentication::None), None);
     }
 }
 

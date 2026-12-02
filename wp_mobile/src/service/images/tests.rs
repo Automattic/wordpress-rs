@@ -44,6 +44,8 @@ struct Sent {
 struct TestExecutor {
     replies: Mutex<Vec<(String, VecDeque<Reply>)>>,
     sent: Mutex<Vec<Sent>>,
+    /// Every request's `Authorization` header, in order.
+    authorizations: Mutex<Vec<Option<String>>>,
     sleeps: Mutex<Vec<u64>>,
     cancelled: Mutex<Vec<String>>,
 }
@@ -101,6 +103,10 @@ impl RequestExecutor for TestExecutor {
             .to_header_map()
             .get(http::header::AUTHORIZATION)
             .map(|value| value.to_str().unwrap().to_string());
+        self.authorizations
+            .lock()
+            .unwrap()
+            .push(authorization.clone());
         self.sent.lock().unwrap().push(Sent {
             url: url.clone(),
             with_token: authorization.as_deref() == Some(&format!("Bearer {TOKEN}")),
@@ -281,6 +287,36 @@ async fn only_a_bearer_token_is_ever_sent(#[case] auth: WpAuthentication) {
     let sent = executor.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
     assert!(!sent[0].with_token);
+}
+
+#[tokio::test]
+async fn a_self_hosted_sites_password_is_never_sent() {
+    let (client, executor) = client_with(WpAuthentication::from_username_and_password(
+        "user".to_string(),
+        "password".to_string(),
+    ));
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+    executor.reply(SITE_LOOKUP, Reply::Json(200, site_json(true, true)));
+    executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
+
+    let _ = client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await;
+
+    assert!(
+        executor
+            .sent()
+            .iter()
+            .any(|sent| sent.url.starts_with(SITE_LOOKUP))
+    );
+    assert!(
+        executor
+            .authorizations
+            .lock()
+            .unwrap()
+            .iter()
+            .all(Option::is_none)
+    );
 }
 
 #[tokio::test]

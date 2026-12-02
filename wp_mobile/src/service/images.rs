@@ -137,7 +137,14 @@ impl ImageClient {
         Self {
             executor: delegate.request_executor.clone(),
             auth: delegate.auth_provider.clone(),
-            wpcom: WpComApiClient::new(delegate),
+            // Site lookups go to WordPress.com, so they must never carry a self-hosted site's
+            // password or nonce.
+            wpcom: WpComApiClient::new(WpApiClientDelegate {
+                auth_provider: Arc::new(WpAuthenticationProvider::bearer_only(
+                    delegate.auth_provider.clone(),
+                )),
+                ..delegate
+            }),
             sites: Mutex::default(),
             downloads: Mutex::default(),
         }
