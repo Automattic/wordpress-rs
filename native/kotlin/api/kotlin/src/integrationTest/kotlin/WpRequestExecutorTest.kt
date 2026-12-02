@@ -486,15 +486,15 @@ class WpRequestExecutorTest {
         // reports it as a `SocketException`. A network interceptor runs once the handshake is done,
         // so it throws Android's exception at the point a real one would occur.
         val message = "Read error: ssl=0x7b: I/O error during system call, Connection reset by peer"
-        val server = httpsServer()
-        server.enqueue(MockResponse())
+        httpsServer().use { server ->
+            server.enqueue(MockResponse())
 
-        val client = trustingClient().newBuilder().addNetworkInterceptor { throw SSLException(message) }.build()
-        val reason = requestFailingWith(client = client, url = server.url("/wp-json").toString())
+            val client = trustingClient().newBuilder().addNetworkInterceptor { throw SSLException(message) }.build()
+            val reason = requestFailingWith(client = client, url = server.url("/wp-json").toString())
 
-        assertIs<RequestExecutionErrorReason.ConnectionError>(reason)
-        assertEquals(message, reason.reason)
-        server.shutdown()
+            assertIs<RequestExecutionErrorReason.ConnectionError>(reason)
+            assertEquals(message, reason.reason)
+        }
     }
 
     @Test
@@ -525,13 +525,13 @@ class WpRequestExecutorTest {
     fun `a certificate the client doesn't trust stays GenericError`() = runTest {
         // The handshake fails with an `SSLHandshakeException`, which must not be read as a dropped
         // connection. Addressed by IP, so a refused IPv6 attempt can't take the exception's place.
-        val server = httpsServer()
-        val url = server.url("/wp-json").newBuilder().host("127.0.0.1").build()
+        httpsServer().use { server ->
+            val url = server.url("/wp-json").newBuilder().host("127.0.0.1").build()
 
-        val reason = requestFailingWith(url = url.toString())
+            val reason = requestFailingWith(url = url.toString())
 
-        assertIs<RequestExecutionErrorReason.GenericError>(reason)
-        server.shutdown()
+            assertIs<RequestExecutionErrorReason.GenericError>(reason)
+        }
     }
 
     private fun largeFile(directory: Path): File =
