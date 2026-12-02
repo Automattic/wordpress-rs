@@ -339,16 +339,14 @@ impl WpSupportsLocalization for QueryPairError {
 /// The key PHP stores a query-string variable under in `$_GET`, given the
 /// decoded name from the URL.
 ///
-/// PHP rewrites incoming names before storing them: it drops leading spaces,
-/// treats a `[` that has a later `]` as the start of an array index (so only
-/// the part before it is the key), and turns `.`, ` ` and an unmatched `[` into
-/// `_`. Without this, `rest.route` or `rest route` would slip past a plain
+/// PHP rewrites incoming names before storing them: it ends the name at the
+/// first NUL byte, drops leading spaces, treats a `[` that has a later `]` as
+/// the start of an array index (so only the part before it is the key), and
+/// turns `.`, ` ` and an unmatched `[` into `_`. Without this, `rest.route`,
+/// `rest route` or `rest_route\0x` would slip past a plain
 /// `== "rest_route"` check and still override the route.
-///
-/// PHP converts only the first unmatched `[`, while this converts every `[`.
-/// That only changes names containing two or more `[`, which can never come
-/// out as `rest_route`, so the one comparison this exists for is unaffected.
 fn php_query_var_name(name: &str) -> String {
+    let name = name.split('\0').next().unwrap_or_default();
     let name = name.trim_start_matches(' ');
     let key = match name.find('[') {
         Some(open) if name[open..].contains(']') => &name[..open],
@@ -605,6 +603,7 @@ mod tests {
         "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
         "rest route"
     )]
+    #[case::path_root_nul("https://example.com/wp-json/wp/v2/themes", "rest_route\0x")]
     fn by_appending_rest_route_is_rejected(#[case] input: &str, #[case] name: &str) {
         let parsed = ParsedUrl::parse(input).expect("valid url");
         let result = parsed
@@ -631,12 +630,16 @@ mod tests {
     #[case::empty_array_index("rest_route[]", "rest_route")]
     #[case::array_index("rest_route[x]", "rest_route")]
     #[case::dot_with_array_index("rest.route[x]", "rest_route")]
+    #[case::nul_suffix("rest_route\0x", "rest_route")]
+    #[case::trailing_nul("rest_route\0", "rest_route")]
     // --- Reach WordPress as some other name ---
     #[case::nested_brackets("rest[route[x]]", "rest")]
     #[case::array_of_rest("rest[route]", "rest")]
     #[case::trailing_underscore("rest_route_", "rest_route_")]
     #[case::stray_closing_bracket("rest_route]", "rest_route]")]
     #[case::unmatched_bracket_suffix("rest_route[x", "rest_route_x")]
+    #[case::nul_in_array_index("rest_route[\0]", "rest_route_")]
+    #[case::two_unmatched_brackets("a[b[c", "a_b_c")]
     #[case::trailing_space("rest_route ", "rest_route_")]
     #[case::trailing_dot("rest_route.", "rest_route_")]
     #[case::double_dot("rest..route", "rest__route")]
