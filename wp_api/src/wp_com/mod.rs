@@ -26,6 +26,7 @@ pub mod stats_city_views;
 pub mod stats_clicks;
 pub mod stats_country_views;
 pub mod stats_devices;
+pub mod stats_email_opens;
 pub mod stats_emails_summary;
 pub mod stats_file_downloads;
 pub mod stats_insights;

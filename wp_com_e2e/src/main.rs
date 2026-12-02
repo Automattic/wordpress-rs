@@ -17,6 +17,7 @@ mod sites_tests;
 mod stats_archives_tests;
 mod stats_city_views_tests;
 mod stats_country_views_tests;
+mod stats_email_opens_tests;
 mod stats_emails_summary_tests;
 mod stats_insights_tests;
 mod stats_post_tests;
@@ -77,6 +78,7 @@ fn collect_tests(ctx: Arc<TestContext>) -> Vec<Trial> {
     tests.extend(support_eligibility_test::tests(Arc::clone(&ctx)));
     tests.extend(support_tickets_test::tests(Arc::clone(&ctx)));
     tests.extend(unified_conversations_tests::tests(Arc::clone(&ctx)));
+    tests.extend(stats_email_opens_tests::tests(Arc::clone(&ctx)));
     tests.extend(stats_emails_summary_tests::tests(Arc::clone(&ctx)));
     tests.extend(stats_subscribers_tests::tests(Arc::clone(&ctx)));
     tests.extend(stats_top_posts_tests::tests(Arc::clone(&ctx)));
