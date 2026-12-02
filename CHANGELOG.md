@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Kotlin: `DebugMiddleware` no longer prints credentials. On requests and responses, it prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`. It redacts secret query values in the URL, and secret members such as `access_token` and `password` in a JSON response body with `redactJsonBodyForLog`, which prints the body compactly.
 - `redact_request_url_for_log` also redacts the value of a `cookie` query parameter.
-- The `Debug` output of `WpNetworkHeaderMap`, and so of `WpNetworkRequest`, `WpMultipartFormRequest`, `WpNetworkResponse` and `ParsedResponse`, prints a header that carries a credential with its value redacted by `redact_header_value_for_log`. `WpAuthentication`'s `Debug` output no longer includes its token or nonce, and the headers it adds are marked sensitive.
+- The `Debug` output of `WpNetworkHeaderMap`, and so of `WpNetworkRequest`, `WpMultipartFormRequest`, `WpNetworkResponse` and `ParsedResponse`, prints a header that carries a credential with its value redacted by `redact_header_value_for_log`. `WpNetworkRequest`'s prints the body's size in place of the body, and `WpNetworkResponse`'s prints the body through `redact_json_body_for_log`. `WpAuthentication`'s `Debug` output no longer includes its token or nonce, and the headers it adds are marked sensitive.
 - Swift: `WpNetworkRequest.debugPrint()` prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`, redacts secret query values in the URL, and prints the body's size in place of the body. `DebugMiddleware` logs the URL without its user info, fragment or secret query values.
 
 ## [0.11.1] - 2026-11-18

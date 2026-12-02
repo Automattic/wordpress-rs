@@ -2,7 +2,7 @@ use self::endpoint::WpEndpointUrl;
 use crate::{
     api_error::{ParsedRequestError, RequestExecutionError, WpApiError, WpErrorCode},
     auth::{WpAuthentication, WpAuthenticationProvider},
-    log_redaction::{is_credential_header, redact_header_value_for_log},
+    log_redaction::{is_credential_header, redact_header_value_for_log, redact_json_body_for_log},
     url_query::{FromUrlQueryPairs, UrlQueryPairsMap},
 };
 use crate::{html_links::resolve_web_address, link_header};
@@ -302,21 +302,24 @@ impl WpNetworkRequest {
     }
 }
 
+/// Prints the body as its size only, since a form body can carry a password or an
+/// OAuth client secret.
 impl Debug for WpNetworkRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body = match &self.body {
+            Some(body) => format!("<{} bytes, not printed>", body.inner.len()),
+            None => "None".to_string(),
+        };
         let mut s = format!(
             indoc::indoc! {"
                 WpNetworkRequest {{
                     method: '{:?}',
                     url: '{:?}',
                     header_map: '{:?}',
-                    body: '{:?}'
+                    body: '{}'
                 }}
                 "},
-            self.method,
-            self.url,
-            self.header_map,
-            self.body_as_string()
+            self.method, self.url, self.header_map, body
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -1005,6 +1008,8 @@ impl FromStr for HttpAuthMethod {
     }
 }
 
+/// Prints the body through [`redact_json_body_for_log`], so a JSON body's secrets, such
+/// as an `access_token`, are left out. A body that isn't JSON is printed as it is.
 impl Debug for WpNetworkResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = format!(
@@ -1017,7 +1022,7 @@ impl Debug for WpNetworkResponse {
                 "},
             self.status_code,
             self.response_header_map,
-            self.body_as_string()
+            redact_json_body_for_log(&self.body_as_string())
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -1285,17 +1290,23 @@ mod tests {
 
     #[test]
     fn debug_of_a_request_and_its_response_leaves_out_credentials() {
+        // The form body the cookie-and-nonce login sends.
+        let form_body = format!("log=admin&pwd={NOT_A_REAL_TOKEN}");
         let request = WpNetworkRequest {
             uuid: "uuid".to_string(),
             retry_count: 0,
-            method: RequestMethod::GET,
-            url: WpEndpointUrl("https://example.com/wp-json/wp/v2/posts".to_string()),
+            method: RequestMethod::POST,
+            url: WpEndpointUrl("https://example.com/wp-login.php".to_string()),
             header_map: Arc::new(header_map_with_credentials()),
-            body: None,
+            body: Some(Arc::new(WpNetworkRequestBody::new(
+                form_body.clone().into_bytes(),
+            ))),
         };
         let retried = request.adding_http_authentication("admin", NOT_A_REAL_TOKEN);
+        // The body `POST /oauth2/token` answers with.
         let response = WpNetworkResponse {
-            body: b"[]".to_vec(),
+            body: format!(r#"{{"access_token":"{NOT_A_REAL_TOKEN}","token_type":"bearer"}}"#)
+                .into_bytes(),
             status_code: 200,
             response_header_map: Arc::new(header_map_with_credentials()),
             request_url: request.url.clone(),
@@ -1319,6 +1330,12 @@ mod tests {
             assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
             assert!(printed.contains("REDACTED"), "{printed}");
         }
+        let body_size = format!("body: '<{} bytes, not printed>'", form_body.len());
+        assert!(format!("{request:?}").contains(&body_size), "{request:?}");
+        assert!(
+            format!("{response:?}").contains(r#""access_token":"REDACTED""#),
+            "{response:?}"
+        );
         // The retry's `Basic` credentials are base64, so check for them as sent.
         let encoded =
             base64::engine::general_purpose::STANDARD.encode(format!("admin:{NOT_A_REAL_TOKEN}"));
