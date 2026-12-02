@@ -11,6 +11,10 @@ public final class WPComApiClient: Sendable {
     private let internalClient: WordPressAPIInternal.UniffiWpComApiClient
     private let delegate: WpApiClientDelegate
 
+    /// Downloads remote images, resized where the server can resize them. It sends this client's
+    /// token only to WordPress.com, and only when the token is a WordPress.com account's.
+    public let images: ImageClient
+
     public static func oauthConfiguration(
         clientId: UInt64,
         clientSecret: String,
@@ -28,6 +32,7 @@ public final class WPComApiClient: Sendable {
     public init(delegate: WpApiClientDelegate) {
         self.delegate = delegate // We need to retain this ourselves because it's passed to a Rust object
         self.internalClient = UniffiWpComApiClient(delegate: delegate)
+        self.images = ImageClient(delegate: delegate)
     }
 
     public convenience init(
