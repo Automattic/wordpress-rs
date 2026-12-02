@@ -345,11 +345,13 @@ public extension WpNetworkHeaderMap {
 public extension WpNetworkRequest {
 
     #if DEBUG
-    /// Prints the request for debugging, leaving out what grants access to an account: the value of a header
-    /// that carries a credential, such as `Authorization` or `Cookie`, is `REDACTED` (see
-    /// `redactHeaderValueForLog`); the URL loses its user info, its fragment and its secret query values, such
-    /// as `token` (see `redactRequestUrlForLog`); and the body is printed as its size only, since a form body can
-    /// carry a password or an OAuth client secret.
+    /// Prints the request for debugging, leaving out what grants access to an account.
+    ///
+    /// - A header that carries a credential, such as `Authorization` or `Cookie`, is printed with `REDACTED` in
+    ///   place of its value (see `redactHeaderValueForLog`).
+    /// - The URL is printed without its user info, its fragment and its secret query values, such as `token`
+    ///   (see `redactRequestUrlForLog`).
+    /// - The body is printed as its size only, since a form body can carry a password or an OAuth client secret.
     func debugPrint() {
         let lines = DebugLogRedaction.requestLines(
             method: method().rawValue,

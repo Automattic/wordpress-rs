@@ -17,7 +17,6 @@ public final class DebugMiddleware: WpApiMiddleware {
         #if canImport(OSLog)
         Logger.requests.info("Performed Request:")
         Logger.requests.info("\t Method:\t\(request.method().rawValue)")
-        // Without the user info, the fragment and secret query values, such as `token`.
         Logger.requests.info("\t URL:\t\(redactRequestUrlForLog(url: request.url(), detail: .full))")
         #endif
         return response
