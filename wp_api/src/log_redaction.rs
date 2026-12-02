@@ -834,10 +834,10 @@ mod tests {
 
     #[rstest]
     #[case::bearer_keeps_its_scheme("Authorization", "Bearer abc123", "Bearer REDACTED")]
-    #[case::basic_keeps_its_scheme("authorization", "Basic YWRtaW46aHVudGVyMg==", "Basic REDACTED")]
+    #[case::basic_keeps_its_scheme("authorization", "Basic not-a-real-token", "Basic REDACTED")]
     #[case::proxy_authorization_keeps_its_scheme(
         "Proxy-Authorization",
-        "Basic YWRtaW46aHVudGVyMg==",
+        "Basic not-a-real-token",
         "Basic REDACTED"
     )]
     #[case::the_name_is_matched_without_regard_to_case(
