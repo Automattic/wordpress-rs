@@ -52,8 +52,9 @@ class DebugMiddlewareIntegrationTest {
         assertEquals("Bearer $SECRET", mockWebServer.takeRequest().getHeader("Authorization"))
 
         assertFalse(output.contains(SECRET), output)
-        assertTrue(output.contains(": Bearer REDACTED"), output)
-        assertTrue(output.contains(": REDACTED"), output)
+        // Header names arrive in lower case, as `http::HeaderMap` stores them.
+        assertTrue(output.contains("  authorization: Bearer REDACTED"), output)
+        assertTrue(output.contains("  set-cookie: REDACTED"), output)
         assertTrue(output.contains("per_page=1"), output)
         assertTrue(output.contains("WpDebug: []"), output)
     }
