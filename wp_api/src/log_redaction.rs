@@ -10,7 +10,8 @@
 //! that every platform reports a failure the same way.
 //!
 //! The same goes for the debug output of a request: how a header that carries a
-//! credential is printed is decided here, in [`redact_header_value_for_log`].
+//! credential is printed is decided here, in [`redact_header_value_for_log`],
+//! and how a JSON body's secrets are, in [`redact_json_body_for_log`].
 
 use crate::api_error::{RequestExecutionError, WpApiError, WpErrorCode};
 use crate::login::url_discovery::{
@@ -83,8 +84,8 @@ pub enum WpResponseBodyLogDetail {
     Full,
 }
 
-/// Substrings that make a query parameter's name a secret whatever it is
-/// prefixed or suffixed with, so `refresh_token` and `id_token` are covered
+/// Substrings that make a query parameter's or a JSON member's name a secret
+/// whatever it is prefixed or suffixed with, so `refresh_token` and `id_token` are covered
 /// alongside `access_token`. A key containing one of these is not expected to be innocent.
 const ALWAYS_REDACTED_KEY_SUBSTRINGS: &[&str] = &["token", "secret", "password"];
 
@@ -105,6 +106,7 @@ const ALWAYS_REDACTED_QUERY_KEYS: &[&str] = &[
     "auth",
     "authorization",
     "code",
+    "cookie",
     "hmac",
     "nonce",
     "passwd",
@@ -115,6 +117,11 @@ const ALWAYS_REDACTED_QUERY_KEYS: &[&str] = &[
     "signature",
     "_wpnonce",
 ];
+
+/// Names in [`ALWAYS_REDACTED_QUERY_KEYS`] that aren't secrets as a JSON
+/// member: in a response body, `code` is usually an error's code, which is what
+/// a debug log is read for.
+const QUERY_KEYS_KEPT_IN_JSON: &[&str] = &["code"];
 
 /// Query parameters that identify the endpoint rather than describe the
 /// request, so their values survive [`WpRequestUrlLogDetail::QueryKeysOnly`].
@@ -217,6 +224,41 @@ pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
     }
 }
 
+/// A JSON body as it can be printed for debugging.
+///
+/// When `body` is a JSON object or array, the value of each member whose name
+/// marks it as a secret becomes `"REDACTED"`, whatever the value is and at any
+/// depth. The names are those whose query parameter values
+/// [`redact_request_url_for_log`] removes at every level, except `code`, which
+/// in a JSON body is usually an error's code. The JSON is written back
+/// compactly, so its spacing and member order can differ from the body's.
+///
+/// Any other body is returned as it is.
+#[uniffi::export]
+pub fn redact_json_body_for_log(body: &str) -> String {
+    match serde_json::from_str::<Value>(body) {
+        Ok(mut value @ (Value::Object(_) | Value::Array(_))) => {
+            redact_json_secrets(&mut value);
+            value.to_string()
+        }
+        _ => body.to_string(),
+    }
+}
+
+fn redact_json_secrets(value: &mut Value) {
+    match value {
+        Value::Object(members) => members.iter_mut().for_each(|(name, value)| {
+            if is_secret_json_member(name) {
+                *value = Value::String(REDACTED_VALUE.to_string());
+            } else {
+                redact_json_secrets(value);
+            }
+        }),
+        Value::Array(items) => items.iter_mut().for_each(redact_json_secrets),
+        _ => {}
+    }
+}
+
 /// Whether `name` is a header whose value is a credential, matched without
 /// regard to case.
 pub(crate) fn is_credential_header(name: &str) -> bool {
@@ -315,11 +357,21 @@ fn normalize_query_key(key: &str) -> &str {
 }
 
 fn is_always_redacted_key(key: &str) -> bool {
-    let key = normalize_query_key(key).to_ascii_lowercase();
+    is_secret_name(&normalize_query_key(key).to_ascii_lowercase())
+}
+
+fn is_secret_json_member(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !QUERY_KEYS_KEPT_IN_JSON.contains(&name.as_str()) && is_secret_name(&name)
+}
+
+/// Whether a lower-case `name` is named by [`ALWAYS_REDACTED_KEY_SUBSTRINGS`] or
+/// [`ALWAYS_REDACTED_QUERY_KEYS`].
+fn is_secret_name(name: &str) -> bool {
     ALWAYS_REDACTED_KEY_SUBSTRINGS
         .iter()
-        .any(|candidate| key.contains(candidate))
-        || ALWAYS_REDACTED_QUERY_KEYS.contains(&key.as_str())
+        .any(|candidate| name.contains(candidate))
+        || ALWAYS_REDACTED_QUERY_KEYS.contains(&name)
 }
 
 fn is_endpoint_key(key: &str) -> bool {
@@ -810,6 +862,67 @@ mod tests {
         #[case] expected: &str,
     ) {
         assert_eq!(redact_header_value_for_log(name, value), expected);
+    }
+
+    #[test]
+    fn a_json_body_loses_its_secrets_at_any_depth() {
+        let body = r#"{
+            "access_token": "abc123", "token_type": "bearer", "blog_id": "1",
+            "nested": {"Password": "abc123", "name": "Example"},
+            "items": [{"refresh_token": "abc123"}], "expires_token": 12345,
+            "message": "has \"quotes\" and a password: in it"
+        }"#;
+
+        let redacted: Value = serde_json::from_str(&redact_json_body_for_log(body))
+            .expect("the redacted body is JSON");
+
+        assert_eq!(
+            redacted,
+            serde_json::json!({
+                "access_token": "REDACTED", "token_type": "REDACTED", "blog_id": "1",
+                "nested": {"Password": "REDACTED", "name": "Example"},
+                "items": [{"refresh_token": "REDACTED"}], "expires_token": "REDACTED",
+                "message": "has \"quotes\" and a password: in it"
+            })
+        );
+    }
+
+    #[test]
+    fn a_secret_json_member_is_redacted_whatever_its_value() {
+        let body = r#"{"tokens": ["abc", "def"], "secret": {"value": "abc"}, "nonce": 7}"#;
+
+        let redacted: Value = serde_json::from_str(&redact_json_body_for_log(body))
+            .expect("the redacted body is JSON");
+
+        assert_eq!(
+            redacted,
+            serde_json::json!({"tokens": "REDACTED", "secret": "REDACTED", "nonce": "REDACTED"})
+        );
+    }
+
+    #[test]
+    fn a_json_error_keeps_its_code() {
+        // `code` is redacted in a query, where it's an authorization code, but in a
+        // body it names the error.
+        let body = r#"{"code":"rest_forbidden","message":"Sorry"}"#;
+        assert_eq!(redact_json_body_for_log(body), body);
+    }
+
+    #[test]
+    fn a_json_array_loses_its_members_secrets() {
+        assert_eq!(
+            redact_json_body_for_log(r#"[{"password":"abc"},{"id":1}]"#),
+            r#"[{"password":"REDACTED"},{"id":1}]"#
+        );
+    }
+
+    #[rstest]
+    #[case::not_json("<html><body>Not found</body></html>")]
+    #[case::a_json_string(r#""abc123""#)]
+    #[case::a_json_number("42")]
+    #[case::empty("")]
+    fn a_body_that_is_not_a_json_object_or_array_is_returned_as_it_is(#[case] body: &str) {
+        assert_eq!(redact_json_body_for_log(body), body);
     }
 
     #[test]

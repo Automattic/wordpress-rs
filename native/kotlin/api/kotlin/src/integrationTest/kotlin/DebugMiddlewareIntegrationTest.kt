@@ -22,7 +22,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Runs [DebugMiddleware] on a real request, with the `Authorization` header the client adds, and
+ * Runs [DebugMiddleware] on real requests, with the `Authorization` header the client adds, and
  * checks what it prints. The redaction rules themselves are tested in Rust, in `log_redaction`.
  */
 class DebugMiddlewareIntegrationTest {
@@ -41,12 +41,43 @@ class DebugMiddlewareIntegrationTest {
 
     @Test
     fun `a request's credentials are sent but not printed`() = runTest {
-        mockWebServer.enqueue(
+        val output = printedForUserList(
             MockResponse()
                 .setResponseCode(200)
                 .addHeader("Set-Cookie", "session=$SECRET; HttpOnly")
                 .setBody("[]")
         )
+
+        // The header was on the request the middleware saw.
+        assertEquals("Bearer $SECRET", mockWebServer.takeRequest().getHeader("Authorization"))
+
+        assertFalse(output.contains(SECRET), output)
+        assertTrue(output.contains(": Bearer REDACTED"), output)
+        assertTrue(output.contains(": REDACTED"), output)
+        assertTrue(output.contains("per_page=1"), output)
+        assertTrue(output.contains("WpDebug: []"), output)
+    }
+
+    @Test
+    fun `a secret in a JSON response body is not printed`() = runTest {
+        val output = printedForUserList(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""[{"id":1,"password":"$SECRET"}]""")
+        )
+
+        assertFalse(output.contains(SECRET), output)
+        assertTrue(output.contains("""WpDebug: [{"id":1,"password":"REDACTED"}]"""), output)
+    }
+
+    /**
+     * What [DebugMiddleware] prints while a client lists users and gets [response] back.
+     *
+     * The list's own result is left out: a body made up for the middleware may not be a list of
+     * users the client can read, and only what the middleware printed is under test.
+     */
+    private suspend fun printedForUserList(response: MockResponse): String {
+        mockWebServer.enqueue(response)
 
         val client = UniffiWpApiClient(
             WpOrgSiteApiUrlResolver(ParsedUrl.parse(mockWebServer.url("/wp-json").toString())),
@@ -66,19 +97,12 @@ class DebugMiddlewareIntegrationTest {
         val originalErr = System.err
         System.setErr(PrintStream(captured, true, Charsets.UTF_8))
         try {
-            client.users().listWithEditContext(params = UserListParams(perPage = 1u))
+            runCatching { client.users().listWithEditContext(params = UserListParams(perPage = 1u)) }
         } finally {
             System.setErr(originalErr)
         }
 
-        // The header was on the request the middleware saw.
-        assertEquals("Bearer $SECRET", mockWebServer.takeRequest().getHeader("Authorization"))
-
-        val output = captured.toString(Charsets.UTF_8).lines().filter { it.startsWith("WpDebug:") }.joinToString("\n")
-        assertFalse(output.contains(SECRET), output)
-        assertTrue(output.contains(": Bearer REDACTED"), output)
-        assertTrue(output.contains(": REDACTED"), output)
-        assertTrue(output.contains("per_page=1"), output)
+        return captured.toString(Charsets.UTF_8).lines().filter { it.startsWith("WpDebug:") }.joinToString("\n")
     }
 
     companion object {

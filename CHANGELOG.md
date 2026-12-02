@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** `wp_rs_cli wpcom-login` signs in to WordPress.com in a browser with the OAuth2 authorization code flow and saves the account's bearer token to a file only you can read, without printing it. It reads the application's client ID and secret from a JSON file such as `wp_com_test_credentials.json`. It catches the sign-in itself when the application lists `http://localhost:8765/callback` as a redirect URL, and asks for the address the browser was sent to for any other redirect URL.
 - `WpNetworkResponse.response_url`: the URL a response came from, after any redirects. The Swift, Kotlin and `reqwest` executors set it. It defaults to `nil`/`null`, so Swift and Kotlin code that builds a `WpNetworkResponse` itself keeps compiling; a response without it resolves relative links against `request_url`.
 - `redact_header_value_for_log` (`redactHeaderValueForLog` in Swift and Kotlin): a header's value as it can be printed for debugging. The value of `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-WP-Nonce`, matched without regard to case, becomes `REDACTED`. An `Authorization` or `Proxy-Authorization` value keeps a scheme of `Basic`, `Bearer`, `Digest` or `Negotiate` in front.
+- `redact_json_body_for_log` (`redactJsonBodyForLog` in Swift and Kotlin): a JSON object or array with the value of each secret member, such as `access_token` or `password`, replaced by `"REDACTED"` at any depth. The secret names are those `redact_request_url_for_log` redacts in a query, except `code`. Any other body is returned as it is.
 
 ### Changed
 
@@ -51,7 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Kotlin: `DebugMiddleware` no longer prints credentials. On requests and responses, it prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`. It redacts secret query values in the URL, and secret members such as `access_token` and `password` in a JSON response body.
+- Kotlin: `DebugMiddleware` no longer prints credentials. On requests and responses, it prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`. It redacts secret query values in the URL, and secret members such as `access_token` and `password` in a JSON response body with `redactJsonBodyForLog`, which prints the body compactly.
+- `redact_request_url_for_log` also redacts the value of a `cookie` query parameter.
 - The `Debug` output of `WpNetworkHeaderMap`, and so of `WpNetworkRequest`, `WpMultipartFormRequest`, `WpNetworkResponse` and `ParsedResponse`, prints a header that carries a credential with its value redacted by `redact_header_value_for_log`. `WpAuthentication`'s `Debug` output no longer includes its token or nonce, and the headers it adds are marked sensitive.
 - Swift: `WpNetworkRequest.debugPrint()` prints a header that carries a credential with its value redacted by `redactHeaderValueForLog`, redacts secret query values in the URL, and prints the body's size in place of the body. `DebugMiddleware` logs the URL without its user info, fragment or secret query values.
 
