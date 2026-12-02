@@ -234,21 +234,32 @@ pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
 /// When `body` is a JSON object or array, the value of each secret member
 /// becomes `"REDACTED"`, whatever the value is and at any depth. The JSON is
 /// written back compactly, so its spacing and member order can differ from the
-/// body's. Any other body is returned as it is.
+/// body's. A UTF-8 byte order mark in front of the JSON is dropped.
 ///
 /// A member is a secret when its name, ignoring case, contains `token`,
 /// `secret` or `password`, or is one of the names
 /// [`redact_request_url_for_log`] redacts in every query, such as `nonce` or
 /// `api_key`. `code` is the exception: in a JSON body it's usually an error's
 /// code.
+///
+/// A body that starts with `{` or `[` but doesn't parse, such as a truncated
+/// one or one followed by a PHP warning, can't be redacted, so only its size is
+/// returned. Any other body is returned as it is.
 #[uniffi::export]
 pub fn redact_json_body_for_log(body: &str) -> String {
-    match serde_json::from_str::<Value>(body) {
-        Ok(mut value @ (Value::Object(_) | Value::Array(_))) => {
+    let json = body.strip_prefix('\u{FEFF}').unwrap_or(body);
+    if !json.trim_start().starts_with(['{', '[']) {
+        return body.to_string();
+    }
+    match serde_json::from_str::<Value>(json) {
+        Ok(mut value) => {
             redact_json_secrets(&mut value);
             value.to_string()
         }
-        _ => body.to_string(),
+        Err(_) => format!(
+            "<{} bytes of JSON that doesn't parse, not printed>",
+            body.len()
+        ),
     }
 }
 
@@ -920,6 +931,28 @@ mod tests {
         assert_eq!(
             redact_json_body_for_log(r#"[{"password":"abc"},{"id":1}]"#),
             r#"[{"password":"REDACTED"},{"id":1}]"#
+        );
+    }
+
+    #[test]
+    fn a_json_body_after_a_byte_order_mark_loses_its_secrets() {
+        assert_eq!(
+            redact_json_body_for_log("\u{FEFF}{\"password\":\"abc\"}"),
+            r#"{"password":"REDACTED"}"#
+        );
+    }
+
+    #[rstest]
+    #[case::truncated(r#"{"access_token":"abc123","blog_id""#)]
+    #[case::followed_by_a_php_warning(r#"{"access_token":"abc123"}<br />Warning: oops"#)]
+    #[case::an_array_that_is_not_json("[access_token=abc123")]
+    fn a_body_that_starts_like_json_but_does_not_parse_is_reduced_to_its_size(#[case] body: &str) {
+        assert_eq!(
+            redact_json_body_for_log(body),
+            format!(
+                "<{} bytes of JSON that doesn't parse, not printed>",
+                body.len()
+            )
         );
     }
 

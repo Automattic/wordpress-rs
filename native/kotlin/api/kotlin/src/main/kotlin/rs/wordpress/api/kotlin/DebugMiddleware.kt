@@ -22,9 +22,11 @@ import uniffi.wp_api.redactRequestUrlForLog
  *   name marks it as a secret, such as `token` or `password` (see `redactRequestUrlForLog`).
  * - In a JSON response body: the value of any member whose name marks it as a secret, such as
  *   `access_token` or `password` (see `redactJsonBodyForLog`). A JSON body is printed compactly.
+ *   A body that starts with `{` or `[` but doesn't parse is printed as its size only.
  *
  * It still prints everything else as it was sent or received, which can include personal data:
- * the rest of the query, a body that isn't JSON, and every other header and member.
+ * the rest of the query, a body that doesn't start with `{` or `[`, and every other header and
+ * member.
  * The request body is not printed.
  */
 class DebugMiddleware : WpApiMiddleware {
