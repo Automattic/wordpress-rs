@@ -1,4 +1,6 @@
-//! The diagnostic log line a client writes when a request fails.
+//! What a client can print or log about a request without giving away a
+//! credential: the diagnostic log line for a failed request, and the debug
+//! output of any request.
 //!
 //! A failed request is worth logging, but the two most useful fields — the
 //! request URL and the response body — are also the two that can carry secrets
@@ -85,13 +87,15 @@ pub enum WpResponseBodyLogDetail {
 }
 
 /// Substrings that make a query parameter's or a JSON member's name a secret
-/// whatever it is prefixed or suffixed with, so `refresh_token` and `id_token` are covered
-/// alongside `access_token`. A key containing one of these is not expected to be innocent.
+/// whatever it is prefixed or suffixed with, so `refresh_token` and `id_token`
+/// are covered alongside `access_token`. A key containing one of these is not
+/// expected to be innocent.
 const ALWAYS_REDACTED_KEY_SUBSTRINGS: &[&str] = &["token", "secret", "password"];
 
-/// Query parameter names that are secrets in full but whose substrings are
-/// not — `code` also appears in `country_code` and `postal_code`, which are
-/// worth keeping legible.
+/// Query parameter and JSON member names that are secrets in full but whose
+/// substrings are not — `code` also appears in `country_code` and
+/// `postal_code`, which are worth keeping legible. A JSON member keeps its
+/// value when its name is also in [`QUERY_KEYS_KEPT_IN_JSON`].
 ///
 /// `token` and `password` are carried in URLs this crate builds: `GET
 /// /oauth2/token-info` sends the WordPress.com access token as `token`, and
@@ -207,33 +211,36 @@ pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
     if !is_credential_header(name) {
         return value.to_string();
     }
-    let scheme = SCHEME_HEADERS
+    let carries_a_scheme = SCHEME_HEADERS
         .iter()
-        .any(|header| name.eq_ignore_ascii_case(header))
-        .then(|| value.trim().split_once(' '))
-        .flatten()
-        .map(|(scheme, _)| scheme)
-        .filter(|scheme| {
+        .any(|header| name.eq_ignore_ascii_case(header));
+    let known_scheme = value
+        .trim()
+        .split_once(' ')
+        .map(|(first_word, _)| first_word)
+        .filter(|first_word| {
             KNOWN_AUTHENTICATION_SCHEMES
                 .iter()
-                .any(|known| scheme.eq_ignore_ascii_case(known))
+                .any(|known| first_word.eq_ignore_ascii_case(known))
         });
-    match scheme {
-        Some(scheme) => format!("{scheme} {REDACTED_VALUE}"),
-        None => REDACTED_VALUE.to_string(),
+    match known_scheme {
+        Some(scheme) if carries_a_scheme => format!("{scheme} {REDACTED_VALUE}"),
+        _ => REDACTED_VALUE.to_string(),
     }
 }
 
 /// A JSON body as it can be printed for debugging.
 ///
-/// When `body` is a JSON object or array, the value of each member whose name
-/// marks it as a secret becomes `"REDACTED"`, whatever the value is and at any
-/// depth. The names are those whose query parameter values
-/// [`redact_request_url_for_log`] removes at every level, except `code`, which
-/// in a JSON body is usually an error's code. The JSON is written back
-/// compactly, so its spacing and member order can differ from the body's.
+/// When `body` is a JSON object or array, the value of each secret member
+/// becomes `"REDACTED"`, whatever the value is and at any depth. The JSON is
+/// written back compactly, so its spacing and member order can differ from the
+/// body's. Any other body is returned as it is.
 ///
-/// Any other body is returned as it is.
+/// A member is a secret when its name, ignoring case, contains `token`,
+/// `secret` or `password`, or is one of the names
+/// [`redact_request_url_for_log`] redacts in every query, such as `nonce` or
+/// `api_key`. `code` is the exception: in a JSON body it's usually an error's
+/// code.
 #[uniffi::export]
 pub fn redact_json_body_for_log(body: &str) -> String {
     match serde_json::from_str::<Value>(body) {
