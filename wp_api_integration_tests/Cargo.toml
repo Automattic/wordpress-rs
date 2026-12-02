@@ -1,11 +1,8 @@
 [package]
 name = "wp_api_integration_tests"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
-
-[build-dependencies]
-serde_json = { workspace = true }
 
 [dependencies]
 anyhow = { workspace = true }
@@ -29,3 +26,4 @@ wp_cli = { path = "../wp_cli" }
 chrono = { workspace = true }
 paste = { workspace = true }
 tokio-stream = { workspace = true }
+wp_localization = { path = "../wp_localization" }

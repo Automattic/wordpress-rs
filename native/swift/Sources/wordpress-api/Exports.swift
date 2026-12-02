@@ -52,6 +52,8 @@ public typealias FindApiRootFailure = WordPressAPIInternal.FindApiRootFailure
 public typealias FetchAndParseApiRootFailure = WordPressAPIInternal.FetchAndParseApiRootFailure
 public typealias ApplicationPasswordsNotSupportedReason = WordPressAPIInternal.ApplicationPasswordsNotSupportedReason
 public typealias RequestExecutionErrorReason = WordPressAPIInternal.RequestExecutionErrorReason
+public typealias CloudflareErrorKind = WordPressAPIInternal.CloudflareErrorKind
+public typealias VerifyIssuedApplicationPasswordError = WordPressAPIInternal.VerifyIssuedApplicationPasswordError
 
 // MARK: - Users
 
@@ -186,6 +188,7 @@ public typealias CommentCreateParams = WordPressAPIInternal.CommentCreateParams
 public typealias CommentUpdateParams = WordPressAPIInternal.CommentUpdateParams
 public typealias CommentDeleteParams = WordPressAPIInternal.CommentDeleteParams
 public typealias CommentStatus = WordPressAPIInternal.CommentStatus
+public typealias WpApiParamCommentsStatus = WordPressAPIInternal.WpApiParamCommentsStatus
 public typealias CommentType = WordPressAPIInternal.CommentType
 public typealias CommentsRequestExecutor = WordPressAPIInternal.CommentsRequestExecutor
 
@@ -297,11 +300,65 @@ public typealias TokenRequestParameters = WordPressAPIInternal.TokenRequestParam
 public typealias WpComOauthScope = WordPressAPIInternal.WpComOauthScope
 public typealias OAuth2Configuration = WordPressAPIInternal.OAuth2Configuration
 public typealias OAuth2ConfigurationStore = WordPressAPIInternal.OAuth2ConfigurationStore
+public typealias OAuth2ConfigurationStoreError = WordPressAPIInternal.OAuth2ConfigurationStoreError
 public typealias WpComSiteIdentifier = WordPressAPIInternal.WpComSiteIdentifier
 
 // MARK: Languages
 public typealias WPComLanguage = WordPressAPIInternal.WpComLanguage
-public typealias LanguagesGetParams = WordPressAPIInternal.LanguagesGetParams
+
+// MARK: Reader Saved Posts
+public typealias ReaderFeedId = WordPressAPIInternal.ReaderFeedId
+public typealias ReaderFeedItemId = WordPressAPIInternal.ReaderFeedItemId
+public typealias ReaderPostSaveIdentity = WordPressAPIInternal.ReaderPostSaveIdentity
+public typealias ReaderSavePostParams = WordPressAPIInternal.ReaderSavePostParams
+public typealias ReaderSavedError = WordPressAPIInternal.ReaderSavedError
+public typealias ReaderSavedObserver = WordPressAPIInternal.ReaderSavedObserver
+public typealias ReaderSavedService = WordPressAPIInternal.ReaderSavedService
+public typealias ReaderSavedPostsCollection = WordPressAPIInternal.ReaderSavedPostsCollection
+public typealias ReaderSavedListItem = WordPressAPIInternal.ReaderSavedListItem
+public typealias ReaderSavedListInfo = WordPressAPIInternal.ReaderSavedListInfo
+public typealias ReaderSavedPageResult = WordPressAPIInternal.ReaderSavedPageResult
+public typealias ReaderLocalSave = WordPressAPIInternal.ReaderLocalSave
+public typealias ReaderSavedImportReport = WordPressAPIInternal.ReaderSavedImportReport
+public typealias ReaderPostRecord = WordPressAPIInternal.ReaderPostRecord
+public typealias ListState = WordPressAPIInternal.ListState
+public typealias ReaderSavedStatus = WordPressAPIInternal.ReaderSavedStatus
+public typealias ReaderSavedOutcome = WordPressAPIInternal.ReaderSavedOutcome
+public typealias ReaderSaveId = WordPressAPIInternal.ReaderSaveId
+public typealias ReaderCrossPost = WordPressAPIInternal.ReaderCrossPost
+public typealias ReaderDateRange = WordPressAPIInternal.ReaderDateRange
+public typealias ReaderFeaturedMedia = WordPressAPIInternal.ReaderFeaturedMedia
+public typealias ReaderPost = WordPressAPIInternal.ReaderPost
+public typealias ReaderPostAuthor = WordPressAPIInternal.ReaderPostAuthor
+public typealias ReaderPostTag = WordPressAPIInternal.ReaderPostTag
+public typealias ReaderPostsRequestExecutor = WordPressAPIInternal.ReaderPostsRequestExecutor
+public typealias ReaderPostsRequestFollowingResponse = WordPressAPIInternal.ReaderPostsRequestFollowingResponse
+public typealias ReaderPostsRequestSitePostsResponse = WordPressAPIInternal.ReaderPostsRequestSitePostsResponse
+public typealias ReaderPostsRequestFeedPostsResponse = WordPressAPIInternal.ReaderPostsRequestFeedPostsResponse
+public typealias ReaderPostsResponse = WordPressAPIInternal.ReaderPostsResponse
+public typealias ReaderStreamParams = WordPressAPIInternal.ReaderStreamParams
+public typealias ReaderSavedBulkKey = WordPressAPIInternal.ReaderSavedBulkKey
+public typealias ReaderSavedBulkParams = WordPressAPIInternal.ReaderSavedBulkParams
+public typealias ReaderSavedBulkResponse = WordPressAPIInternal.ReaderSavedBulkResponse
+public typealias ReaderSavedBulkResult = WordPressAPIInternal.ReaderSavedBulkResult
+public typealias ReaderSavedKey = WordPressAPIInternal.ReaderSavedKey
+public typealias ReaderSavedKeyEntry = WordPressAPIInternal.ReaderSavedKeyEntry
+public typealias ReaderSavedKeysResponse = WordPressAPIInternal.ReaderSavedKeysResponse
+public typealias ReaderSavedPageDetails = WordPressAPIInternal.ReaderSavedPageDetails
+public typealias ReaderSavedRequestExecutor = WordPressAPIInternal.ReaderSavedRequestExecutor
+public typealias ReaderSavedPost = WordPressAPIInternal.ReaderSavedPost
+public typealias ReaderSavePostResponse = WordPressAPIInternal.ReaderSavePostResponse
+public typealias ReaderSavedRequestBulkSaveResponse = WordPressAPIInternal.ReaderSavedRequestBulkSaveResponse
+public typealias ReaderSavedRequestListKeysResponse = WordPressAPIInternal.ReaderSavedRequestListKeysResponse
+public typealias ReaderSavedRequestListPostsResponse = WordPressAPIInternal.ReaderSavedRequestListPostsResponse
+public typealias ReaderSavedRequestSaveResponse = WordPressAPIInternal.ReaderSavedRequestSaveResponse
+public typealias ReaderSavedRequestUnsaveResponse = WordPressAPIInternal.ReaderSavedRequestUnsaveResponse
+public typealias ReaderSavedResolution = WordPressAPIInternal.ReaderSavedResolution
+public typealias ReaderSavedPostsParams = WordPressAPIInternal.ReaderSavedPostsParams
+public typealias ReaderSavedPostsResponse = WordPressAPIInternal.ReaderSavedPostsResponse
+public typealias ReaderSavedSource = WordPressAPIInternal.ReaderSavedSource
+public typealias ReaderUnsavePostResponse = WordPressAPIInternal.ReaderUnsavePostResponse
+public typealias ReaderUnsavePostParams = WordPressAPIInternal.ReaderUnsavePostParams
 
 // MARK: Subscribers
 public typealias SubscribersListParams = WordPressAPIInternal.SubscribersListParams
@@ -355,6 +412,12 @@ public typealias PublicizeRequestDeleteConnectionResponse = WordPressAPIInternal
     .PublicizeRequestDeleteConnectionResponse
 public typealias MeConnectionsRequestListResponse = WordPressAPIInternal.MeConnectionsRequestListResponse
 public typealias MeConnectionsResponse = WordPressAPIInternal.MeConnectionsResponse
+
+// MARK: - Site Icons
+
+public typealias SiteIcon = WordPressAPIInternal.SiteIcon
+public typealias SiteIconKind = WordPressAPIInternal.SiteIconKind
+public typealias SiteIconSize = WordPressAPIInternal.SiteIconSize
 
 // MARK: - JSON helpers
 

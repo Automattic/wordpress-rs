@@ -13,6 +13,7 @@ use wp_mobile_cache::WpApiCache;
 
 pub struct TestContext {
     pub client: WpComApiClient,
+    pub delegate: WpApiClientDelegate,
     pub service: WpService,
     pub site_id: WpComSiteId,
     pub token: String,
@@ -41,6 +42,7 @@ impl TestContext {
             request_executor: Arc::new(ReqwestRequestExecutor::new(false, Duration::from_secs(60))),
             middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
             app_notifier: Arc::new(EmptyAppNotifier),
+            language_provider: None,
         };
 
         let client = WpComApiClient::new(delegate.clone());
@@ -58,13 +60,14 @@ impl TestContext {
             SiteInfo::WordPressCom {
                 site_id: WpComSiteId(site_id),
             },
-            delegate,
+            delegate.clone(),
             cache.clone(),
         )
         .expect("Failed to create WpService");
 
         Self {
             client,
+            delegate,
             service,
             site_id: WpComSiteId(site_id),
             token,

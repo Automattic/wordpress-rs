@@ -8,20 +8,24 @@ response_parsing_error = Response couldn't be parsed: {$reason}.
 
 media_file_not_found = Media file not found at {$path}.
 
+media_file_unreadable = Media file at {$path} could not be read.
+
 invalid_http_status_code = Invalid HTTP status code: {$status_code}.
 
 request_execution_failed = Failed to send HTTP.
 
 just = {$message}
 
-invalid_ssl_error_certificate_not_valid_for_name = Invalid SSL certificate
-invalid_ssl_error_generic_ssl_error = Unable to establish a secure connection to the server
+invalid_ssl_error_certificate_not_valid_for_name = Unable to establish a secure connection to the site. Its SSL certificate isn't valid for this address.
+invalid_ssl_error_generic_ssl_error = Unable to establish a secure connection to the site. Its SSL certificate may be invalid or expired.
 
-non_existent_site_error = A server with the specified hostname could not be found.
+non_existent_site_error = A server with the specified hostname could not be found. Please check that the website address is correct.
+
+device_is_offline = No internet connection. Please check your network settings and try again.
 
 http_authentication_required_error = The server at {$url} requires authentication. Please provide your username and password.
 http_forbidden_error = The server at {$url} denied access to the requested resource. Please check your site's configuration.
-http_timeout_error = The connection timed out
+http_timeout_error = The connection timed out. The site may be slow or unreachable – please try again later.
 http_cancellation_error = The request was cancelled.
 
 http_authentication_rejected_error = The server at {$url} rejected your credentials. Please provide a valid username and password.
@@ -34,8 +38,21 @@ misconfigured_http_authentication_error = The server is sending invalid HTTP aut
 
 misconfigured_rate_limit_error = The server is rate limiting requests in a way that will never succeed. Please check your site's rate limit configuration.
 
+cloudflare_error_request_too_large = This file is larger than your site's Cloudflare settings allow.
+cloudflare_error_origin_error = Cloudflare couldn't get a valid response from your site's server.
+cloudflare_error_origin_down = Cloudflare reports that your site's server is down.
+cloudflare_error_origin_timeout = Cloudflare reports that your site's server isn't responding.
+cloudflare_error_origin_unreachable = Cloudflare can't reach your site's server.
+cloudflare_error_origin_ssl = Your site's server has an SSL problem, according to Cloudflare.
+cloudflare_error_cloudflare_internal = Cloudflare had a problem handling this request. Try again shortly.
+cloudflare_error_rate_limited = Cloudflare is limiting requests to your site. Try again shortly.
+cloudflare_error_access_denied = A Cloudflare security rule on your site blocked this request.
+cloudflare_error_challenge = Your site's Cloudflare bot protection is blocking the app.
+cloudflare_error_other = Cloudflare returned an error (code {$code}).
+
 oauth_response_url_error_url_invalid = The site sent an invalid authentication response URL.
 oauth_response_url_error_unsuccessful_login = Unsuccessful Login.
+oauth_configuration_not_found = This site signs in through an OAuth provider that this app isn't set up to use.
 
 boolean_true_is_returned_when_string_is_expected = Expecting a `String` value for this field, but received the boolean `true` instead.
 
@@ -68,8 +85,9 @@ application_password_blocked_by_multiple_plugins = Unable to login to {$url} –
 site_is_local_development_environment = This site is a local development environment. You'll need to enable application passwords to connect to it with the app.
 application_passwords_disabled_for_http_site = Application Passwords is not enabled for this site – this is likely because we can't establish a secure connection to it. Please add an SSL certificate to this site and try again.
 application_passwords_not_supported = The site does not support Application Passwords.
+authorization_header_blocked = Your server is blocking sign-in with application passwords. Contact your hosting provider for help.
 
-parse_api_root = Failed to parse the the site's WordPress REST API root response.
+parse_api_root = Found the site, but couldn't read its WordPress REST API response. A plugin or server configuration may be interfering with the REST API.
 parse_api_root_failure_reason_server_fatal_error = Your server encountered an unrecoverable error and couldn't process the request. Please check your server error logs for details.
 parse_api_root_failure_reason_wordfence_blocking_access = Wordfence is blocking access to the site's API. Please check your Wordfence configuration.
 

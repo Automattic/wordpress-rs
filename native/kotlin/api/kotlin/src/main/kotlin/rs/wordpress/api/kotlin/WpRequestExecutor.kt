@@ -6,14 +6,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttp
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
+import okio.BufferedSink
+import okio.ForwardingSource
+import okio.Source
+import okio.source
 import uniffi.wp_api.InvalidSslErrorReason
 import uniffi.wp_api.RequestContext
 import uniffi.wp_api.RequestExecutionErrorReason
@@ -31,6 +38,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
@@ -88,7 +96,7 @@ class WpRequestExecutor @JvmOverloads constructor(
 
     override suspend fun execute(request: WpNetworkRequest): WpNetworkResponse =
         withContext(dispatcher) {
-            val requestBuilder = Request.Builder().url(request.url())
+            val requestBuilder = Request.Builder().urlOrFail(request.url(), request.method())
             val wpNetworkRequestBody = request.body()?.contents()?.toRequestBody()
             requestBuilder.method(
                 method = request.method().toString(),
@@ -100,7 +108,7 @@ class WpRequestExecutor @JvmOverloads constructor(
                 }
             )
 
-            addRequestHeaders(requestBuilder, request.headerMap())
+            setRequestHeaders(requestBuilder, request.headerMap())
             val urlRequest = requestBuilder.build()
 
             executeRequestSafely(urlRequest, request.url(), request.method(), request.headerMap())
@@ -110,10 +118,10 @@ class WpRequestExecutor @JvmOverloads constructor(
         withContext(dispatcher) {
             val multipartBody = buildMultipartBody(request)
             val bodyWithProgress = wrapWithProgressTracking(multipartBody)
-            val requestBuilder = Request.Builder().url(request.url())
+            val requestBuilder = Request.Builder().urlOrFail(request.url(), request.method())
             requestBuilder.method(request.method().toString(), bodyWithProgress)
 
-            addRequestHeaders(requestBuilder, request.headerMap())
+            setRequestHeaders(requestBuilder, request.headerMap())
             val urlRequest = requestBuilder.build()
 
             executeRequestSafely(
@@ -141,7 +149,9 @@ class WpRequestExecutor @JvmOverloads constructor(
                     }
                     val mimeType = fileInfo.mimeType ?: "application/octet-stream"
                     val filename = fileInfo.fileName ?: file.name
-                    val requestBody = file.asRequestBody(mimeType.toMediaType())
+                    // A `MediaFileRequestBody` (not `file.asRequestBody`) so a failure while OkHttp
+                    // reads the file mid-upload surfaces as `MediaFileUnreadable`, not `GenericError`.
+                    val requestBody = MediaFileRequestBody(file, fileInfo.filePath, mimeType.toMediaType())
                     multipartBodyBuilder.addFormDataPart(
                         name = field.name,
                         filename = filename,
@@ -171,12 +181,16 @@ class WpRequestExecutor @JvmOverloads constructor(
         }
     }
 
-    private fun addRequestHeaders(requestBuilder: Request.Builder, headerMap: WpNetworkHeaderMap) {
+    private fun setRequestHeaders(requestBuilder: Request.Builder, headerMap: WpNetworkHeaderMap) {
+        val headers = Headers.Builder()
         headerMap.toMap().forEach { (key, values) ->
             values.forEach { value ->
-                requestBuilder.addHeader(key, value)
+                // `addHeader` throws for a non-ASCII value; this sends it as UTF-8, as reqwest does.
+                // Skipping OkHttp's value checks is safe: `http::HeaderValue` already refuses CR and LF.
+                headers.addUnsafeNonAscii(key, value)
             }
         }
+        requestBuilder.headers(headers.build())
         // Use header() instead of addHeader() to ensure User-Agent cannot be overridden
         requestBuilder.header(
             USER_AGENT_HEADER_NAME,
@@ -215,7 +229,8 @@ class WpRequestExecutor @JvmOverloads constructor(
                     responseHeaderMap = WpNetworkHeaderMap.fromMultiMap(response.headers.toMultimap()),
                     requestUrl = requestUrl,
                     requestMethod = requestMethod,
-                    requestHeaderMap = requestHeaderMap
+                    requestHeaderMap = requestHeaderMap,
+                    responseUrl = response.request.url.toString()
                 )
             }
         } catch (e: CancellationException) {
@@ -247,9 +262,13 @@ class WpRequestExecutor @JvmOverloads constructor(
         } catch (e: UnknownHostException) {
             RequestExecutionErrorReason.unknownHost(e, networkAvailabilityProvider)
         } catch (e: NoRouteToHostException) {
-            RequestExecutionErrorReason.noRouteToHost(e)
+            // The host resolved, but `connect()` failed at once with EHOSTUNREACH. Not a
+            // `ConnectException`, so it needs its own branch. The JVM always reports EHOSTUNREACH this
+            // way. Android does only when the client has no connect timeout; with one (the
+            // `DefaultHttpClient` default), it reports a `ConnectException` instead.
+            RequestExecutionErrorReason.connectionError(e)
         } catch (e: ConnectException) {
-            RequestExecutionErrorReason.ConnectionError(reason = "Connection failed: ${e.localizedMessage}")
+            RequestExecutionErrorReason.connectionError(e)
         } catch (e: SocketTimeoutException) {
             RequestExecutionErrorReason.HttpTimeoutError
         } catch (e: InterruptedIOException) {
@@ -257,6 +276,10 @@ class WpRequestExecutor @JvmOverloads constructor(
             // (the superclass of `SocketTimeoutException` above); classify it as a timeout so it isn't
             // mislabeled a `CancellationError` by the `isCanceled()` check below.
             RequestExecutionErrorReason.HttpTimeoutError
+        } catch (e: MediaFileUnreadableException) {
+            // A file that passed the pre-upload check but failed while OkHttp read its bytes.
+            // Tagged by `MediaFileRequestBody`; classified before the generic `IOException` below.
+            throw RequestExecutionException.MediaFileUnreadable(filePath = e.filePath)
         } catch (e: IOException) {
             // An explicit `CancellableCall.cancel()` throws a base `IOException("Canceled")` with
             // `isCanceled() == true` — classify only that as `CancellationError` (matching Swift's
@@ -335,8 +358,12 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
     networkAvailabilityProvider: NetworkAvailabilityProvider
 ): RequestExecutionErrorReason {
     if (!networkAvailabilityProvider.isNetworkAvailable()) {
+        // Leave the message empty so the library renders its own localized, translated
+        // offline string (`device_is_offline`). The raw `UnknownHostException` text is a
+        // DNS diagnostic, not something to show a user; iOS instead passes Apple's
+        // localized `URLError` description here, which the library renders as-is.
         return RequestExecutionErrorReason.DeviceIsOfflineError(
-            errorMessage = e.localizedMessage ?: "No internet connection"
+            errorMessage = ""
         )
     }
 
@@ -346,10 +373,14 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
     )
 }
 
-private fun RequestExecutionErrorReason.Companion.noRouteToHost(e: NoRouteToHostException) =
-    RequestExecutionErrorReason.HttpError(
-        reason = e.localizedMessage
-    )
+/**
+ * A connection to the server could not be established, so the request never reached it.
+ *
+ * The exception's message is passed through as-is: the localized `connection_error` text already
+ * starts with "Couldn't connect to the server", so a prefix here would repeat it.
+ */
+private fun RequestExecutionErrorReason.Companion.connectionError(e: SocketException) =
+    RequestExecutionErrorReason.ConnectionError(reason = e.localizedMessage ?: e.toString())
 
 @Suppress("UNUSED_PARAMETER", "TooGenericExceptionCaught", "SwallowedException")
 private fun RequestExecutionErrorReason.Companion.invalidSSLError(
@@ -397,6 +428,27 @@ private fun RequestExecutionErrorReason.Companion.invalidSSLError(
     }
 }
 
+/**
+ * Sets the request's address, failing with `GenericError` (as reqwest and the Swift executor do) when
+ * OkHttp can't request it, such as an address that isn't `http` or `https`.
+ *
+ * OkHttp throws `IllegalArgumentException` for such an address. Thrown out of the executor, that isn't
+ * the `RequestExecutionException` UniFFI's callback declares, so `WpApiClient.request` would throw an
+ * `InternalException` instead of returning a result.
+ */
+// The cause can't be attached: `RequestExecutionException` is generated. Its message is kept.
+@Suppress("SwallowedException")
+private fun Request.Builder.urlOrFail(requestUrl: String, requestMethod: RequestMethod): Request.Builder =
+    try {
+        url(requestUrl)
+    } catch (e: IllegalArgumentException) {
+        throw requestExecutionFailedWith(
+            RequestExecutionErrorReason.GenericError(errorMessage = e.localizedMessage ?: e.toString()),
+            requestUrl,
+            requestMethod,
+        )
+    }
+
 private fun requestExecutionFailedWith(
     reason: RequestExecutionErrorReason,
     requestUrl: String,
@@ -409,3 +461,51 @@ private fun requestExecutionFailedWith(
         requestUrl = requestUrl,
         requestMethod = requestMethod,
     )
+
+/**
+ * A media file that failed while its bytes were read to stream an upload (deleted after
+ * the pre-upload check, or a storage read error). Subclasses [IOException] so it flows
+ * through OkHttp's request-body path to the executor, which maps it to
+ * [RequestExecutionException.MediaFileUnreadable]. `internal` for unit testing.
+ */
+internal class MediaFileUnreadableException(
+    val filePath: String,
+    cause: IOException,
+) : IOException(cause)
+
+/**
+ * Streams [file] as a request body, reporting a *read* (file) failure as
+ * [MediaFileUnreadableException] while a *write* (socket) failure stays an ordinary
+ * `IOException`. Mirrors the Swift executor's read-vs-generic split.
+ */
+internal class MediaFileRequestBody(
+    private val file: File,
+    private val filePath: String,
+    private val mediaType: MediaType?,
+) : RequestBody() {
+    override fun contentType(): MediaType? = mediaType
+
+    override fun contentLength(): Long = file.length()
+
+    override fun writeTo(sink: BufferedSink) {
+        val fileSource = try {
+            file.source()
+        } catch (e: IOException) {
+            throw MediaFileUnreadableException(filePath, e)
+        }
+        readTaggingSource(filePath, fileSource).use { source ->
+            sink.writeAll(source)
+        }
+    }
+}
+
+/** Wraps [delegate] so a failed read throws [MediaFileUnreadableException]. `internal` for tests. */
+internal fun readTaggingSource(filePath: String, delegate: Source): Source =
+    object : ForwardingSource(delegate) {
+        override fun read(sink: Buffer, byteCount: Long): Long =
+            try {
+                super.read(sink, byteCount)
+            } catch (e: IOException) {
+                throw MediaFileUnreadableException(filePath, e)
+            }
+    }
