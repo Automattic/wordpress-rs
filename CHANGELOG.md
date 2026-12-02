@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** Two integration tests pass on WordPress 7.2 as well as 6.8.1. The comment test for a missing author accepts the permission error that 7.2 returns first, and the `show_on_front` settings test uses `page`, since WordPress 7.1.5 and later store any other value as `posts`.
 - **Internal:** Moved the browser-style link resolution that `site_icons` uses (relative addresses, `<base href>`, `http`/`https` only) into a shared `html_links` module, so other code that reads links from a page can use it.
 - **Internal:** Replaced the `parse_link_header` dependency with a small RFC 8288 parser.
-- **Internal:** The tests of the certificate exceptions use the local copy of badssl.com, and the login spec's reference implementation for invalid certificates is badssl.com. No test uses `vanilla1.wpmt.co` or the `wordpress-1315525-4803651.cloudwaysapps.com` instance any more, so both can be decommissioned.
+- **Internal:** The Swift and Kotlin tests of the certificate exceptions use the local copy of badssl.com, and the login spec's reference implementation for invalid certificates is badssl.com. No test uses `vanilla1.wpmt.co` or the `wordpress-1315525-4803651.cloudwaysapps.com` instance any more, so both can be decommissioned.
 
 ### Deprecated
 

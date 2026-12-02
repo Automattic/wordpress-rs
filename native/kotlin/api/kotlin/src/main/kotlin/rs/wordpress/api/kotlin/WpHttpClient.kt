@@ -60,8 +60,10 @@ sealed class WpHttpClient {
         private var client: OkHttpClient = buildClient()
 
         // Derived from `client` the first time a host opts out of certificate validation; null until
-        // then. Built once and reused so it shares the strict client's ConnectionPool and Dispatcher
-        // instead of leaking a new pool of idle connections and threads per opted-out host.
+        // then. Built once and reused, so opting out more hosts doesn't leave a pool of idle
+        // connections and threads behind for each one. It shares the ConnectionPool and Dispatcher of
+        // the strict client it was derived from, which `addAllowedAlternativeNamesForHostname` later
+        // replaces.
         @Volatile
         private var insecureClient: OkHttpClient? = null
 
@@ -87,6 +89,10 @@ sealed class WpHttpClient {
          * validation-disabled client, so the bypass can't be extended to a host the caller never
          * opted in. Same-host redirects — including an `http` → `https` upgrade — still work; opt
          * every host you need to reach out explicitly.
+         *
+         * [host] must be the request's `HttpUrl.host`, though case doesn't matter. That puts an
+         * internationalized name in punycode, and an IPv6 address without brackets. A host written
+         * differently isn't matched, so its certificate is still validated.
          */
         fun disableCertificateValidation(host: String) {
             synchronized(configLock) {

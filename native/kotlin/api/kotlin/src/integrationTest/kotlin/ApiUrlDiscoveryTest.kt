@@ -366,6 +366,26 @@ class ApiUrlDiscoveryTest {
         assertInstanceOf(FindApiRootFailure.ProbablyNotAWordPressSite::class.java, reason)
     }
 
+    // The opt-out applies only to the host it names, whatever its case. Another host on the same
+    // client still has its certificate checked.
+    @Test
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
+    fun testDisableCertificateValidationIsLimitedToTheHost() = runTest {
+        val domain = assertNotNull(badsslDomain)
+        val httpClient = WpHttpClient.DefaultHttpClient(emptyList())
+        val loginClient = WpLoginClient(
+            requestExecutor = WpRequestExecutor(httpClient, NetworkAvailabilityProvider { true })
+        )
+        httpClient.disableCertificateValidation("SELF-SIGNED.${domain.uppercase()}")
+
+        val optedOut = loginClient.apiDiscovery("https://self-signed.$domain").assertFailureFindApiRoot()
+        assertInstanceOf(FindApiRootFailure.ProbablyNotAWordPressSite::class.java, optedOut)
+
+        val other = loginClient.apiDiscovery("https://wrong.host.$domain")
+            .assertFailureFindApiRoot().getRequestExecutionErrorReason()
+        assertInstanceOf(RequestExecutionErrorReason.InvalidSslError::class.java, other)
+    }
+
     @Test
     fun testCustomOkHttpClient() = runTest {
         val executor =

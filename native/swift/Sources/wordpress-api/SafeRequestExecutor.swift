@@ -118,6 +118,15 @@ public final class WpRequestExecutor: SafeRequestExecutor {
     /// doesn't cover the host, use ``allowAlternativeNames(_:forCommonName:)``,
     /// which keeps chain validation intact.
     ///
+    /// `host` must be the host the request connects to, written the same way,
+    /// though case doesn't matter. A host written differently isn't matched, so
+    /// its certificate is still validated.
+    ///
+    /// Give this executor its own `URLSession`. The session reuses an open
+    /// connection without checking the certificate again, so other code on the
+    /// same session also reaches `host` over a connection that accepted the
+    /// invalid certificate.
+    ///
     /// - Warning: This is a no-op on Linux. The URLSession server-trust challenge
     ///   handler that consumes the opt-out is unavailable there until
     ///   [swift-corelibs-foundation#4937](https://github.com/swiftlang/swift-corelibs-foundation/pull/4937)

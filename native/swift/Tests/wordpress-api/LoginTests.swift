@@ -401,6 +401,48 @@ class LoginTests {
         )
     }
 
+    /// The opt-out applies only to the host it names, whatever its case. Another host on the same
+    /// executor still has its certificate checked.
+    @Test(
+        "Disabling certificate validation for one host leaves other hosts validated",
+        .enabled(if: badsslDomain != nil, "Needs BADSSL_DOMAIN")
+    )
+    func testDisableCertificateValidationIsLimitedToTheHost() async throws {
+        let domain = try #require(badsslDomain)
+        let executor = WpRequestExecutor(urlSession: .init(configuration: .ephemeral))
+        executor.disableCertificateValidation(forHost: "SELF-SIGNED.\(domain.uppercased())")
+        let client = WordPressLoginClient(requestExecutor: executor)
+
+        await #expect(
+            performing: {
+                _ = try await client.details(ofSite: "https://self-signed.\(domain)")
+            },
+            throws: { error in
+                guard let failure = try self.getFindApiRootFailure(from: error),
+                    case .probablyNotAWordPressSite = failure
+                else {
+                    Issue.record("Expected the opted-out host to be reached despite the case difference")
+                    return false
+                }
+                return true
+            }
+        )
+
+        await #expect(
+            performing: {
+                _ = try await client.details(ofSite: "https://wrong.host.\(domain)")
+            },
+            throws: { error in
+                let reason = try #require(try self.getRequestExecutionErrorReason(from: error))
+                guard case .invalidSslError = reason else {
+                    Issue.record("A host that wasn't opted out must still fail as an `invalidSslError`")
+                    return false
+                }
+                return true
+            }
+        )
+    }
+
     /// Regression for a SAN-only (Common-Name-less) leaf certificate — see #1508.
     /// `no-common-name-mismatch.<badssl domain>` serves a certificate whose subject carries no
     /// Common Name and a single SAN, `no-common-name.<badssl domain>`, so it's a name mismatch.
