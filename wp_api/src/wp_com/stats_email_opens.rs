@@ -13,13 +13,23 @@ pub struct StatsEmailOpensResponse {
     /// How many copies of the post's email were sent.
     pub total_sends: Option<u64>,
     /// How many recipients opened the email, counting each recipient once.
+    ///
+    /// Only for a post published after 2023-08-16. The API has no
+    /// per-subscriber data for anything older and sends
+    /// [`Self::total_opens`] in this field instead, counting repeat opens by
+    /// one recipient. The backfill that would have closed that gap was
+    /// abandoned, so it is permanent rather than a window that moves.
     pub unique_opens: Option<u64>,
     /// How many times the email was opened, counting repeat opens by the same
     /// recipient.
     pub total_opens: Option<u64>,
     /// [`Self::unique_opens`] divided by [`Self::total_sends`], as a
-    /// **fraction** between `0` and `1`. Multiply it by 100 to show a
-    /// percentage.
+    /// **fraction** rather than a percentage. Multiply it by 100 to show one.
+    ///
+    /// It is normally between `0` and `1`, but the API does not cap it. A post
+    /// whose email was opened more often than it was sent reports a rate above
+    /// `1`, which follows from the fallback described on
+    /// [`Self::unique_opens`], so don't clamp or assert on an upper bound.
     ///
     /// The field of the same name on
     /// [`StatsEmailsSummaryPost`](crate::wp_com::stats_emails_summary::StatsEmailsSummaryPost)
