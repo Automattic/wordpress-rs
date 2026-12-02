@@ -8,6 +8,9 @@
 //!
 //! The line itself is composed here rather than in each set of bindings, so
 //! that every platform reports a failure the same way.
+//!
+//! The same goes for the debug output of a request: how a header that carries a
+//! credential is printed is decided here, in [`redact_header_value_for_log`].
 
 use crate::api_error::{RequestExecutionError, WpApiError, WpErrorCode};
 use crate::login::url_discovery::{
@@ -117,7 +120,24 @@ const ALWAYS_REDACTED_QUERY_KEYS: &[&str] = &[
 /// request, so their values survive [`WpRequestUrlLogDetail::QueryKeysOnly`].
 const ENDPOINT_QUERY_KEYS: &[&str] = &["rest_route"];
 
-const REDACTED_VALUE: &str = "REDACTED";
+/// Headers whose value is a credential, in lower case.
+const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-wp-nonce",
+];
+
+/// Headers whose value can start with an authentication scheme, such as `Bearer`.
+const SCHEME_HEADERS: &[&str] = &["authorization", "proxy-authorization"];
+
+/// Authentication schemes that are kept in front of a redacted credential, in
+/// lower case. A value whose first word isn't one of these is redacted whole,
+/// because that word may be part of the credential.
+const KNOWN_AUTHENTICATION_SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate"];
+
+pub(crate) const REDACTED_VALUE: &str = "REDACTED";
 const UNPARSABLE_URL: &str = "<unparsable URL>";
 
 /// The most keys [`WpResponseBodyLogDetail::Summary`] lists before it counts
@@ -166,6 +186,43 @@ pub fn redact_request_url_for_log(url: &str, detail: WpRequestUrlLogDetail) -> S
         WpRequestUrlLogDetail::Full => redact_query_values(&mut parsed, is_always_redacted_key),
     }
     parsed.to_string()
+}
+
+/// A header's value as it can be printed for debugging.
+///
+/// The value of a header that carries a credential (`Authorization`,
+/// `Proxy-Authorization`, `Cookie`, `Set-Cookie` or `X-WP-Nonce`, matched without
+/// regard to case) becomes `REDACTED`. An `Authorization` or `Proxy-Authorization`
+/// value keeps its scheme in front, when the scheme is `Basic`, `Bearer`,
+/// `Digest` or `Negotiate`. Any other header's value is returned as it is.
+#[uniffi::export]
+pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
+    if !is_credential_header(name) {
+        return value.to_string();
+    }
+    let scheme = SCHEME_HEADERS
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
+        .then(|| value.trim().split_once(' '))
+        .flatten()
+        .map(|(scheme, _)| scheme)
+        .filter(|scheme| {
+            KNOWN_AUTHENTICATION_SCHEMES
+                .iter()
+                .any(|known| scheme.eq_ignore_ascii_case(known))
+        });
+    match scheme {
+        Some(scheme) => format!("{scheme} {REDACTED_VALUE}"),
+        None => REDACTED_VALUE.to_string(),
+    }
+}
+
+/// Whether `name` is a header whose value is a credential, matched without
+/// regard to case.
+pub(crate) fn is_credential_header(name: &str) -> bool {
+    CREDENTIAL_HEADERS
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
 }
 
 /// Replaces the value of every query parameter `should_redact` selects, leaving
@@ -721,6 +778,38 @@ mod tests {
             redact_request_url_for_log("https://example.com/wp-json/wp/v2/posts", detail),
             "https://example.com/wp-json/wp/v2/posts"
         );
+    }
+
+    #[rstest]
+    #[case::bearer_keeps_its_scheme("Authorization", "Bearer abc123", "Bearer REDACTED")]
+    #[case::basic_keeps_its_scheme("authorization", "Basic YWRtaW46aHVudGVyMg==", "Basic REDACTED")]
+    #[case::proxy_authorization_keeps_its_scheme(
+        "Proxy-Authorization",
+        "Basic YWRtaW46aHVudGVyMg==",
+        "Basic REDACTED"
+    )]
+    #[case::the_name_is_matched_without_regard_to_case(
+        "aUtHoRiZaTiOn",
+        "Bearer abc123",
+        "Bearer REDACTED"
+    )]
+    #[case::the_scheme_keeps_its_own_case("Authorization", "bearer abc123", "bearer REDACTED")]
+    #[case::a_value_without_a_scheme_is_redacted_whole("Authorization", "abc123", "REDACTED")]
+    // The first word of a value with no known scheme may be part of the credential.
+    #[case::an_unknown_first_word_is_redacted_too("Authorization", "abc123 def456", "REDACTED")]
+    #[case::a_scheme_alone_is_redacted("Authorization", "Bearer", "REDACTED")]
+    #[case::cookie("Cookie", "wordpress_logged_in=abc123", "REDACTED")]
+    // Only `Authorization` and `Proxy-Authorization` carry a scheme.
+    #[case::a_cookie_keeps_no_first_word("Cookie", "Bearer abc123", "REDACTED")]
+    #[case::set_cookie("Set-Cookie", "session=abc123; HttpOnly", "REDACTED")]
+    #[case::nonce("X-WP-Nonce", "abc123", "REDACTED")]
+    #[case::other_headers_are_kept("Accept", "application/json", "application/json")]
+    fn redacts_the_value_of_a_header_that_carries_a_credential(
+        #[case] name: &str,
+        #[case] value: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(redact_header_value_for_log(name, value), expected);
     }
 
     #[test]

@@ -2,6 +2,7 @@ use self::endpoint::WpEndpointUrl;
 use crate::{
     api_error::{ParsedRequestError, RequestExecutionError, WpApiError, WpErrorCode},
     auth::{WpAuthentication, WpAuthenticationProvider},
+    log_redaction::{is_credential_header, redact_header_value_for_log},
     url_query::{FromUrlQueryPairs, UrlQueryPairsMap},
 };
 use crate::{html_links::resolve_web_address, link_header};
@@ -479,24 +480,9 @@ pub struct WpNetworkHeaderMap {
     inner: HeaderMap,
 }
 
-/// Headers whose value is a credential, as `http` names them (in lower case).
-const CREDENTIAL_HEADERS: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "set-cookie",
-    "x-wp-nonce",
-];
-
-/// Headers whose value starts with an authentication scheme, such as `Bearer`.
-const SCHEME_HEADERS: &[&str] = &["authorization", "proxy-authorization"];
-
-const REDACTED_HEADER_VALUE: &str = "<redacted>";
-
-/// Prints every header, but only the name of a header that carries a credential
-/// (see `CREDENTIAL_HEADERS`): its value is `<redacted>`, after the scheme for
-/// an `Authorization` header. A request or response that is `Debug`-formatted
-/// prints its headers this way.
+/// Prints every header, with the value of one that carries a credential reduced by
+/// [`redact_header_value_for_log`]. A request or response that is
+/// `Debug`-formatted prints its headers this way.
 impl Debug for WpNetworkHeaderMap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_map()
@@ -517,27 +503,12 @@ struct DebugHeaderValue<'a> {
 impl Debug for DebugHeaderValue<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = self.name.as_str();
-        if !CREDENTIAL_HEADERS.contains(&name) {
+        if !is_credential_header(name) {
             return Debug::fmt(self.value, f);
         }
-        let scheme = self
-            .value
-            .to_str()
-            .ok()
-            .and_then(|value| value.trim().split_once(' '))
-            .map(|(scheme, _)| scheme)
-            .filter(|scheme| {
-                !scheme.is_empty()
-                    && scheme
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-            });
-        match scheme {
-            Some(scheme) if SCHEME_HEADERS.contains(&name) => {
-                Debug::fmt(&format!("{scheme} {REDACTED_HEADER_VALUE}"), f)
-            }
-            _ => Debug::fmt(REDACTED_HEADER_VALUE, f),
-        }
+        // A value that isn't text has no scheme to keep, so it's redacted whole.
+        let value = self.value.to_str().unwrap_or_default();
+        Debug::fmt(&redact_header_value_for_log(name, value), f)
     }
 }
 
@@ -1296,39 +1267,18 @@ mod tests {
 
         assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
         assert!(
-            printed.contains(r#""authorization": "Bearer <redacted>""#),
+            printed.contains(r#""authorization": "Bearer REDACTED""#),
             "{printed}"
         );
         assert!(
-            printed.contains(r#""proxy-authorization": "Basic <redacted>""#),
+            printed.contains(r#""proxy-authorization": "Basic REDACTED""#),
             "{printed}"
         );
-        assert!(printed.contains(r#""cookie": "<redacted>""#), "{printed}");
-        assert!(
-            printed.contains(r#""set-cookie": "<redacted>""#),
-            "{printed}"
-        );
-        assert!(
-            printed.contains(r#""x-wp-nonce": "<redacted>""#),
-            "{printed}"
-        );
+        assert!(printed.contains(r#""cookie": "REDACTED""#), "{printed}");
+        assert!(printed.contains(r#""set-cookie": "REDACTED""#), "{printed}");
+        assert!(printed.contains(r#""x-wp-nonce": "REDACTED""#), "{printed}");
         assert!(
             printed.contains(r#""accept": "application/json""#),
-            "{printed}"
-        );
-    }
-
-    #[test]
-    fn debug_of_an_authorization_value_without_a_scheme_redacts_all_of_it() {
-        let header_map = WpNetworkHeaderMap::from_map(
-            [("Authorization".to_string(), NOT_A_REAL_TOKEN.to_string())].into(),
-        )
-        .expect("valid headers");
-        let printed = format!("{header_map:?}");
-
-        assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
-        assert!(
-            printed.contains(r#""authorization": "<redacted>""#),
             "{printed}"
         );
     }
@@ -1367,7 +1317,7 @@ mod tests {
             format!("{parsed:?}"),
         ] {
             assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
-            assert!(printed.contains("<redacted>"), "{printed}");
+            assert!(printed.contains("REDACTED"), "{printed}");
         }
         // The retry's `Basic` credentials are base64, so check for them as sent.
         let encoded =

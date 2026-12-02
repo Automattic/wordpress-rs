@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 
 /**
  * Runs [DebugMiddleware] on a real request, with the `Authorization` header the client adds, and
- * checks what it prints. The rules themselves are covered by the unit tests of the same name.
+ * checks what it prints. The redaction rules themselves are tested in Rust, in `log_redaction`.
  */
 class DebugMiddlewareIntegrationTest {
     private lateinit var mockWebServer: MockWebServer
@@ -76,8 +76,8 @@ class DebugMiddlewareIntegrationTest {
 
         val output = captured.toString(Charsets.UTF_8).lines().filter { it.startsWith("WpDebug:") }.joinToString("\n")
         assertFalse(output.contains(SECRET), output)
-        assertTrue(output.contains(": Bearer <redacted>"), output)
-        assertTrue(output.contains(": <redacted>"), output)
+        assertTrue(output.contains(": Bearer REDACTED"), output)
+        assertTrue(output.contains(": REDACTED"), output)
         assertTrue(output.contains("per_page=1"), output)
     }
 

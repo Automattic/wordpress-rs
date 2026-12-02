@@ -2,6 +2,7 @@ use http::{HeaderMap, HeaderValue};
 use std::fmt::Debug;
 use std::sync::{Arc, RwLock};
 
+use crate::log_redaction::REDACTED_VALUE;
 use crate::login::url_discovery::AutoDiscoveryAttemptFailure;
 use crate::prelude::WpLoginClient;
 use crate::{
@@ -33,14 +34,19 @@ fn wp_authentication_from_username_and_password(
 /// Names the kind of authentication, never the credential itself.
 impl Debug for WpAuthentication {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const REDACTED: &str = "<redacted>";
         match self {
             Self::AuthorizationHeader { .. } => f
                 .debug_struct("AuthorizationHeader")
-                .field("token", &REDACTED)
+                .field("token", &REDACTED_VALUE)
                 .finish(),
-            Self::Bearer { .. } => f.debug_struct("Bearer").field("token", &REDACTED).finish(),
-            Self::Nonce { .. } => f.debug_struct("Nonce").field("nonce", &REDACTED).finish(),
+            Self::Bearer { .. } => f
+                .debug_struct("Bearer")
+                .field("token", &REDACTED_VALUE)
+                .finish(),
+            Self::Nonce { .. } => f
+                .debug_struct("Nonce")
+                .field("nonce", &REDACTED_VALUE)
+                .finish(),
             Self::None => f.write_str("None"),
         }
     }
@@ -380,7 +386,7 @@ mod tests {
             let printed = format!("{authentication:?}");
             assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
             assert!(printed.starts_with(kind), "{printed}");
-            assert!(printed.contains("<redacted>"), "{printed}");
+            assert!(printed.contains("REDACTED"), "{printed}");
         }
     }
 

@@ -6,6 +6,7 @@ import uniffi.wp_api.WpApiMiddleware
 import uniffi.wp_api.WpNetworkRequest
 import uniffi.wp_api.WpNetworkResponse
 import uniffi.wp_api.WpRequestUrlLogDetail
+import uniffi.wp_api.redactHeaderValueForLog
 import uniffi.wp_api.redactRequestUrlForLog
 
 /**
@@ -13,10 +14,9 @@ import uniffi.wp_api.redactRequestUrlForLog
  * Android sends to the log. For debugging only: don't add it to a release build.
  *
  * It leaves out what grants access to an account:
- * - The value of every header that carries a credential ([CREDENTIAL_HEADERS]: `Authorization`,
- *   `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-WP-Nonce`), matched without regard to case,
- *   on the request and on the response. The header's name is printed, with `<redacted>` in place
- *   of its value. An `Authorization` value keeps its scheme, such as `Bearer`, and nothing after it.
+ * - The value of a header that carries a credential, such as `Authorization` or `Cookie`, on the
+ *   request and on the response. The header's name is printed, with `REDACTED` in place of its
+ *   value (see `redactHeaderValueForLog`).
  * - In the URL: user name and password, the fragment, and the value of any query parameter whose
  *   name marks it as a secret, such as `token` or `password` (see `redactRequestUrlForLog`).
  * - In a JSON response body: the value of any member whose name marks it as a secret, such as
@@ -51,22 +51,7 @@ class DebugMiddleware internal constructor(
 
 private const val TAG = "WpDebug"
 
-internal const val REDACTED = "<redacted>"
-
-/** Headers whose value is a credential, in lower case. */
-internal val CREDENTIAL_HEADERS = setOf(
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "set-cookie",
-    "x-wp-nonce"
-)
-
-/** Headers whose value starts with an authentication scheme, which is kept. */
-private val SCHEME_HEADERS = setOf("authorization", "proxy-authorization")
-
-/** A scheme, such as `Bearer` or `Basic`: a token of letters, digits and a few punctuation marks. */
-private val AUTH_SCHEME = Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+internal const val REDACTED = "REDACTED"
 
 /** Parts of a JSON member's name that make its value a secret, in lower case. */
 private val SECRET_NAME_PARTS = listOf("token", "secret", "password")
@@ -110,25 +95,8 @@ internal fun debugLogLines(
 
 private fun headerLines(headers: Map<String, List<String>>): List<String> =
     headers.flatMap { (name, values) ->
-        values.map { value -> "  $name: ${redactHeaderValue(name, value)}" }
+        values.map { value -> "  $name: ${redactHeaderValueForLog(name, value)}" }
     }
-
-/**
- * [value] as it can be printed: unchanged, unless [name] is a [CREDENTIAL_HEADERS] header. Then
- * it's [REDACTED], after the authentication scheme for an `Authorization` header.
- */
-internal fun redactHeaderValue(name: String, value: String): String {
-    val lowercaseName = name.lowercase()
-    if (lowercaseName !in CREDENTIAL_HEADERS) {
-        return value
-    }
-    val scheme = value.trim().substringBefore(' ', missingDelimiterValue = "")
-    return if (lowercaseName in SCHEME_HEADERS && AUTH_SCHEME.matches(scheme)) {
-        "$scheme $REDACTED"
-    } else {
-        REDACTED
-    }
-}
 
 private fun isSecretName(name: String): Boolean {
     val lowercaseName = name.lowercase()

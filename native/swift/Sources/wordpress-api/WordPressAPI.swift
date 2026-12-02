@@ -346,10 +346,10 @@ public extension WpNetworkRequest {
 
     #if DEBUG
     /// Prints the request for debugging, leaving out what grants access to an account: the value of a header
-    /// that carries a credential (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-WP-Nonce`)
-    /// is `<redacted>`, after the scheme for `Authorization`; the URL loses its user info, its fragment and its
-    /// secret query values, such as `token` (see `redactRequestUrlForLog`); and the body is printed as its size
-    /// only, since a form body can carry a password or an OAuth client secret.
+    /// that carries a credential, such as `Authorization` or `Cookie`, is `REDACTED` (see
+    /// `redactHeaderValueForLog`); the URL loses its user info, its fragment and its secret query values, such
+    /// as `token` (see `redactRequestUrlForLog`); and the body is printed as its size only, since a form body can
+    /// carry a password or an OAuth client secret.
     func debugPrint() {
         let lines = DebugLogRedaction.requestLines(
             method: method().rawValue,
