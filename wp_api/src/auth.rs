@@ -333,6 +333,18 @@ impl WpAuthenticationProvider {
         }
     }
 
+    /// Inserts the `Authorization` header only when the credential is a bearer token, such as a
+    /// WordPress.com account's. Returns whether it did. Use it for requests that must never carry
+    /// a self-hosted site's password or nonce.
+    pub fn insert_bearer_header(&self, headers: &mut HeaderMap) -> bool {
+        let auth = self.current_auth();
+        let is_bearer = matches!(auth, WpAuthentication::Bearer { .. });
+        if is_bearer {
+            auth.insert_header(headers);
+        }
+        is_bearer
+    }
+
     pub fn insert_header(&self, headers: &mut HeaderMap) {
         match self {
             WpAuthenticationProvider::StaticAuthenticationProvider { auth } => {

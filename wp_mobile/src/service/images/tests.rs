@@ -1,0 +1,596 @@
+use super::*;
+use crate::testing::EmptyAppNotifier;
+use async_trait::async_trait;
+use futures::channel::oneshot;
+use rstest::rstest;
+use serde_json::Value;
+use std::collections::VecDeque;
+use wp_api::auth::WpAuthentication;
+use wp_api::middleware::WpApiMiddlewarePipeline;
+use wp_api::photon::PhotonSize;
+use wp_api::prelude::RequestExecutionErrorReason;
+use wp_api::request::{RequestMethod, WpMultipartFormRequest, WpNetworkHeaderMap};
+
+const TOKEN: &str = "test-token";
+const SITE_ID: u64 = 257104728;
+const ATOMIC_HOST: &str = "example.wpcomstaging.com";
+const ATOMIC_IMAGE: &str = "https://example.wpcomstaging.com/wp-content/uploads/a.jpg";
+const ATOMIC_PHOTON: &str = "https://i0.wp.com/example.wpcomstaging.com/wp-content/uploads/a.jpg?quality=80&strip=info&w=400&ssl=1";
+const ATOMIC_PROXY: &str = "https://public-api.wordpress.com/wpcom/v2/sites/257104728/atomic-auth-proxy/file?path=%2Fwp-content%2Fuploads%2Fa.jpg";
+const SITE_LOOKUP: &str =
+    "https://public-api.wordpress.com/rest/v1.2/sites/example.wpcomstaging.com";
+
+/// A response the test executor gives, matched to a request by URL prefix.
+enum Reply {
+    Image(&'static str),
+    Status(u32),
+    Redirected {
+        status: u32,
+        to: &'static str,
+        content_type: &'static str,
+    },
+    Json(u32, Value),
+    Hold(oneshot::Receiver<()>),
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sent {
+    url: String,
+    with_token: bool,
+}
+
+#[derive(Default)]
+struct TestExecutor {
+    replies: Mutex<Vec<(String, VecDeque<Reply>)>>,
+    sent: Mutex<Vec<Sent>>,
+    sleeps: Mutex<Vec<u64>>,
+    cancelled: Mutex<Vec<String>>,
+}
+
+impl TestExecutor {
+    fn reply(&self, url_prefix: &str, reply: Reply) {
+        let mut replies = self.replies.lock().unwrap();
+        match replies.iter_mut().find(|(prefix, _)| prefix == url_prefix) {
+            Some((_, queue)) => queue.push_back(reply),
+            None => replies.push((url_prefix.to_string(), VecDeque::from([reply]))),
+        }
+    }
+
+    fn sent(&self) -> Vec<Sent> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    fn sent_urls(&self) -> Vec<String> {
+        self.sent().into_iter().map(|sent| sent.url).collect()
+    }
+}
+
+fn response(
+    request: &WpNetworkRequest,
+    status_code: u32,
+    body: Vec<u8>,
+    content_type: &str,
+    response_url: Option<&str>,
+) -> WpNetworkResponse {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_str(content_type).unwrap(),
+    );
+    WpNetworkResponse {
+        body,
+        status_code,
+        response_header_map: Arc::new(WpNetworkHeaderMap::new(headers)),
+        request_url: request.url(),
+        request_method: request.method(),
+        request_header_map: request.header_map(),
+        response_url: response_url.map(|url| WpEndpointUrl(url.to_string())),
+    }
+}
+
+#[async_trait]
+impl RequestExecutor for TestExecutor {
+    async fn execute(
+        &self,
+        request: Arc<WpNetworkRequest>,
+    ) -> Result<WpNetworkResponse, RequestExecutionError> {
+        let url = request.url().0;
+        let authorization = request
+            .header_map()
+            .to_header_map()
+            .get(http::header::AUTHORIZATION)
+            .map(|value| value.to_str().unwrap().to_string());
+        self.sent.lock().unwrap().push(Sent {
+            url: url.clone(),
+            with_token: authorization.as_deref() == Some(&format!("Bearer {TOKEN}")),
+        });
+        let reply = {
+            let mut replies = self.replies.lock().unwrap();
+            let (_, queue) = replies
+                .iter_mut()
+                .filter(|(prefix, queue)| url.starts_with(prefix.as_str()) && !queue.is_empty())
+                .max_by_key(|(prefix, _)| prefix.len())
+                .unwrap_or_else(|| panic!("Unexpected request to {url}"));
+            queue.pop_front().unwrap()
+        };
+        match reply {
+            Reply::Image(content_type) => Ok(response(
+                &request,
+                200,
+                url.into_bytes(),
+                content_type,
+                None,
+            )),
+            Reply::Status(status) => Ok(response(&request, status, vec![], "text/html", None)),
+            Reply::Redirected {
+                status,
+                to,
+                content_type,
+            } => Ok(response(&request, status, vec![], content_type, Some(to))),
+            Reply::Json(status, json) => Ok(response(
+                &request,
+                status,
+                json.to_string().into_bytes(),
+                "application/json",
+                None,
+            )),
+            Reply::Hold(release) => {
+                release.await.expect("The test dropped the release");
+                Ok(response(
+                    &request,
+                    200,
+                    url.into_bytes(),
+                    "image/jpeg",
+                    None,
+                ))
+            }
+            Reply::Offline => Err(RequestExecutionError::RequestExecutionFailed {
+                status_code: None,
+                redirects: None,
+                reason: RequestExecutionErrorReason::DeviceIsOfflineError {
+                    error_message: "offline".to_string(),
+                },
+                request_url: url,
+                request_method: RequestMethod::GET,
+            }),
+        }
+    }
+
+    async fn upload(
+        &self,
+        _request: Arc<WpMultipartFormRequest>,
+    ) -> Result<WpNetworkResponse, RequestExecutionError> {
+        unreachable!("The image client doesn't upload")
+    }
+
+    async fn sleep(&self, millis: u64) {
+        self.sleeps.lock().unwrap().push(millis);
+    }
+
+    fn cancel(&self, context: Arc<RequestContext>) {
+        self.cancelled.lock().unwrap().extend(context.request_ids());
+    }
+}
+
+fn client_with(auth: WpAuthentication) -> (ImageClient, Arc<TestExecutor>) {
+    let executor = Arc::new(TestExecutor::default());
+    let client = ImageClient::new(WpApiClientDelegate {
+        auth_provider: Arc::new(WpAuthenticationProvider::static_with_auth(auth)),
+        request_executor: executor.clone(),
+        middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
+        app_notifier: Arc::new(EmptyAppNotifier),
+        language_provider: None,
+    });
+    (client, executor)
+}
+
+fn signed_in() -> (ImageClient, Arc<TestExecutor>) {
+    client_with(WpAuthentication::Bearer {
+        token: TOKEN.to_string(),
+    })
+}
+
+fn width(width: u32) -> PhotonOptions {
+    PhotonOptions {
+        size: PhotonSize::Width { width },
+        quality: None,
+    }
+}
+
+fn site_json(is_private: bool, is_wpcom_atomic: bool) -> Value {
+    let mut site: Value = serde_json::from_str(include_str!(
+        "../../../../wp_api/tests/wpcom/sites/v1.2-sites-01.json"
+    ))
+    .unwrap();
+    site["ID"] = SITE_ID.into();
+    site["is_private"] = is_private.into();
+    site["is_wpcom_atomic"] = is_wpcom_atomic.into();
+    site
+}
+
+fn sent(url: &str, with_token: bool) -> Sent {
+    Sent {
+        url: url.to_string(),
+        with_token,
+    }
+}
+
+#[tokio::test]
+async fn public_images_load_through_photon_without_the_token() {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    let image = client
+        .fetch("https://example.com/a.jpg".to_string(), width(400), None)
+        .await
+        .unwrap();
+
+    let url = "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1";
+    assert_eq!(
+        image,
+        ImageData {
+            bytes: url.as_bytes().to_vec(),
+            content_type: Some("image/jpeg".to_string()),
+        }
+    );
+    assert_eq!(executor.sent(), [sent(url, false)]);
+}
+
+#[tokio::test]
+async fn wordpress_com_images_send_the_token_without_being_told_the_site() {
+    let (client, executor) = signed_in();
+    executor.reply("https://site.wordpress.com/", Reply::Image("image/jpeg"));
+
+    client
+        .fetch(
+            "https://site.wordpress.com/wp-content/uploads/a.jpg".to_string(),
+            width(400),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        executor.sent(),
+        [sent(
+            "https://site.wordpress.com/wp-content/uploads/a.jpg?quality=80&strip=info&w=400",
+            true
+        )]
+    );
+}
+
+#[rstest]
+#[case::application_password(WpAuthentication::AuthorizationHeader { token: "dXNlcjpwYXNz".to_string() })]
+#[case::nonce(WpAuthentication::Nonce { nonce: "abc".to_string() })]
+#[case::signed_out(WpAuthentication::None)]
+#[tokio::test]
+async fn only_a_bearer_token_is_ever_sent(#[case] auth: WpAuthentication) {
+    let (client, executor) = client_with(auth);
+    executor.reply("https://site.wordpress.com/", Reply::Image("image/jpeg"));
+
+    client
+        .fetch(
+            "https://site.wordpress.com/a.jpg".to_string(),
+            width(400),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let sent = executor.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].with_token);
+}
+
+#[tokio::test]
+async fn a_private_atomic_image_is_found_through_a_site_lookup_and_remembered() {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+    executor.reply(SITE_LOOKUP, Reply::Json(200, site_json(true, true)));
+    executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
+    executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
+
+    client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await
+        .unwrap();
+    client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await
+        .unwrap();
+
+    let sent = executor.sent();
+    assert_eq!(sent[0], self::sent(ATOMIC_PHOTON, false));
+    assert!(sent[1].url.starts_with(SITE_LOOKUP), "{}", sent[1].url);
+    assert_eq!(
+        sent[2..],
+        [
+            self::sent(ATOMIC_PROXY, true),
+            self::sent(ATOMIC_PROXY, true)
+        ]
+    );
+}
+
+#[rstest]
+#[case::public_site_photon_refuses(Reply::Json(200, site_json(false, true)))]
+#[case::private_site_without_a_proxy(Reply::Json(200, site_json(true, false)))]
+#[case::not_a_wordpress_site(Reply::Json(404, serde_json::json!({ "error": "unknown_blog", "message": "Unknown blog" })))]
+#[case::site_this_account_cant_see(Reply::Json(403, serde_json::json!({ "error": "unauthorized", "message": "User cannot access this private blog." })))]
+#[tokio::test]
+async fn an_image_photon_refuses_otherwise_loads_as_it_is_and_is_remembered(#[case] lookup: Reply) {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+    executor.reply(SITE_LOOKUP, lookup);
+    executor.reply(ATOMIC_IMAGE, Reply::Image("image/jpeg"));
+    executor.reply(ATOMIC_IMAGE, Reply::Image("image/jpeg"));
+
+    client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await
+        .unwrap();
+    client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await
+        .unwrap();
+
+    let urls = executor.sent_urls();
+    assert_eq!(urls.len(), 4, "{urls:?}");
+    assert_eq!(urls[2..], [ATOMIC_IMAGE, ATOMIC_IMAGE]);
+    assert!(
+        executor
+            .sent()
+            .iter()
+            .all(|sent| !sent.with_token || sent.url.starts_with(SITE_LOOKUP))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_site_lookup_is_tried_again_next_time() {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+    executor.reply(SITE_LOOKUP, Reply::Offline);
+    executor.reply(ATOMIC_IMAGE, Reply::Image("image/jpeg"));
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+    executor.reply(SITE_LOOKUP, Reply::Json(200, site_json(true, true)));
+    executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
+
+    client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await
+        .unwrap();
+    client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .await
+        .unwrap();
+
+    assert_eq!(executor.sent_urls().last().unwrap(), ATOMIC_PROXY);
+}
+
+#[tokio::test]
+async fn a_caller_that_names_the_site_skips_the_lookup() {
+    let (client, executor) = signed_in();
+    executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
+
+    client
+        .fetch(
+            ATOMIC_IMAGE.to_string(),
+            width(400),
+            Some(ImageSite::PrivateAtomic {
+                site_id: SITE_ID,
+                site_host: ATOMIC_HOST.to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(executor.sent(), [sent(ATOMIC_PROXY, true)]);
+}
+
+#[tokio::test]
+async fn a_named_site_photon_refuses_is_not_looked_up() {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+
+    let result = client
+        .fetch(
+            ATOMIC_IMAGE.to_string(),
+            width(400),
+            Some(ImageSite::Public),
+        )
+        .await;
+
+    assert_eq!(
+        result,
+        Err(ImageError::UnexpectedStatus { status_code: 403 })
+    );
+    assert_eq!(executor.sent_urls(), [ATOMIC_PHOTON]);
+}
+
+#[tokio::test]
+async fn the_token_is_sent_again_when_a_redirect_dropped_it() {
+    let (client, executor) = signed_in();
+    let site_url =
+        "https://site.wordpress.com/wp-content/uploads/a.jpg?quality=80&strip=info&w=400";
+    executor.reply(
+        "https://site.files.wordpress.com/",
+        Reply::Redirected {
+            status: 403,
+            to: site_url,
+            content_type: "text/html",
+        },
+    );
+    executor.reply(site_url, Reply::Image("image/jpeg"));
+
+    client
+        .fetch(
+            "https://site.files.wordpress.com/a.jpg".to_string(),
+            width(400),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        executor.sent(),
+        [
+            sent(
+                "https://site.files.wordpress.com/a.jpg?quality=80&strip=info&w=400",
+                true
+            ),
+            sent(site_url, true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_token_is_never_sent_again_to_a_redirect_off_wordpress_com() {
+    let (client, executor) = signed_in();
+    executor.reply(
+        "https://site.wordpress.com/",
+        Reply::Redirected {
+            status: 403,
+            to: "https://evil.example/a.jpg",
+            content_type: "text/html",
+        },
+    );
+
+    let result = client
+        .fetch(
+            "https://site.wordpress.com/a.jpg".to_string(),
+            width(400),
+            None,
+        )
+        .await;
+
+    assert_eq!(
+        result,
+        Err(ImageError::UnexpectedStatus { status_code: 403 })
+    );
+    assert_eq!(executor.sent().len(), 1);
+}
+
+const MSHOTS: &str = "https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com?w=400";
+
+fn placeholder() -> Reply {
+    Reply::Redirected {
+        status: 200,
+        to: "https://s0.wp.com/mshots/v1/default",
+        content_type: "image/gif",
+    }
+}
+
+#[tokio::test]
+async fn mshots_is_asked_again_until_the_screenshot_is_ready() {
+    let (client, executor) = signed_in();
+    executor.reply(MSHOTS, placeholder());
+    executor.reply(MSHOTS, Reply::Status(403));
+    executor.reply(MSHOTS, Reply::Image("image/jpeg"));
+
+    let image = client
+        .fetch(
+            "https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com?w=100".to_string(),
+            width(400),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(image.content_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(executor.sent(), vec![sent(MSHOTS, false); 3]);
+    assert_eq!(*executor.sleeps.lock().unwrap(), [1_000, 2_000]);
+}
+
+#[tokio::test]
+async fn mshots_gives_up_when_the_screenshot_never_arrives() {
+    let (client, executor) = signed_in();
+    for _ in 0..=MSHOTS_RETRY_WAITS.len() {
+        executor.reply(MSHOTS, placeholder());
+    }
+
+    let result = client.fetch(MSHOTS.to_string(), width(400), None).await;
+
+    assert_eq!(result, Err(ImageError::ScreenshotNotReady));
+    assert_eq!(executor.sent().len(), MSHOTS_RETRY_WAITS.len() + 1);
+}
+
+#[tokio::test]
+async fn an_mshots_gif_without_a_final_url_counts_as_the_placeholder() {
+    let (client, executor) = signed_in();
+    executor.reply(MSHOTS, Reply::Image("image/gif"));
+    executor.reply(MSHOTS, Reply::Image("image/jpeg"));
+
+    let image = client.fetch(MSHOTS.to_string(), width(400), None).await;
+
+    assert_eq!(image.unwrap().content_type.as_deref(), Some("image/jpeg"));
+}
+
+#[tokio::test]
+async fn callers_asking_for_the_same_image_share_one_download() {
+    let (client, executor) = signed_in();
+    let (release, held) = oneshot::channel();
+    executor.reply("https://i0.wp.com/", Reply::Hold(held));
+
+    let first = client.fetch("https://example.com/a.jpg".to_string(), width(400), None);
+    let second = client.fetch("https://example.com/a.jpg".to_string(), width(400), None);
+    let release = async {
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+    };
+    let (first, second, ()) = futures::join!(first, second, release);
+
+    assert_eq!(first.unwrap(), second.unwrap());
+    assert_eq!(executor.sent().len(), 1);
+    assert!(client.downloads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn giving_up_on_a_download_cancels_its_request() {
+    let (client, executor) = signed_in();
+    let (_release, held) = oneshot::channel::<()>();
+    executor.reply("https://i0.wp.com/", Reply::Hold(held));
+
+    let mut fetch =
+        Box::pin(client.fetch("https://example.com/a.jpg".to_string(), width(400), None));
+    assert!(futures::poll!(fetch.as_mut()).is_pending());
+    drop(fetch);
+
+    assert_eq!(executor.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_finished_download_cancels_nothing() {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    client
+        .fetch("https://example.com/a.jpg".to_string(), width(400), None)
+        .await
+        .unwrap();
+
+    assert!(executor.cancelled.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::not_found(Reply::Status(404), Err(ImageError::UnexpectedStatus { status_code: 404 }))]
+#[case::offline(Reply::Offline, Err(ImageError::RequestFailed(RequestExecutionError::RequestExecutionFailed {
+    status_code: None,
+    redirects: None,
+    reason: RequestExecutionErrorReason::DeviceIsOfflineError { error_message: "offline".to_string() },
+    request_url: "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1".to_string(),
+    request_method: RequestMethod::GET,
+})))]
+#[tokio::test]
+async fn failures_are_reported(
+    #[case] reply: Reply,
+    #[case] expected: Result<ImageData, ImageError>,
+) {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", reply);
+
+    let result = client
+        .fetch("https://example.com/a.jpg".to_string(), width(400), None)
+        .await;
+
+    assert_eq!(result, expected);
+}
