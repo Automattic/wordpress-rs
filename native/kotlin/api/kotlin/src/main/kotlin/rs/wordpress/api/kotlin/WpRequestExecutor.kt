@@ -254,7 +254,10 @@ class WpRequestExecutor @JvmOverloads constructor(
             // `CertificateException` in its cause chain (`ValidatorException` extends it). Classify it as
             // an SSL error rather than letting it fall through to `GenericError`; a TLS-version or cipher
             // mismatch or a reset mid-handshake isn't a certificate problem.
-            if (generateSequence(e.cause) { it.cause }.any { it is CertificateException }) {
+            if (call.isCanceled()) {
+                // Cancelling a call mid-handshake closes its socket, which can surface as an `SSLException`.
+                RequestExecutionErrorReason.CancellationError
+            } else if (generateSequence(e.cause) { it.cause }.any { it is CertificateException }) {
                 RequestExecutionErrorReason.InvalidSslError(reason = InvalidSslErrorReason.GenericSslError)
             } else {
                 RequestExecutionErrorReason.GenericError(errorMessage = e.localizedMessage ?: e.toString())
