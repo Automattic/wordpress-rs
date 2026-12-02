@@ -3,6 +3,10 @@ import Testing
 @testable import WordPressAPI
 @testable import WordPressAPIInternal
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @Suite("SafeRequestExecutor")
 struct SafeRequestExecutorTests {
 
@@ -194,7 +198,99 @@ struct SafeRequestExecutorTests {
         }
     }
     #endif // !os(watchOS)
+
+    // `example.test` redirects to `www.example.test`, whose `Link` header is relative, so the API root
+    // is only found on `www` if the executor reports where the redirect ended. Excluded on watchOS,
+    // where the `protocolClasses` stub isn't dependably consulted (see the timeout tests above).
+    #if !os(watchOS)
+    @Test("Login discovery resolves a relative link against where a redirect ended")
+    func testRelativeLinkResolvesAgainstWhereARedirectEnded() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectingURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+
+        let details = try await WordPressLoginClient(urlSession: session)
+            .details(ofSite: "https://example.test")
+
+        #expect(details.apiRootUrl.url() == "https://www.example.test/wp-json/")
+    }
+    #endif // !os(watchOS)
     #endif
+
+    // Regression test for #1746: `buildURLRequest` force-unwrapped `URL(string:)`, which returns `nil` for
+    // characters the Rust `url` crate leaves unencoded, such as `{` in a host (on every OS version) or `|` and
+    // `^` in a path or query (before iOS 17 and macOS 14). The app crashed instead of the request failing.
+    @Test(
+        "buildURLRequest percent-encodes characters URL(string:) rejects",
+        arguments: [
+            ("https://{cdn}/wp-json/", "https://%7Bcdn%7D/wp-json/"),
+            ("https://example.com/wp-json/a|b?q[0]=^", "https://example.com/wp-json/a%7Cb?q%5B0%5D=%5E"),
+            // `URL(string:)` alone would send `a%2520b%7Cc` on iOS 17 and macOS 14 and later.
+            ("https://example.com/wp-json/a%20b|c", "https://example.com/wp-json/a%20b%7Cc"),
+            ("https://example.com/wp-json/", "https://example.com/wp-json/"),
+            ("https://example.com/wp-json/?search=a%20b", "https://example.com/wp-json/?search=a%20b")
+        ]
+    )
+    func testBuildURLRequestEncodesCharactersURLRejects(url: String, expected: String) throws {
+        let request = try StubRequest(url: url).buildURLRequest(additionalHeaders: [:])
+        #expect(request.url?.absoluteString == expected)
+    }
+
+    @Test("buildURLRequest throws .badURL when the address isn't a URL")
+    func testBuildURLRequestThrowsForInvalidURL() {
+        let error = #expect(throws: URLError.self) {
+            try StubRequest(url: "not a url").buildURLRequest(additionalHeaders: [:])
+        }
+        #expect(error?.code == .badURL)
+    }
+
+    // The executor reports a request it can't make a `URL` for as `.nonExistentSiteError`, its nearest fit
+    // for an invalid address (see `errorIsNonExistentSiteError`), rather than crashing.
+    @Test("A request with an address that isn't a URL fails with .nonExistentSiteError")
+    func testInvalidURLIsClassifiedAsNonExistentSiteError() async {
+        let executor = WpRequestExecutor(urlSession: .shared)
+
+        let result = await executor.perform(StubRequest(url: "not a url"))
+
+        guard case .failure(let error) = result,
+            case .RequestExecutionFailed(_, _, let reason, let requestUrl, _) = error
+        else {
+            Issue.record("Expected a RequestExecutionFailed failure, got \(result)")
+            return
+        }
+
+        guard case .nonExistentSiteError = reason else {
+            Issue.record("Expected .nonExistentSiteError, got \(reason)")
+            return
+        }
+        #expect(requestUrl == "not a url")
+    }
+}
+
+/// A `NetworkRequestContent` with a given URL, for testing how a `URLRequest` is built from it. Like
+/// `WpNetworkRequest`, `perform` builds its request with `buildURLRequest`, so an address it can't make a `URL`
+/// for fails before anything is sent.
+private struct StubRequest: NetworkRequestContent {
+    let stubURL: String
+
+    init(url: String) {
+        self.stubURL = url
+    }
+
+    func requestId() -> String { "1746-url-regression" }
+    func method() -> RequestMethod { .get }
+    func url() -> WpEndpointUrl { stubURL }
+    func headerMap() -> WpNetworkHeaderMap { .empty }
+    func encodeBody(into _: inout URLRequest) throws {}
+
+    func perform(
+        in session: URLSession,
+        withAdditionalHeaders headers: [String: String],
+        delegate _: URLSessionTaskDelegate?
+    ) async throws -> (Data, URLResponse) {
+        try await session.data(for: buildURLRequest(additionalHeaders: headers))
+    }
 }
 
 #if !os(Linux)
@@ -268,6 +364,63 @@ private struct FailingRequest: NetworkRequestContent {
         request.setValue(String(code.rawValue), forHTTPHeaderField: FailingURLProtocol.codeHeader)
         return try await session.data(for: request)
     }
+}
+
+/// A `URLProtocol` for a site at `www.example.test` that `example.test` redirects to. Its homepage
+/// advertises the REST API with a relative `Link` header.
+private final class RedirectingURLProtocol: URLProtocol {
+    static let apiRoot = """
+        {
+          "name": "Site", "description": "", "gmt_offset": 0, "timezone_string": "",
+          "url": "https://www.example.test", "home": "https://www.example.test",
+          "namespaces": ["wp/v2"], "routes": {},
+          "authentication": {
+            "application-passwords": {
+              "endpoints": {"authorization": "https://www.example.test/wp-admin/authorize-application.php"}
+            }
+          }
+        }
+        """
+
+    /// The headers and body each URL on `www.example.test` answers with. Any other URL gets a 404.
+    static let routes: [String: (headers: [String: String], body: String)] = [
+        "https://www.example.test/": (["Link": #"</wp-json/>; rel="https://api.w.org/""#], "<html></html>"),
+        "https://www.example.test/wp-json/": (["Content-Type": "application/json"], apiRoot)
+    ]
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url,
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return }
+
+        if components.host == "example.test" {
+            components.host = "www.example.test"
+            let destination = components.url!
+            let redirect = HTTPURLResponse(
+                url: url,
+                statusCode: 301,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": destination.absoluteString]
+            )!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: destination), redirectResponse: redirect)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        let route = Self.routes[url.absoluteString]
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: route == nil ? 404 : 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: route?.headers
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((route?.body ?? "").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 #endif // !os(watchOS)
 #endif
