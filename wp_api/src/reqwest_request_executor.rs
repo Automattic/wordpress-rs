@@ -1,5 +1,6 @@
 use crate::{
     api_error::{InvalidSslErrorReason, RequestExecutionError, RequestExecutionErrorReason},
+    log_redaction::{WpRequestUrlLogDetail, redact_request_url_for_log},
     request::{
         NetworkRequestAccessor, RequestContext, RequestExecutor, RequestMethod,
         WpMultipartFormField, WpMultipartFormRequest, WpNetworkHeaderMap, WpNetworkRequest,
@@ -307,12 +308,7 @@ impl ExaminableError for reqwest::Error {
     fn url_for_log(&self) -> String {
         self.url().map_or_else(
             || "<no URL>".to_string(),
-            |url| {
-                crate::log_redaction::redact_request_url_for_log(
-                    url.as_str(),
-                    crate::log_redaction::WpRequestUrlLogDetail::Full,
-                )
-            },
+            |url| redact_request_url_for_log(url.as_str(), WpRequestUrlLogDetail::Full),
         )
     }
 
