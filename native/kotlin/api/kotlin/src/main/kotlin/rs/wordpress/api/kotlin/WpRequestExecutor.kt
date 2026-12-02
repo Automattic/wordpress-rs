@@ -3,6 +3,8 @@ package rs.wordpress.api.kotlin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -109,7 +111,9 @@ class WpRequestExecutor @JvmOverloads constructor(
             setRequestHeaders(requestBuilder, request.headerMap())
             val urlRequest = requestBuilder.build()
 
-            executeRequestSafely(urlRequest, request.url(), request.method(), request.headerMap())
+            executeCancellably(urlRequest) { call ->
+                executeRequestSafely(call, request.url(), request.method(), request.headerMap())
+            }
         }
 
     override suspend fun upload(request: WpMultipartFormRequest): WpNetworkResponse =
@@ -122,14 +126,34 @@ class WpRequestExecutor @JvmOverloads constructor(
             setRequestHeaders(requestBuilder, request.headerMap())
             val urlRequest = requestBuilder.build()
 
-            executeRequestSafely(
-                urlRequest,
-                request.url(),
-                request.method(),
-                request.headerMap(),
-                notifyUploadListener = true
-            )
+            executeCancellably(urlRequest) { call ->
+                executeRequestSafely(
+                    call,
+                    request.url(),
+                    request.method(),
+                    request.headerMap(),
+                    notifyUploadListener = true
+                )
+            }
         }
+
+    /**
+     * Runs [execute] with a new call for [urlRequest], and cancels the call if the calling coroutine
+     * is cancelled. OkHttp's blocking `Call.execute()` doesn't notice coroutine cancellation by itself.
+     */
+    private suspend fun executeCancellably(
+        urlRequest: Request,
+        execute: (Call) -> WpNetworkResponse,
+    ): WpNetworkResponse = coroutineScope {
+        val call = httpClient.getClient().newCall(urlRequest)
+        val response = async { execute(call) }
+        try {
+            response.await()
+        } catch (e: CancellationException) {
+            call.cancel()
+            throw e
+        }
+    }
 
     private fun buildMultipartBody(request: WpMultipartFormRequest): MultipartBody {
         val multipartBodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -205,15 +229,12 @@ class WpRequestExecutor @JvmOverloads constructor(
         "CyclomaticComplexMethod",
     )
     private fun executeRequestSafely(
-        urlRequest: Request,
+        call: Call,
         requestUrl: String,
         requestMethod: RequestMethod,
         requestHeaderMap: WpNetworkHeaderMap,
         notifyUploadListener: Boolean = false
     ): WpNetworkResponse {
-        // Hoisted above the `try` so the `IOException` handler can distinguish a cancelled
-        // request (`call.isCanceled()`) from other I/O failures.
-        val call = httpClient.getClient().newCall(urlRequest)
         val reason: RequestExecutionErrorReason = try {
             // Notify upload listener if this is an upload request
             if (notifyUploadListener) {
@@ -241,11 +262,11 @@ class WpRequestExecutor @JvmOverloads constructor(
             // `RequestExecutionException` is treated as *unexpected* — UniFFI panics and it surfaces as an
             // uncaught `InternalException` out of `WpApiClient.request` (which only catches `WpApiException`).
             // Classifying it as a cancellation keeps the executor's no-throw contract and reports an honest
-            // cause. Real coroutine cancellation still propagates caller-side via `suspendCancellableCoroutine`
-            // in the generated await.
+            // cause. Real coroutine cancellation reaches this function as a cancelled `call` instead (see
+            // `executeCancellably`), and is handled by the `IOException` branch below.
             RequestExecutionErrorReason.CancellationError
         } catch (e: SSLPeerUnverifiedException) {
-            RequestExecutionErrorReason.invalidSSLError(e, urlRequest.url)
+            RequestExecutionErrorReason.invalidSSLError(e, call.request().url)
         } catch (e: UnknownHostException) {
             RequestExecutionErrorReason.unknownHost(e, networkAvailabilityProvider)
         } catch (e: NoRouteToHostException) {
@@ -268,9 +289,10 @@ class WpRequestExecutor @JvmOverloads constructor(
             // Tagged by `MediaFileRequestBody`; classified before the generic `IOException` below.
             throw RequestExecutionException.MediaFileUnreadable(filePath = e.filePath)
         } catch (e: IOException) {
-            // An explicit `CancellableCall.cancel()` throws a base `IOException("Canceled")` with
-            // `isCanceled() == true` — classify only that as `CancellationError` (matching Swift's
-            // `URLError.cancelled`); other I/O failures stay `GenericError`.
+            // A cancelled call (through `CancellableCall.cancel()` or a cancelled coroutine) fails with an
+            // `IOException` such as "Canceled" or "Socket closed", with `isCanceled() == true`. Classify only
+            // that as `CancellationError` (matching Swift's `URLError.cancelled`); other I/O failures stay
+            // `GenericError`.
             if (call.isCanceled()) {
                 RequestExecutionErrorReason.CancellationError
             } else {
