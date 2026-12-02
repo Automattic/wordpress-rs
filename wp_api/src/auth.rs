@@ -63,8 +63,9 @@ impl WpAuthentication {
     pub fn insert_header(&self, headers: &mut http::HeaderMap) {
         match self {
             Self::None => {}
-            // Each value is marked sensitive, so that `http` and the HTTP clients built
-            // on it neither print it nor add it to an HTTP/2 header compression table.
+            // Each value is marked sensitive, so that `http`'s `Debug` prints `Sensitive` in
+            // its place, and `h2`, which the reqwest executor uses for HTTP/2, never adds it
+            // to its header compression table.
             Self::AuthorizationHeader { token } => {
                 let mut value = HeaderValue::from_str(&format!("Basic {token}"))
                 .expect("It shouldn't be possible to build WpAuthentication::AuthorizationHeader with an invalid token");
@@ -358,50 +359,55 @@ impl WpAuthenticationProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     const NOT_A_REAL_TOKEN: &str = "not-a-real-token";
 
-    #[test]
-    fn debug_names_the_kind_of_authentication_but_not_the_credential() {
-        for (authentication, kind) in [
-            (
-                WpAuthentication::Bearer {
-                    token: NOT_A_REAL_TOKEN.to_string(),
-                },
-                "Bearer",
-            ),
-            (
-                WpAuthentication::AuthorizationHeader {
-                    token: NOT_A_REAL_TOKEN.to_string(),
-                },
-                "AuthorizationHeader",
-            ),
-            (
-                WpAuthentication::Nonce {
-                    nonce: NOT_A_REAL_TOKEN.to_string(),
-                },
-                "Nonce",
-            ),
-        ] {
-            let printed = format!("{authentication:?}");
-            assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
-            assert!(printed.starts_with(kind), "{printed}");
-            assert!(printed.contains("REDACTED"), "{printed}");
-        }
-    }
-
-    #[test]
-    fn inserted_credentials_are_marked_sensitive() {
-        let mut headers = HeaderMap::new();
+    fn bearer() -> WpAuthentication {
         WpAuthentication::Bearer {
             token: NOT_A_REAL_TOKEN.to_string(),
         }
-        .insert_header(&mut headers);
-        let value = headers
-            .get(http::header::AUTHORIZATION)
-            .expect("the header was inserted");
+    }
+
+    fn authorization_header() -> WpAuthentication {
+        WpAuthentication::AuthorizationHeader {
+            token: NOT_A_REAL_TOKEN.to_string(),
+        }
+    }
+
+    fn nonce() -> WpAuthentication {
+        WpAuthentication::Nonce {
+            nonce: NOT_A_REAL_TOKEN.to_string(),
+        }
+    }
+
+    #[rstest]
+    #[case::bearer(bearer(), r#"Bearer { token: "REDACTED" }"#)]
+    #[case::authorization_header(
+        authorization_header(),
+        r#"AuthorizationHeader { token: "REDACTED" }"#
+    )]
+    #[case::nonce(nonce(), r#"Nonce { nonce: "REDACTED" }"#)]
+    #[case::none(WpAuthentication::None, "None")]
+    fn debug_names_the_kind_of_authentication_but_not_the_credential(
+        #[case] authentication: WpAuthentication,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(format!("{authentication:?}"), expected);
+    }
+
+    #[rstest]
+    #[case::bearer(bearer(), "Authorization")]
+    #[case::authorization_header(authorization_header(), "Authorization")]
+    #[case::nonce(nonce(), "X-WP-Nonce")]
+    fn inserted_credentials_are_marked_sensitive(
+        #[case] authentication: WpAuthentication,
+        #[case] header: &str,
+    ) {
+        let mut headers = HeaderMap::new();
+        authentication.insert_header(&mut headers);
+        let value = headers.get(header).expect("the header was inserted");
 
         assert!(value.is_sensitive());
-        assert!(!format!("{headers:?}").contains(NOT_A_REAL_TOKEN));
     }
 }
