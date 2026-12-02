@@ -310,6 +310,7 @@ public typealias WPComLanguage = WordPressAPIInternal.WpComLanguage
 public typealias ReaderCommentLikeResponse = WordPressAPIInternal.ReaderCommentLikeResponse
 public typealias ReaderLike = WordPressAPIInternal.ReaderLike
 public typealias ReaderLikePreferredBlog = WordPressAPIInternal.ReaderLikePreferredBlog
+public typealias ReaderLiker = WordPressAPIInternal.ReaderLiker
 public typealias ReaderLikesParams = WordPressAPIInternal.ReaderLikesParams
 public typealias ReaderLikesRequestCommentLikesResponse = WordPressAPIInternal.ReaderLikesRequestCommentLikesResponse
 public typealias ReaderLikesRequestExecutor = WordPressAPIInternal.ReaderLikesRequestExecutor
@@ -320,7 +321,6 @@ public typealias ReaderLikesRequestUnlikeCommentResponse = WordPressAPIInternal.
 public typealias ReaderLikesRequestUnlikePostResponse = WordPressAPIInternal.ReaderLikesRequestUnlikePostResponse
 public typealias ReaderLikesResponse = WordPressAPIInternal.ReaderLikesResponse
 public typealias ReaderPostLikeResponse = WordPressAPIInternal.ReaderPostLikeResponse
-public typealias ReaderUnreadableLike = WordPressAPIInternal.ReaderUnreadableLike
 
 // MARK: Reader Saved Posts
 public typealias ReaderFeedId = WordPressAPIInternal.ReaderFeedId

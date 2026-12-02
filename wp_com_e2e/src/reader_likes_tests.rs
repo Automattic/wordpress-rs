@@ -57,14 +57,11 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    if let Some(unreadable) = page.unreadable_likes.first() {
-                        return Err(format!("A like couldn't be read: {}", unreadable.error).into());
-                    }
                     if page.likes.len() != 20 {
                         return Err(format!("Expected 20 likes, got {}", page.likes.len()).into());
                     }
-                    if page.found < Some(1000) || page.i_like.is_none() {
-                        return Err("The page is missing its count or whether I like it".into());
+                    if page.found < 1000 {
+                        return Err(format!("Expected over 1,000 likes, got {}", page.found).into());
                     }
                     if page.likes.iter().any(|like| like.date_liked.is_none()) {
                         return Err("A like has no date".into());
@@ -84,10 +81,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     // unlike the post during a walk, which moves the pages and the count, so a
                     // walk that saw the count change is walked again.
                     let client = signed_out_client(&ctx);
-                    let number = 200;
                     for _ in 0..WALKS {
                         let mut params = ReaderLikesParams {
-                            number: Some(number),
+                            number: Some(200),
                             ..Default::default()
                         };
                         let mut users = Vec::new();
@@ -102,9 +98,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             if page.likes.len() > 90 {
                                 return Err("A page has more than 90 likes".into());
                             }
-                            users.extend(page.likes.iter().map(|like| like.id));
+                            users.extend(page.likes.iter().map(|like| like.user.id));
                             counts.insert(page.found);
-                            match page.next_page_params(number) {
+                            match page.next_page_params(&params) {
                                 Some(next) => params = next,
                                 None => break,
                             }
@@ -117,12 +113,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         if distinct.len() != users.len() {
                             return Err("A like was listed twice".into());
                         }
-                        if Some(users.len() as u64) != found {
-                            return Err(format!(
-                                "The pages have {} of {found:?} likes",
-                                users.len()
-                            )
-                            .into());
+                        if users.len() as u64 != found {
+                            return Err(
+                                format!("The pages have {} of {found} likes", users.len()).into()
+                            );
                         }
                         return Ok(());
                     }
@@ -156,13 +150,22 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     };
 
                     let first = page(vec![]).await?;
-                    let excluded: Vec<_> = first.likes.iter().take(2).map(|like| like.id).collect();
+                    let excluded: Vec<_> = first
+                        .likes
+                        .iter()
+                        .take(2)
+                        .map(|like| like.user.id)
+                        .collect();
                     if excluded.len() != 2 {
                         return Err("The post has too few likes".into());
                     }
                     // Both are left out, and the count still includes them.
                     let rest = page(excluded.clone()).await?;
-                    if rest.likes.iter().any(|like| excluded.contains(&like.id)) {
+                    if rest
+                        .likes
+                        .iter()
+                        .any(|like| excluded.contains(&like.user.id))
+                    {
                         return Err("An excluded user is on the page".into());
                     }
                     if rest.found != first.found || rest.likes.first() != first.likes.get(2) {
@@ -200,15 +203,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             .await
                             .map_err(|e| e.to_string())?
                             .data;
-                        if let Some(unreadable) = page.unreadable_likes.first() {
-                            return Err(
-                                format!("A like couldn't be read: {}", unreadable.error).into()
-                            );
-                        }
                         if page.likes.is_empty() {
                             return Err("The comment should have likes".into());
                         }
-                        if page.found == Some(page.likes.len() as u64) {
+                        if page.found == page.likes.len() as u64 {
                             break page;
                         }
                         answers.push((page.likes.len(), page.found));
@@ -225,7 +223,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         return Err("A like has no date".into());
                     }
                     // A page that isn't full is the last.
-                    if page.next_page_params(20).is_some() {
+                    if page
+                        .next_page_params(&ReaderLikesParams::default())
+                        .is_some()
+                    {
                         return Err("There shouldn't be another page".into());
                     }
 

@@ -24,18 +24,16 @@ enum ReaderLikesRequest {
     // `unknown_comment`.
     #[get(url = "/sites/<wp_com_site_id>/comments/<comment_id>/likes", params = &ReaderLikesParams, output = ReaderLikesResponse)]
     CommentLikes,
-    // Likes a post, for the user. It takes no parameters. In trials the API refused every like
-    // with a 400 `like_failed` and an empty message, for a reason that isn't known, so the answer
-    // to a like that works wasn't seen.
+    // Likes a post, for the user. It takes no parameters. WordPress.com can refuse the like with a
+    // 400 `like_failed` and an empty message, or with a 200 and `success: false`.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/likes/new", output = ReaderPostLikeResponse)]
     LikePost,
     // Removes the user's like from a post. It takes no parameters. For a post the user doesn't
     // like it's still a 200, with `success: false`.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/likes/mine/delete", output = ReaderPostLikeResponse)]
     UnlikePost,
-    // Likes a comment, for the user. It takes no parameters. In trials the API refused the like
-    // with a 400 `comment_like_failed` and an empty message, for a reason that isn't known, so
-    // the answer to a like that works wasn't seen.
+    // Likes a comment, for the user. It takes no parameters. WordPress.com can refuse the like
+    // with a 400 `comment_like_failed` and an empty message, or with a 200 and `success: false`.
     #[post(url = "/sites/<wp_com_site_id>/comments/<comment_id>/likes/new", output = ReaderCommentLikeResponse)]
     LikeComment,
     // Removes the user's like from a comment. It takes no parameters. For a comment the user
@@ -77,7 +75,7 @@ mod tests {
     fn all_params() -> ReaderLikesParams {
         ReaderLikesParams {
             number: Some(90),
-            before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
+            before: Some("2026-11-01T00:00:00Z".parse().expect("a valid date")),
             exclude: vec![WpComUserId(11), WpComUserId(22)],
         }
     }
