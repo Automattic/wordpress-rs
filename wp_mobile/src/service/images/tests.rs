@@ -559,6 +559,75 @@ async fn giving_up_on_a_download_cancels_its_request() {
 }
 
 #[tokio::test]
+async fn cancelling_a_call_cancels_its_request() {
+    let (client, executor) = signed_in();
+    let (_release, held) = oneshot::channel::<()>();
+    executor.reply("https://i0.wp.com/", Reply::Hold(held));
+    let cancellation = Arc::new(ImageFetchCancellation::new());
+
+    let fetch = client.fetch_cancellable(
+        "https://example.com/a.jpg".to_string(),
+        width(400),
+        None,
+        cancellation.clone(),
+    );
+    let cancel = async {
+        tokio::task::yield_now().await;
+        cancellation.cancel();
+    };
+    let (result, ()) = futures::join!(fetch, cancel);
+
+    assert_eq!(result, Err(ImageError::Cancelled));
+    assert_eq!(executor.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_call_cancelled_before_it_starts_sends_nothing() {
+    let (client, executor) = signed_in();
+    let cancellation = Arc::new(ImageFetchCancellation::new());
+    cancellation.cancel();
+
+    let result = client
+        .fetch_cancellable(
+            "https://example.com/a.jpg".to_string(),
+            width(400),
+            None,
+            cancellation,
+        )
+        .await;
+
+    assert_eq!(result, Err(ImageError::Cancelled));
+    assert!(executor.sent().is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_one_caller_keeps_a_shared_download_going() {
+    let (client, executor) = signed_in();
+    let (release, held) = oneshot::channel();
+    executor.reply("https://i0.wp.com/", Reply::Hold(held));
+    let cancellation = Arc::new(ImageFetchCancellation::new());
+
+    let cancelled = client.fetch_cancellable(
+        "https://example.com/a.jpg".to_string(),
+        width(400),
+        None,
+        cancellation.clone(),
+    );
+    let kept = client.fetch("https://example.com/a.jpg".to_string(), width(400), None);
+    let cancel_then_release = async {
+        tokio::task::yield_now().await;
+        cancellation.cancel();
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+    };
+    let (cancelled, kept, ()) = futures::join!(cancelled, kept, cancel_then_release);
+
+    assert_eq!(cancelled, Err(ImageError::Cancelled));
+    assert!(kept.is_ok());
+    assert!(executor.cancelled.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_finished_download_cancels_nothing() {
     let (client, executor) = signed_in();
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));

@@ -17,6 +17,7 @@ public typealias ImageRequest = WordPressAPIInternal.ImageRequest
 public typealias ImageClient = WordPressAPIInternal.ImageClient
 public typealias ImageData = WordPressAPIInternal.ImageData
 public typealias ImageError = WordPressAPIInternal.ImageError
+public typealias ImageFetchCancellation = WordPressAPIInternal.ImageFetchCancellation
 public typealias WpUuid = WordPressAPIInternal.WpUuid
 public typealias WpNetworkRequest = WordPressAPIInternal.WpNetworkRequest
 public typealias WpNetworkResponse = WordPressAPIInternal.WpNetworkResponse

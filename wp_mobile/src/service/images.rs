@@ -2,7 +2,7 @@
 //! [`wp_api::image_request`]: Photon for public images, the account's token for private
 //! WordPress.com images, and the proxy for private Atomic sites.
 
-use futures::future::{BoxFuture, FutureExt, Shared, WeakShared};
+use futures::future::{AbortHandle, BoxFuture, FutureExt, Shared, WeakShared, abortable};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use url::Url;
@@ -47,6 +47,50 @@ pub enum ImageError {
     /// mShots was still making the site screenshot after every retry.
     #[error("The site screenshot wasn't ready after waiting for it.")]
     ScreenshotNotReady,
+
+    /// The caller cancelled the call through its [`ImageFetchCancellation`].
+    #[error("The image download was cancelled.")]
+    Cancelled,
+}
+
+/// Cancels one [`ImageClient::fetch_cancellable`] call. Create one per call.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct ImageFetchCancellation {
+    state: Mutex<CancellationState>,
+}
+
+#[derive(Debug, Default)]
+struct CancellationState {
+    cancelled: bool,
+    handle: Option<AbortHandle>,
+}
+
+#[uniffi::export]
+impl ImageFetchCancellation {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes the call return [`ImageError::Cancelled`]. The download stops unless another caller
+    /// is waiting for it too.
+    pub fn cancel(&self) {
+        let mut state = self.state.lock().expect("cancellation lock poisoned");
+        state.cancelled = true;
+        if let Some(handle) = &state.handle {
+            handle.abort();
+        }
+    }
+}
+
+impl ImageFetchCancellation {
+    fn register(&self, handle: AbortHandle) {
+        let mut state = self.state.lock().expect("cancellation lock poisoned");
+        if state.cancelled {
+            handle.abort();
+        }
+        state.handle = Some(handle);
+    }
 }
 
 type DownloadResult = Result<Arc<ImageData>, ImageError>;
@@ -135,6 +179,21 @@ impl ImageClient {
             }
         }
         result.map(unwrap_shared)
+    }
+
+    /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
+    /// dropping them. Calling `cancellation.cancel()` ends the call with
+    /// [`ImageError::Cancelled`].
+    pub async fn fetch_cancellable(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        site: Option<ImageSite>,
+        cancellation: Arc<ImageFetchCancellation>,
+    ) -> Result<ImageData, ImageError> {
+        let (fetch, handle) = abortable(self.fetch(image_url, options, site));
+        cancellation.register(handle);
+        fetch.await.unwrap_or(Err(ImageError::Cancelled))
     }
 }
 
