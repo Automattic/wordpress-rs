@@ -10,6 +10,8 @@ media_file_not_found = Media file not found at {$path}.
 
 media_file_unreadable = Media file at {$path} could not be read.
 
+download_file_unwritable = The download couldn't be saved on this device. Check that it has free storage space.
+
 invalid_http_status_code = Invalid HTTP status code: {$status_code}.
 
 request_execution_failed = Failed to send HTTP.

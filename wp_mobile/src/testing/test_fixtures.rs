@@ -38,6 +38,14 @@ impl RequestExecutor for MockExecutor {
         unimplemented!("upload not implemented in MockExecutor")
     }
 
+    async fn download(
+        &self,
+        request: std::sync::Arc<wp_api::request::WpNetworkRequest>,
+        destination_path: String,
+    ) -> Result<wp_api::request::WpNetworkResponse, wp_api::prelude::RequestExecutionError> {
+        wp_api::request::download_through_execute(self, request, destination_path).await
+    }
+
     async fn sleep(&self, _: u64) {}
 
     fn cancel(&self, _: Arc<RequestContext>) {}

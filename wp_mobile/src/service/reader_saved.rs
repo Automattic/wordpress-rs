@@ -1035,6 +1035,7 @@ fn may_have_been_applied(error: &WpApiError) -> bool {
         | WpApiError::WpError { status_code, .. } => *status_code >= 500,
         WpApiError::MediaFileNotFound { .. }
         | WpApiError::MediaFileUnreadable { .. }
+        | WpApiError::DownloadFileUnwritable { .. }
         | WpApiError::SiteUrlParsingError { .. } => false,
     }
 }

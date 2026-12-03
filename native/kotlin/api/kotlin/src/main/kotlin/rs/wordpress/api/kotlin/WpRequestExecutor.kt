@@ -16,10 +16,13 @@ import okhttp3.OkHttp
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSink
 import okio.ForwardingSource
 import okio.Source
+import okio.buffer
+import okio.sink
 import okio.source
 import uniffi.wp_api.InvalidSslErrorReason
 import uniffi.wp_api.RequestContext
@@ -69,6 +72,7 @@ class WpRequestExecutor @JvmOverloads constructor(
     private val fileResolver: FileResolver = DefaultFileResolver(),
     private val uploadListener: UploadListener? = null
 ) : RequestExecutor {
+    private val inFlightCalls = InFlightCalls()
 
     /**
      * Convenience constructor that accepts a list of OkHttp interceptors.
@@ -94,22 +98,33 @@ class WpRequestExecutor @JvmOverloads constructor(
 
     override suspend fun execute(request: WpNetworkRequest): WpNetworkResponse =
         withContext(dispatcher) {
-            val requestBuilder = Request.Builder().urlOrFail(request.url(), request.method())
-            val wpNetworkRequestBody = request.body()?.contents()?.toRequestBody()
-            requestBuilder.method(
-                method = request.method().toString(),
-                body = if (request.method() == RequestMethod.POST) {
-                    // OkHttp doesn't allow empty bodies for POST requests
-                    wpNetworkRequestBody ?: "".toRequestBody()
-                } else {
-                    wpNetworkRequestBody
+            executeRequestSafely(
+                buildRequest(request),
+                request.requestId(),
+                request.url(),
+                request.method(),
+                request.headerMap()
+            )
+        }
+
+    /**
+     * Writes the response body to [destinationPath], replacing any file there, as it arrives, so the
+     * body is never held in memory. The returned response's `body` is empty. When the download fails
+     * or is cancelled, no file is left at [destinationPath].
+     */
+    override suspend fun download(request: WpNetworkRequest, destinationPath: String): WpNetworkResponse =
+        withContext(dispatcher) {
+            executeRequestSafely(
+                buildRequest(request),
+                request.requestId(),
+                request.url(),
+                request.method(),
+                request.headerMap(),
+                readBody = { response ->
+                    writeBody(response.body.source(), destinationPath)
+                    ByteArray(0)
                 }
             )
-
-            setRequestHeaders(requestBuilder, request.headerMap())
-            val urlRequest = requestBuilder.build()
-
-            executeRequestSafely(urlRequest, request.url(), request.method(), request.headerMap())
         }
 
     override suspend fun upload(request: WpMultipartFormRequest): WpNetworkResponse =
@@ -124,6 +139,7 @@ class WpRequestExecutor @JvmOverloads constructor(
 
             executeRequestSafely(
                 urlRequest,
+                request.requestId(),
                 request.url(),
                 request.method(),
                 request.headerMap(),
@@ -179,41 +195,29 @@ class WpRequestExecutor @JvmOverloads constructor(
         }
     }
 
-    private fun setRequestHeaders(requestBuilder: Request.Builder, headerMap: WpNetworkHeaderMap) {
-        val headers = Headers.Builder()
-        headerMap.toMap().forEach { (key, values) ->
-            values.forEach { value ->
-                // `addHeader` throws for a non-ASCII value; this sends it as UTF-8, as reqwest does.
-                // Skipping OkHttp's value checks is safe: `http::HeaderValue` already refuses CR and LF.
-                headers.addUnsafeNonAscii(key, value)
-            }
-        }
-        requestBuilder.headers(headers.build())
-        // Use header() instead of addHeader() to ensure User-Agent cannot be overridden
-        requestBuilder.header(
-            USER_AGENT_HEADER_NAME,
-            uniffi.wp_api.defaultUserAgent("kotlin-okhttp/${OkHttp.VERSION}")
-        )
-    }
-
     // We intentionally catch all exceptions to prevent UniFFI callback crashes.
     // All exceptions are converted to proper Rust error types rather than being swallowed.
+    // `readBody` lets `download` stream the body to a file instead of reading it into memory.
     @Suppress(
         "ThrowsCount",
         "TooGenericExceptionCaught",
         "SwallowedException",
         "CyclomaticComplexMethod",
+        "LongParameterList",
     )
     private fun executeRequestSafely(
         urlRequest: Request,
+        requestId: String,
         requestUrl: String,
         requestMethod: RequestMethod,
         requestHeaderMap: WpNetworkHeaderMap,
-        notifyUploadListener: Boolean = false
+        notifyUploadListener: Boolean = false,
+        readBody: (Response) -> ByteArray = { it.body.bytes() },
     ): WpNetworkResponse {
         // Hoisted above the `try` so the `IOException` handler can distinguish a cancelled
         // request (`call.isCanceled()`) from other I/O failures.
         val call = httpClient.getClient().newCall(urlRequest)
+        inFlightCalls.start(requestId, call)
         val reason: RequestExecutionErrorReason = try {
             // Notify upload listener if this is an upload request
             if (notifyUploadListener) {
@@ -222,7 +226,7 @@ class WpRequestExecutor @JvmOverloads constructor(
 
             return call.execute().use { response ->
                 WpNetworkResponse(
-                    body = response.body.bytes(),
+                    body = readBody(response),
                     statusCode = response.code.toUInt(),
                     responseHeaderMap = WpNetworkHeaderMap.fromMultiMap(response.headers.toMultimap()),
                     requestUrl = requestUrl,
@@ -263,6 +267,9 @@ class WpRequestExecutor @JvmOverloads constructor(
             // (the superclass of `SocketTimeoutException` above); classify it as a timeout so it isn't
             // mislabeled a `CancellationError` by the `isCanceled()` check below.
             RequestExecutionErrorReason.HttpTimeoutError
+        } catch (e: DownloadFileUnwritableException) {
+            // Tagged by `writeBody`; classified before the generic `IOException` below.
+            throw RequestExecutionException.DownloadFileUnwritable(filePath = e.filePath)
         } catch (e: MediaFileUnreadableException) {
             // A file that passed the pre-upload check but failed while OkHttp read its bytes.
             // Tagged by `MediaFileRequestBody`; classified before the generic `IOException` below.
@@ -282,6 +289,8 @@ class WpRequestExecutor @JvmOverloads constructor(
             RequestExecutionErrorReason.GenericError(
                 errorMessage = e.localizedMessage ?: e.toString()
             )
+        } finally {
+            inFlightCalls.finish(requestId)
         }
         throw requestExecutionFailedWith(reason, requestUrl, requestMethod)
     }
@@ -291,7 +300,7 @@ class WpRequestExecutor @JvmOverloads constructor(
     }
 
     override fun cancel(context: RequestContext) {
-        // No-op
+        inFlightCalls.cancel(context.requestIds())
     }
 
     private fun File.canBeUploaded() = exists() && isFile && canRead()
@@ -415,6 +424,38 @@ private fun RequestExecutionErrorReason.Companion.invalidSSLError(
     }
 }
 
+private fun buildRequest(request: WpNetworkRequest): Request {
+    val wpNetworkRequestBody = request.body()?.contents()?.toRequestBody()
+    val requestBuilder = Request.Builder().urlOrFail(request.url(), request.method()).method(
+        method = request.method().toString(),
+        body = if (request.method() == RequestMethod.POST) {
+            // OkHttp doesn't allow empty bodies for POST requests
+            wpNetworkRequestBody ?: "".toRequestBody()
+        } else {
+            wpNetworkRequestBody
+        }
+    )
+    setRequestHeaders(requestBuilder, request.headerMap())
+    return requestBuilder.build()
+}
+
+private fun setRequestHeaders(requestBuilder: Request.Builder, headerMap: WpNetworkHeaderMap) {
+    val headers = Headers.Builder()
+    headerMap.toMap().forEach { (key, values) ->
+        values.forEach { value ->
+            // `addHeader` throws for a non-ASCII value; this sends it as UTF-8, as reqwest does.
+            // Skipping OkHttp's value checks is safe: `http::HeaderValue` already refuses CR and LF.
+            headers.addUnsafeNonAscii(key, value)
+        }
+    }
+    requestBuilder.headers(headers.build())
+    // Use header() instead of addHeader() to ensure User-Agent cannot be overridden
+    requestBuilder.header(
+        USER_AGENT_HEADER_NAME,
+        uniffi.wp_api.defaultUserAgent("kotlin-okhttp/${OkHttp.VERSION}")
+    )
+}
+
 /**
  * Sets the request's address, failing with `GenericError` (as reqwest and the Swift executor do) when
  * OkHttp can't request it, such as an address that isn't `http` or `https`.
@@ -448,6 +489,88 @@ private fun requestExecutionFailedWith(
         requestUrl = requestUrl,
         requestMethod = requestMethod,
     )
+
+/**
+ * A download's file that couldn't be created or written. Thrown by [writeBody], so the executor
+ * can tell it from a failure reading the response, and maps it to
+ * [RequestExecutionException.DownloadFileUnwritable].
+ */
+internal class DownloadFileUnwritableException(
+    val filePath: String,
+    cause: IOException,
+) : IOException(cause)
+
+private const val DOWNLOAD_CHUNK_BYTES = 64L * 1024
+
+/**
+ * Copies [body] to the file at [path], replacing it. A failure reading [body] is thrown as it is,
+ * and a failure writing the file as [DownloadFileUnwritableException]. Either way, the file is deleted.
+ */
+internal fun writeBody(body: Source, path: String) {
+    fun <T> writing(write: () -> T): T = try {
+        write()
+    } catch (e: IOException) {
+        throw DownloadFileUnwritableException(path, e)
+    }
+
+    val file = writing { File(path).sink().buffer() }
+    var written = false
+    try {
+        val chunk = Buffer()
+        while (body.read(chunk, DOWNLOAD_CHUNK_BYTES) != -1L) {
+            writing { file.write(chunk, chunk.size) }
+        }
+        writing { file.flush() }
+        written = true
+    } finally {
+        runCatching { file.close() }
+        // Part of a body is no use to the caller, and nobody may be left to delete it: a
+        // cancelled call fails here after the caller has stopped waiting.
+        if (!written) File(path).delete()
+    }
+}
+
+/**
+ * The executor's calls in flight, by request ID, so [WpRequestExecutor.cancel] can end them.
+ * `cancel` can arrive before its call starts, so an unknown ID is remembered for a while and its
+ * call is cancelled when it starts. `internal` for unit testing.
+ */
+internal class InFlightCalls(private val now: () -> Long = System::nanoTime) {
+    private val calls = HashMap<String, Call>()
+    private val earlyCancels = HashMap<String, Long>()
+
+    @Synchronized
+    fun start(requestId: String, call: Call) {
+        if (earlyCancels.remove(requestId) != null) {
+            call.cancel()
+        }
+        calls[requestId] = call
+    }
+
+    @Synchronized
+    fun finish(requestId: String) {
+        calls.remove(requestId)
+    }
+
+    @Synchronized
+    fun cancel(requestIds: List<String>) {
+        val time = now()
+        // IDs of requests that already finished land here too, so they're dropped after a while.
+        earlyCancels.values.removeAll { time - it > EARLY_CANCEL_LIFETIME_NANOS }
+        for (requestId in requestIds) {
+            val call = calls[requestId]
+            if (call != null) {
+                call.cancel()
+            } else {
+                earlyCancels[requestId] = time
+            }
+        }
+    }
+
+    private companion object {
+        const val EARLY_CANCEL_LIFETIME_NANOS = 60_000_000_000L
+    }
+}
 
 /**
  * A media file that failed while its bytes were read to stream an upload (deleted after

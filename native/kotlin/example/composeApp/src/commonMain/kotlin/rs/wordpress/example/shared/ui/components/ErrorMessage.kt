@@ -26,6 +26,7 @@ fun <T> WpRequestResult<T>.errorDescription(): String = when (this) {
     is WpRequestResult.SiteUrlParsingError -> "Invalid site URL: $reason"
     is WpRequestResult.MediaFileNotFound -> "File not found: $filePath"
     is WpRequestResult.MediaFileUnreadable -> "File could not be read: $filePath"
+    is WpRequestResult.DownloadFileUnwritable -> "The download couldn't be saved to $filePath"
     is WpRequestResult.UnknownError ->
         "Unknown error (HTTP $statusCode)"
 }

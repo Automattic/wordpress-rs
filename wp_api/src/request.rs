@@ -202,9 +202,37 @@ pub trait RequestExecutor: Send + Sync {
         request: Arc<WpMultipartFormRequest>,
     ) -> Result<WpNetworkResponse, RequestExecutionError>;
 
+    /// Sends `request` and writes the response body to the file at `destination_path`, replacing
+    /// any file there, without holding the whole body in memory. The body is written whatever the
+    /// status code. The returned response's `body` is empty.
+    ///
+    /// Fails with [`RequestExecutionError::DownloadFileUnwritable`] when the file can't be written.
+    async fn download(
+        &self,
+        request: Arc<WpNetworkRequest>,
+        destination_path: String,
+    ) -> Result<WpNetworkResponse, RequestExecutionError>;
+
     async fn sleep(&self, millis: u64);
 
     fn cancel(&self, context: Arc<RequestContext>);
+}
+
+/// Implements [`RequestExecutor::download`] by sending `request` with `executor.execute` and
+/// writing the whole body to `destination_path` afterwards. For test executors, which don't need
+/// to stream.
+pub async fn download_through_execute(
+    executor: &(impl RequestExecutor + ?Sized),
+    request: Arc<WpNetworkRequest>,
+    destination_path: String,
+) -> Result<WpNetworkResponse, RequestExecutionError> {
+    let mut response = executor.execute(request).await?;
+    std::fs::write(&destination_path, std::mem::take(&mut response.body)).map_err(|_| {
+        RequestExecutionError::DownloadFileUnwritable {
+            file_path: destination_path,
+        }
+    })?;
+    Ok(response)
 }
 
 #[derive(uniffi::Object)]

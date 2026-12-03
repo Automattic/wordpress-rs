@@ -16,6 +16,10 @@ import Combine
 public protocol SafeRequestExecutor: RequestExecutor, Sendable {
     func execute(_ request: WpNetworkRequest) async -> Result<WpNetworkResponse, RequestExecutionError>
     func upload(request: WpMultipartFormRequest) async -> Result<WpNetworkResponse, RequestExecutionError>
+    func download(
+        request: WpNetworkRequest,
+        destinationPath: String
+    ) async -> Result<WpNetworkResponse, RequestExecutionError>
 
     #if PROGRESS_REPORTING_ENABLED
     func progresses(for context: RequestContext) -> AnyPublisher<Progress, Never>
@@ -30,6 +34,11 @@ extension SafeRequestExecutor {
 
     public func upload(request: WpMultipartFormRequest) async throws -> WpNetworkResponse {
         let result = await upload(request: request)
+        return try result.get()
+    }
+
+    public func download(request: WpNetworkRequest, destinationPath: String) async throws -> WpNetworkResponse {
+        let result = await download(request: request, destinationPath: destinationPath)
         return try result.get()
     }
 }
@@ -62,6 +71,15 @@ public final class WpRequestExecutor: SafeRequestExecutor {
 
     public func upload(request: WpMultipartFormRequest) async -> Result<WpNetworkResponse, RequestExecutionError> {
         await perform(request)
+    }
+
+    /// Writes the response body to `destinationPath`, replacing any file there, through a `URLSession` download
+    /// task, so the body is never held in memory. The returned response's `body` is empty.
+    public func download(
+        request: WpNetworkRequest,
+        destinationPath: String
+    ) async -> Result<WpNetworkResponse, RequestExecutionError> {
+        await perform(DownloadRequest(request: request, destinationPath: destinationPath))
     }
 
     public func cancel(context: RequestContext) {
@@ -675,6 +693,108 @@ extension WpNetworkRequest: NetworkRequestContent {
         } onCancel: {
             cancellation.cancel()
         }
+    }
+}
+
+/// A `WpNetworkRequest` whose response body is written to a file.
+struct DownloadRequest: NetworkRequestContent {
+    let request: WpNetworkRequest
+    let destinationPath: String
+
+    func requestId() -> String { request.requestId() }
+    func method() -> RequestMethod { request.method() }
+    func url() -> WpEndpointUrl { request.url() }
+    func headerMap() -> WpNetworkHeaderMap { request.headerMap() }
+
+    func encodeBody(into urlRequest: inout URLRequest) throws {
+        try request.encodeBody(into: &urlRequest)
+    }
+
+    func perform(
+        in session: URLSession,
+        withAdditionalHeaders headers: [String: String],
+        delegate: URLSessionTaskDelegate?
+    ) async throws -> (Data, URLResponse) {
+        let urlRequest = try buildURLRequest(additionalHeaders: headers)
+        let destination = URL(fileURLWithPath: destinationPath)
+
+        let cancellation = TaskCancellation()
+        return try await withTaskCancellationHandler {
+            let result: Result<(Data, URLResponse), Error> = await withCheckedContinuation { continuation in
+                let task = session.downloadTask(with: urlRequest) { location, response, error in
+                    // `URLSession` deletes `location` when this returns, so the file is moved here.
+                    continuation.resume(
+                        returning: moveDownload(from: location, to: destination, response: response, error: error)
+                    )
+                }
+                cancellation.task = task
+
+                // See https://github.com/Automattic/wordpress-rs/pull/1046
+                #if !os(Linux)
+                task.delegate = delegate
+                #endif
+
+                task.resume()
+
+                #if !os(Linux)
+                delegate?.urlSession?(session, didCreateTask: task)
+                #endif
+            }
+
+            if let task = cancellation.task {
+                notifyTaskResult(delegate: delegate, session: session, task: task, result: result)
+            }
+
+            return try result.get()
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+}
+
+/// Moves a finished download to `destination`. A failure writing the file, whether while
+/// `URLSession` wrote its temporary file or while moving it, is `DownloadFileUnwritable`.
+func moveDownload(
+    from location: URL?,
+    to destination: URL,
+    response: URLResponse?,
+    error: Error?
+) -> Result<(Data, URLResponse), Error> {
+    if let error {
+        if isFileWriteFailure(error) {
+            return .failure(RequestExecutionError.DownloadFileUnwritable(filePath: destination.path))
+        }
+        return .failure(error)
+    }
+    // It's okay to force-unwrap here: a download task without an error has both.
+    let (location, response) = (location!, response!)
+    do {
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: location, to: destination)
+        return .success((Data(), response))
+    } catch {
+        return .failure(RequestExecutionError.DownloadFileUnwritable(filePath: destination.path))
+    }
+}
+
+/// Whether `error` is a file that couldn't be created or written, such as on a full disk.
+/// `URLSession` reports one as a `URLError`, sometimes with the system's error underneath.
+func isFileWriteFailure(_ error: Error) -> Bool {
+    let error = error as NSError
+    switch (error.domain, error.code) {
+    case (NSURLErrorDomain, NSURLErrorCannotCreateFile),
+        (NSURLErrorDomain, NSURLErrorCannotOpenFile),
+        (NSURLErrorDomain, NSURLErrorCannotWriteToFile),
+        (NSURLErrorDomain, NSURLErrorCannotMoveFile),
+        (NSPOSIXErrorDomain, Int(ENOSPC)),
+        (NSPOSIXErrorDomain, Int(EDQUOT)),
+        (NSCocoaErrorDomain, CocoaError.Code.fileWriteOutOfSpace.rawValue):
+        return true
+    default:
+        guard let underlying = error.userInfo[NSUnderlyingErrorKey] as? Error else { return false }
+        return isFileWriteFailure(underlying)
     }
 }
 
