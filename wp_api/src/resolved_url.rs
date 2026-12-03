@@ -1,4 +1,4 @@
-use crate::parsed_url::{ParsedUrl, QueryPair};
+use crate::parsed_url::{ParsedUrl, QueryPair, QueryPairError};
 use std::sync::Arc;
 use url::Url;
 
@@ -74,13 +74,22 @@ impl ResolvedUrl {
     ///
     /// Delegates to [`ParsedUrl::by_appending_query_pairs`] so the encoding
     /// matches the request URL exactly.
-    pub fn by_appending_query_pairs(&self, pairs: Vec<QueryPair>) -> Arc<ResolvedUrl> {
-        let appended = ParsedUrl::new(self.inner.clone()).by_appending_query_pairs(pairs);
-        Arc::new(Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryPairError::ReservedName`] for a pair named `rest_route`,
+    /// or any spelling PHP reads as `rest_route`, for the same reason
+    /// [`ParsedUrl::by_appending_query_pairs`] does.
+    pub fn by_appending_query_pairs(
+        &self,
+        pairs: Vec<QueryPair>,
+    ) -> Result<Arc<ResolvedUrl>, QueryPairError> {
+        let appended = ParsedUrl::new(self.inner.clone()).by_appending_query_pairs(pairs)?;
+        Ok(Arc::new(Self {
             inner: appended.inner.clone(),
             api_root: self.api_root.clone(),
             route_path: self.route_path.clone(),
-        })
+        }))
     }
 
     /// The origin-less canonical `path[?query]` that `@wordpress/api-fetch`'s
@@ -184,7 +193,8 @@ mod tests {
             "/wp/v2/themes",
         );
         let appended = resolved
-            .by_appending_query_pairs(query_pairs(&[("context", "edit"), ("status", "active")]));
+            .by_appending_query_pairs(query_pairs(&[("context", "edit"), ("status", "active")]))
+            .expect("no reserved names");
         assert_eq!(
             appended.url(),
             "https://example.com/wp-json/wp/v2/themes?context=edit&status=active"
@@ -192,6 +202,27 @@ mod tests {
         assert_eq!(
             appended.canonical_route_key(),
             "/wp/v2/themes?context=edit&status=active"
+        );
+    }
+
+    #[rstest]
+    #[case::pretty(
+        "https://example.com/wp-json/wp/v2/themes",
+        "https://example.com/wp-json"
+    )]
+    #[case::plain(
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
+        "https://example.com/index.php?rest_route=/"
+    )]
+    fn appending_a_rest_route_pair_is_rejected(#[case] request_url: &str, #[case] api_root: &str) {
+        let resolved = resolved(request_url, api_root, "/wp/v2/themes");
+        assert_eq!(
+            resolved
+                .by_appending_query_pairs(query_pairs(&[("rest.route", "/wp/v2/users")]))
+                .map(|appended| appended.url()),
+            Err(QueryPairError::ReservedName {
+                name: "rest.route".to_string()
+            })
         );
     }
 

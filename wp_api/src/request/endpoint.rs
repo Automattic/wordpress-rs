@@ -415,7 +415,8 @@ mod tests {
                             value: value.to_string(),
                         })
                         .collect(),
-                );
+                )
+                .expect("no reserved names");
             assert_eq!(resolved.url(), expected_url);
             // Identical for BOTH roots.
             assert_eq!(resolved.canonical_route_key(), expected_key);

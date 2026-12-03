@@ -79,10 +79,12 @@ fn canonical_route_key_matches_across_permalink_forms(
     let pairs = query_pairs(&[("context", "edit"), ("status", "active")]);
     let pretty_keyed = pretty
         .resolve(namespace.to_string(), segments.clone())
-        .by_appending_query_pairs(pairs.clone());
+        .by_appending_query_pairs(pairs.clone())
+        .expect("no reserved names");
     let plain_keyed = plain
         .resolve(namespace.to_string(), segments)
-        .by_appending_query_pairs(pairs);
+        .by_appending_query_pairs(pairs)
+        .expect("no reserved names");
     let expected_keyed = format!("{expected_key}?context=edit&status=active");
     assert_eq!(pretty_keyed.canonical_route_key(), expected_keyed);
     assert_eq!(
