@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** Moved the browser-style link resolution that `site_icons` uses (relative addresses, `<base href>`, `http`/`https` only) into a shared `html_links` module, so other code that reads links from a page can use it.
 - **Internal:** Replaced the `parse_link_header` dependency with a small RFC 8288 parser.
 - **Internal:** The Kotlin test of relative links after a redirect no longer hangs for a minute in about one run in three. Login discovery also tries `https://` against the test's plain-HTTP server, where the TLS handshake could stall, so the test now refuses that attempt at once.
+- **Internal:** CI's Rust unit test job builds in two steps, so the `wp_api` library and `wp_api`'s unit tests no longer compile at the same time. Together they used up the memory of CI's 16 GB machines, which killed the compiler or lost the machine on some builds.
 
 ### Fixed
 
