@@ -63,8 +63,8 @@ where
 /// What isn't a list is still an error, and so is JSON that isn't well formed. `null` is one too:
 /// read an `Option<LenientVec<T>>` where the list can be `null`.
 ///
-/// Each element's JSON is copied before it's parsed, one element at a time. That takes about a
-/// tenth longer than reading a `Vec<T>`.
+/// Each element's JSON is taken whole before it's parsed, one element at a time, so each element
+/// is scanned twice and the list reads more slowly than a `Vec<T>`.
 ///
 /// # Where it can be used
 ///
@@ -83,7 +83,8 @@ pub struct LenientVec<T> {
 /// An element of a [`LenientVec`] that couldn't be read.
 #[derive(Debug)]
 pub struct InvalidElement {
-    /// The element, as it arrived.
+    /// The element's JSON. Read from text or a reader, it's exactly as it arrived. Read from a
+    /// `serde_json::Value`, it's written out again, so its spacing and member order can differ.
     pub json: Box<RawValue>,
     /// Why it couldn't be read. Its line and column count from the start of the element.
     pub error: serde_json::Error,
