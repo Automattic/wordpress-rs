@@ -46,6 +46,8 @@ struct TestExecutor {
     sent: Mutex<Vec<Sent>>,
     /// Every request's `Authorization` header, in order.
     authorizations: Mutex<Vec<Option<String>>>,
+    /// Every request's `Accept` header, in order.
+    accepts: Mutex<Vec<Option<String>>>,
     sleeps: Mutex<Vec<u64>>,
     cancelled: Mutex<Vec<String>>,
 }
@@ -107,6 +109,12 @@ impl RequestExecutor for TestExecutor {
             .lock()
             .unwrap()
             .push(authorization.clone());
+        let accept = request
+            .header_map()
+            .to_header_map()
+            .get(http::header::ACCEPT)
+            .map(|value| value.to_str().unwrap().to_string());
+        self.accepts.lock().unwrap().push(accept);
         self.sent.lock().unwrap().push(Sent {
             url: url.clone(),
             with_token: authorization.as_deref() == Some(&format!("Bearer {TOKEN}")),
@@ -455,43 +463,9 @@ async fn fetch_example(
         .await
 }
 
-#[tokio::test]
-async fn a_site_photon_cant_reach_loads_directly_after_two_of_its_images_do() {
-    let (client, executor) = signed_in();
-    let fetch = |name: &str| client.fetch(format!("https://example.com/{name}"), width(400), None);
-    let photon = |name: &str| {
-        format!("https://i0.wp.com/example.com/{name}?quality=80&strip=info&w=400&ssl=1")
-    };
-    for _ in 0..3 {
-        executor.reply("https://i0.wp.com/", Reply::Status(404));
-    }
-    for _ in 0..4 {
-        executor.reply("https://example.com/", Reply::Image("image/jpeg"));
-    }
-
-    let image = fetch("a.jpg").await.unwrap();
-    // The same image again isn't a second image.
-    fetch("a.jpg").await.unwrap();
-    fetch("b.jpg").await.unwrap();
-    fetch("c.jpg").await.unwrap();
-
-    assert_eq!(image.bytes, b"https://example.com/a.jpg");
-    assert_eq!(
-        executor.sent(),
-        [
-            sent(&photon("a.jpg"), false),
-            sent("https://example.com/a.jpg", false),
-            sent(&photon("a.jpg"), false),
-            sent("https://example.com/a.jpg", false),
-            sent(&photon("b.jpg"), false),
-            sent("https://example.com/b.jpg", false),
-            sent("https://example.com/c.jpg", false),
-        ]
-    );
-}
-
 #[rstest]
 #[case::unusable_answer(400)]
+#[case::unreachable_host(404)]
 #[case::rate_limited(429)]
 #[case::internal_error(500)]
 #[case::unavailable(503)]
@@ -512,25 +486,21 @@ async fn an_image_photon_cant_load_loads_directly_and_the_next_tries_photon(#[ca
 }
 
 #[tokio::test]
-async fn a_named_site_photon_cant_reach_loads_directly_but_is_not_remembered() {
+async fn images_are_asked_for_in_the_format_set() {
     let (client, executor) = signed_in();
-    let fetch = |name: &str, site: Option<ImageSite>| {
-        client.fetch(format!("https://example.com/{name}"), width(400), site)
-    };
-    executor.reply("https://i0.wp.com/", Reply::Status(404));
-    executor.reply("https://i0.wp.com/", Reply::Status(404));
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
-    executor.reply("https://example.com/", Reply::Image("image/jpeg"));
-    executor.reply("https://example.com/", Reply::Image("image/jpeg"));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/webp"));
 
-    fetch("a.jpg", Some(ImageSite::Public)).await.unwrap();
-    fetch("b.jpg", Some(ImageSite::Public)).await.unwrap();
-    fetch("c.jpg", None).await.unwrap();
+    fetch_example(&client, None).await.unwrap();
+    client.set_format(ImageFormat::Webp);
+    fetch_example(&client, None).await.unwrap();
 
-    let urls = executor.sent_urls();
-    assert!(
-        urls[4].starts_with("https://i0.wp.com/example.com/c.jpg"),
-        "{urls:?}"
+    assert_eq!(
+        *executor.accepts.lock().unwrap(),
+        [
+            Some("image/*".to_string()),
+            Some("image/webp,image/*".to_string())
+        ]
     );
 }
 

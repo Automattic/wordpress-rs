@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use url::Url;
 use wp_api::api_client::WpApiClientDelegate;
 use wp_api::auth::WpAuthenticationProvider;
-use wp_api::image_request::{ImageRequest, ImageSite, image_request, may_send_wpcom_token};
+use wp_api::image_request::{
+    ImageFormat, ImageRequest, ImageSite, image_request, may_send_wpcom_token,
+};
 use wp_api::photon::{PhotonOptions, is_mshots_url, is_photon_url};
 use wp_api::prelude::{RequestExecutionError, WpApiError};
 use wp_api::request::endpoint::WpEndpointUrl;
@@ -108,9 +110,7 @@ pub struct ImageClient {
     wpcom: WpComApiClient,
     /// What each host turned out to be, by lowercase host.
     sites: Mutex<HashMap<String, ImageSite>>,
-    /// The first image on each host that Photon answered 404 for but that loaded directly, by
-    /// lowercase host.
-    photon_misses: Mutex<HashMap<String, String>>,
+    format: Mutex<ImageFormat>,
     /// Downloads in progress, so callers asking for the same request share one. Weak, so a
     /// download every caller has given up on is dropped and cancelled.
     downloads: Mutex<HashMap<ImageRequestKey, WeakShared<BoxFuture<'static, DownloadResult>>>>,
@@ -120,6 +120,7 @@ pub struct ImageClient {
 struct ImageRequestKey {
     url: String,
     sends_wpcom_token: bool,
+    accept: String,
 }
 
 impl From<&ImageRequest> for ImageRequestKey {
@@ -127,6 +128,7 @@ impl From<&ImageRequest> for ImageRequestKey {
         Self {
             url: request.url.clone(),
             sends_wpcom_token: request.sends_wpcom_token,
+            accept: request.accept.clone(),
         }
     }
 }
@@ -149,9 +151,15 @@ impl ImageClient {
                 ..delegate
             }),
             sites: Mutex::default(),
-            photon_misses: Mutex::default(),
+            format: Mutex::default(),
             downloads: Mutex::default(),
         }
+    }
+
+    /// Sets the format Photon sends images in. The default is [`ImageFormat::Jpeg`]. Images already
+    /// downloading keep the format they were asked for in.
+    pub fn set_format(&self, format: ImageFormat) {
+        *self.format.lock().expect("format lock poisoned") = format;
     }
 
     /// Downloads `image_url`, resized to `options` where the server can resize it.
@@ -175,7 +183,8 @@ impl ImageClient {
             .or_else(|| host.as_ref().and_then(|host| self.remembered_site(host)))
             .unwrap_or_else(|| default_site(host.as_deref()));
 
-        let request = image_request(image_url.clone(), options.clone(), site.clone());
+        let format = *self.format.lock().expect("format lock poisoned");
+        let request = image_request(image_url.clone(), options.clone(), site.clone(), format);
         let result = self.download(&request).await;
 
         if !is_photon_url(request.url.clone()) {
@@ -190,25 +199,16 @@ impl ImageClient {
             (403, Some(host)) if !known => {
                 let site = self.look_up_site(&host).await;
                 if site != ImageSite::Public {
-                    let request = image_request(image_url, options, site);
+                    let request = image_request(image_url, options, site, format);
                     return self.download(&request).await.map(unwrap_shared);
                 }
                 result.map(unwrap_shared)
             }
-            // Photon answers 404 both when the image is missing and when it can't reach the host,
-            // such as a site on a local network.
-            (404, host) => {
-                let direct = self.load_directly(image_url.clone(), options).await;
-                if let (Ok(_), Some(host), false) = (&direct, host, known) {
-                    self.record_photon_miss(host, image_url);
-                }
-                direct.map(unwrap_shared)
-            }
-            // Photon reached the host but couldn't use its answer (a TLS error, a timeout, a server
-            // error, a file it can't read or a rate limit on Photon's servers), or Photon failed.
-            // Only this image skips Photon.
-            (400 | 429 | 500..=599, _) => self
-                .load_directly(image_url, options)
+            // Photon couldn't reach the host (404, which also means a missing image), couldn't use
+            // its answer (a TLS error, a timeout, a server error, a file it can't read or a rate
+            // limit on Photon's servers), or failed. Only this image skips Photon.
+            (400 | 404 | 429 | 500..=599, _) => self
+                .load_directly(image_url, options, format)
                 .await
                 .map(unwrap_shared),
             _ => result.map(unwrap_shared),
@@ -233,37 +233,14 @@ impl ImageClient {
 
 impl ImageClient {
     /// Downloads `image_url` itself, without Photon or the token.
-    async fn load_directly(&self, image_url: String, options: PhotonOptions) -> DownloadResult {
-        let request = image_request(image_url, options, ImageSite::PrivateSelfHosted);
+    async fn load_directly(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        format: ImageFormat,
+    ) -> DownloadResult {
+        let request = image_request(image_url, options, ImageSite::PrivateSelfHosted, format);
         self.download(&request).await
-    }
-
-    /// Remembers that Photon can't reach `host` once a second image on it loaded directly after
-    /// a Photon 404. One image isn't enough: Photon briefly caches a 404, such as for an image
-    /// asked for before its upload finished.
-    fn record_photon_miss(&self, host: String, image_url: String) {
-        let mut misses = self
-            .photon_misses
-            .lock()
-            .expect("photon misses lock poisoned");
-        match misses.get(&host) {
-            Some(first) if *first != image_url => {
-                misses.remove(&host);
-                drop(misses);
-                self.remember_site(host, ImageSite::PrivateSelfHosted);
-            }
-            Some(_) => {}
-            None => {
-                misses.insert(host, image_url);
-            }
-        }
-    }
-
-    fn remember_site(&self, host: String, site: ImageSite) {
-        self.sites
-            .lock()
-            .expect("sites lock poisoned")
-            .insert(host, site);
     }
 
     fn remembered_site(&self, host: &str) -> Option<ImageSite> {
@@ -363,7 +340,7 @@ async fn run_download(
     auth: Arc<WpAuthenticationProvider>,
     request: ImageRequest,
 ) -> DownloadResult {
-    let sender = Sender::new(executor, auth);
+    let sender = Sender::new(executor, auth, &request.accept);
     let response = if is_mshots_url(request.url.clone()) {
         sender.wait_for_screenshot(&request.url).await?
     } else {
@@ -378,15 +355,21 @@ async fn run_download(
 struct Sender {
     executor: Arc<dyn RequestExecutor>,
     auth: Arc<WpAuthenticationProvider>,
+    accept: Option<http::HeaderValue>,
     context: Arc<RequestContext>,
     finished: bool,
 }
 
 impl Sender {
-    fn new(executor: Arc<dyn RequestExecutor>, auth: Arc<WpAuthenticationProvider>) -> Self {
+    fn new(
+        executor: Arc<dyn RequestExecutor>,
+        auth: Arc<WpAuthenticationProvider>,
+        accept: &str,
+    ) -> Self {
         Self {
             executor,
             auth,
+            accept: http::HeaderValue::from_str(accept).ok(),
             context: Arc::new(RequestContext::new()),
             finished: false,
         }
@@ -398,10 +381,9 @@ impl Sender {
 
     async fn send(&self, url: &str, with_token: bool) -> Result<WpNetworkResponse, ImageError> {
         let mut headers = http::HeaderMap::new();
-        headers.insert(
-            http::header::ACCEPT,
-            http::HeaderValue::from_static("image/*"),
-        );
+        if let Some(accept) = &self.accept {
+            headers.insert(http::header::ACCEPT, accept.clone());
+        }
         if with_token && may_send_wpcom_token(url.to_owned()) {
             self.auth.insert_bearer_header(&mut headers);
         }

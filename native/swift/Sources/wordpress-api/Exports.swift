@@ -13,6 +13,7 @@ public typealias ParsedUrl = WordPressAPIInternal.ParsedUrl
 public typealias PhotonSize = WordPressAPIInternal.PhotonSize
 public typealias PhotonOptions = WordPressAPIInternal.PhotonOptions
 public typealias ImageSite = WordPressAPIInternal.ImageSite
+public typealias ImageFormat = WordPressAPIInternal.ImageFormat
 public typealias ImageRequest = WordPressAPIInternal.ImageRequest
 public typealias ImageClient = WordPressAPIInternal.ImageClient
 public typealias ImageData = WordPressAPIInternal.ImageData

@@ -26,6 +26,27 @@ pub enum ImageSite {
     PrivateSelfHosted,
 }
 
+/// The format Photon sends resized images in. Photon picks it from the request's `Accept` header,
+/// not from the URL.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ImageFormat {
+    /// JPEG for photos and GIF for animated images, which every image view can show.
+    #[default]
+    Jpeg,
+    /// WebP, which is about 60% smaller than JPEG. Animated GIFs become animated WebP, so only use
+    /// this where the image view can animate WebP.
+    Webp,
+}
+
+impl ImageFormat {
+    fn accept_header(self) -> &'static str {
+        match self {
+            ImageFormat::Jpeg => "image/*",
+            ImageFormat::Webp => "image/webp,image/*",
+        }
+    }
+}
+
 /// What to fetch for an image.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImageRequest {
@@ -33,9 +54,12 @@ pub struct ImageRequest {
     /// Whether to send the account's WordPress.com token. Only ever true when
     /// [`may_send_wpcom_token`] allows `url`.
     pub sends_wpcom_token: bool,
+    /// The `Accept` header to send, which picks the format Photon sends.
+    pub accept: String,
 }
 
-/// Returns what to fetch for `image_url`, resized to `options` where the server can resize it.
+/// Returns what to fetch for `image_url`, resized to `options` where the server can resize it, in
+/// `format` where Photon sends it.
 ///
 /// - A public image goes through [`photon_url`].
 /// - An image on a private WordPress.com site keeps its host, gets the size, and needs the token.
@@ -44,7 +68,27 @@ pub struct ImageRequest {
 /// - An image on a private self-hosted site, or a URL that isn't `http` or `https`, is returned
 ///   unchanged.
 #[uniffi::export]
-pub fn image_request(image_url: String, options: PhotonOptions, site: ImageSite) -> ImageRequest {
+pub fn image_request(
+    image_url: String,
+    options: PhotonOptions,
+    site: ImageSite,
+    format: ImageFormat,
+) -> ImageRequest {
+    let accept = format.accept_header().to_owned();
+    let (url, sends_wpcom_token) = image_url_and_token(image_url, options, site);
+    ImageRequest {
+        url,
+        sends_wpcom_token,
+        accept,
+    }
+}
+
+/// The URL to fetch for an image, and whether to send the token to it.
+fn image_url_and_token(
+    image_url: String,
+    options: PhotonOptions,
+    site: ImageSite,
+) -> (String, bool) {
     let Some(url) = parse_web_url(&image_url) else {
         return public(image_url);
     };
@@ -65,7 +109,7 @@ pub fn image_request(image_url: String, options: PhotonOptions, site: ImageSite)
         ImageSite::PrivateAtomic { site_id, site_host } => {
             match atomic_proxy_url(&url, site_id, &site_host) {
                 Some(proxy_url) => with_token(proxy_url),
-                None => image_request(image_url, options, ImageSite::PrivateWpCom),
+                None => image_url_and_token(image_url, options, ImageSite::PrivateWpCom),
             }
         }
     }
@@ -87,19 +131,13 @@ pub(crate) fn allows_token(url: &Url) -> bool {
         })
 }
 
-fn public(url: String) -> ImageRequest {
-    ImageRequest {
-        url,
-        sends_wpcom_token: false,
-    }
+fn public(url: String) -> (String, bool) {
+    (url, false)
 }
 
-fn with_token(url: String) -> ImageRequest {
+fn with_token(url: String) -> (String, bool) {
     let sends_wpcom_token = may_send_wpcom_token(url.clone());
-    ImageRequest {
-        url,
-        sends_wpcom_token,
-    }
+    (url, sends_wpcom_token)
 }
 
 fn with_https(mut url: Url) -> String {
@@ -147,6 +185,7 @@ mod tests {
                 quality: None,
             },
             site,
+            ImageFormat::Jpeg,
         )
     }
 
@@ -163,6 +202,7 @@ mod tests {
                 "https://public-api.wordpress.com/wpcom/v2/sites/{SITE_ID}/atomic-auth-proxy/file?path={path}"
             ),
             sends_wpcom_token: true,
+            accept: "image/*".to_string(),
         }
     }
 
@@ -174,6 +214,7 @@ mod tests {
                 url: "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1"
                     .to_string(),
                 sends_wpcom_token: false,
+                accept: "image/*".to_string(),
             }
         );
     }
@@ -188,6 +229,7 @@ mod tests {
                 url: "https://site.wordpress.com/wp-content/uploads/a.jpg?quality=80&strip=info&w=400"
                     .to_string(),
                 sends_wpcom_token: true,
+                accept: "image/*".to_string(),
             }
         );
     }
@@ -259,6 +301,7 @@ mod tests {
             ImageRequest {
                 url: "https://example.com/wp-content/a.jpg".to_string(),
                 sends_wpcom_token: false,
+                accept: "image/*".to_string(),
             }
         );
     }
@@ -277,6 +320,7 @@ mod tests {
             ImageRequest {
                 url: "https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com?w=400".to_string(),
                 sends_wpcom_token: false,
+                accept: "image/*".to_string(),
             }
         );
     }
@@ -291,6 +335,7 @@ mod tests {
             ImageRequest {
                 url: "data:image/png;base64,AAAA".to_string(),
                 sends_wpcom_token: false,
+                accept: "image/*".to_string(),
             }
         );
     }
@@ -311,5 +356,22 @@ mod tests {
     #[case("not a url", false)]
     fn decides_which_hosts_get_the_token(#[case] url: &str, #[case] expected: bool) {
         assert_eq!(may_send_wpcom_token(url.to_string()), expected);
+    }
+
+    #[rstest]
+    #[case::jpeg(ImageFormat::Jpeg, "image/*")]
+    #[case::webp(ImageFormat::Webp, "image/webp,image/*")]
+    fn the_format_picks_the_accept_header(#[case] format: ImageFormat, #[case] accept: &str) {
+        let options = PhotonOptions {
+            size: PhotonSize::Width { width: 400 },
+            quality: None,
+        };
+        let request = image_request(
+            "https://example.com/a.jpg".to_string(),
+            options,
+            ImageSite::Public,
+            format,
+        );
+        assert_eq!(request.accept, accept);
     }
 }
