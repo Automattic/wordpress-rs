@@ -24,13 +24,16 @@ const DROPPABLE_PARAMETERS: &[&str] = &[
 ///
 /// A size of 0 means "no size". When only one value of `Crop` or `Fit` is 0, the image is scaled
 /// to the other value instead.
+///
+/// Photon never enlarges an image to a `Width`, `Height` or `Fit`: a smaller image keeps its size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PhotonSize {
     /// Scale to this width, keeping the aspect ratio (`w=`).
     Width { width: u32 },
     /// Scale to this height, keeping the aspect ratio (`h=`).
     Height { height: u32 },
-    /// Crop to exactly this size (`resize=w,h`).
+    /// Crop to exactly this size (`resize=w,h`), enlarging the image if needed. Photon only
+    /// enlarges a crop up to 2,000 pixels a side: past that, a smaller image comes back uncropped.
     Crop { width: u32, height: u32 },
     /// Scale to fit inside this box, keeping the aspect ratio (`fit=w,h`).
     Fit { width: u32, height: u32 },
@@ -51,6 +54,8 @@ pub struct PhotonOptions {
 ///
 /// - A URL that isn't `http` or `https`, or whose file extension isn't an image type Photon
 ///   resizes, is returned unchanged.
+/// - A URL with a port other than the scheme's default is returned unchanged, because Photon
+///   can't fetch from other ports.
 /// - A WordPress.com site screenshot (see [`is_mshots_url`]) keeps its own host and gets `w` and
 ///   `h` parameters, because it sizes itself.
 /// - A URL already on Photon (see [`is_photon_url`]) keeps its Photon host and gets new
@@ -96,7 +101,7 @@ pub fn photon_url(image_url: String, options: PhotonOptions) -> String {
         );
     }
 
-    if !other_parameters.is_empty() {
+    if !other_parameters.is_empty() || url.port().is_some() {
         return image_url;
     }
 
@@ -279,10 +284,6 @@ mod tests {
         "https://example.com/a/b.JPG#top",
         "https://i0.wp.com/example.com/a/b.JPG?quality=80&strip=info&w=800&ssl=1"
     )]
-    #[case::non_default_port(
-        "https://example.com:8443/a.jpg",
-        "https://i0.wp.com/example.com:8443/a.jpg?quality=80&strip=info&w=800&ssl=1"
-    )]
     #[case::default_port_dropped(
         "https://example.com:443/a.jpg",
         "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=800&ssl=1"
@@ -440,6 +441,8 @@ mod tests {
     #[case::data("data:image/png;base64,iVBORw0KGgo=")]
     #[case::file("file:///a.jpg")]
     #[case::ftp("ftp://example.com/a.jpg")]
+    #[case::non_default_port("https://example.com:8443/a.jpg")]
+    #[case::local_dev_site("http://localhost:8888/wp-content/uploads/a.jpg")]
     fn leaves_unchanged(#[case] input: &str) {
         assert_eq!(photon(input, width(800)), input);
     }
