@@ -54,8 +54,8 @@ pub struct PhotonOptions {
 ///
 /// - A URL that isn't `http` or `https`, or whose file extension isn't an image type Photon
 ///   resizes, is returned unchanged.
-/// - A URL with a port other than the scheme's default is returned unchanged, because Photon
-///   can't fetch from other ports.
+/// - A URL with a port other than the scheme's default is returned unchanged, so that image isn't
+///   resized. This is a Photon limitation: Photon can't fetch from other ports.
 /// - A WordPress.com site screenshot (see [`is_mshots_url`]) keeps its own host and gets `w` and
 ///   `h` parameters, because it sizes itself.
 /// - A URL already on Photon (see [`is_photon_url`]) keeps its Photon host and gets new
