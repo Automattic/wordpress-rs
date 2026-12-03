@@ -128,6 +128,8 @@ class ImageClientTest {
 
         assertIs<ImageException.UnexpectedStatus>(error)
         assertEquals(404u, error.statusCode)
+        // Photon's 404, then the image's own URL.
+        assertEquals(listOf("i0.wp.com", "example.com"), hosts.requests.map { it.host })
     }
 
     @Test
@@ -175,14 +177,15 @@ private val RecordedRequest.host: String?
     get() = getHeader("Host")
 
 /**
- * A local HTTPS server that answers for `*.wp.com` and `*.wordpress.com`. [client] resolves every
- * host to it and trusts its certificate.
+ * A local HTTPS server that answers for `example.com`, `*.wp.com` and `*.wordpress.com`. [client]
+ * resolves every host to it and trusts its certificate.
  */
 private class FakeHosts : AutoCloseable {
     val requests = ConcurrentLinkedQueue<RecordedRequest>()
     private var responder: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(500) }
 
     private val certificate = HeldCertificate.Builder()
+        .addSubjectAlternativeName("example.com")
         .addSubjectAlternativeName("*.wp.com")
         .addSubjectAlternativeName("*.wordpress.com")
         .addSubjectAlternativeName("*.files.wordpress.com")
