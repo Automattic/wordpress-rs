@@ -282,16 +282,7 @@ class WpRequestExecutor @JvmOverloads constructor(
                 RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
             }
         } catch (e: SSLException) {
-            // During the TLS handshake, an `SSLException` is usually a certificate or protocol problem, such
-            // as a server that doesn't speak TLS. After it, Android reports a reset connection this way
-            // ("Read error: ssl=…: I/O error during system call, Connection reset by peer").
-            when {
-                call.isCanceled() -> RequestExecutionErrorReason.CancellationError
-                tlsHandshake.inProgress -> RequestExecutionErrorReason.GenericError(
-                    errorMessage = e.localizedMessage ?: e.toString()
-                )
-                else -> RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
-            }
+            RequestExecutionErrorReason.sslFailure(e, call, tlsHandshake, networkAvailabilityProvider)
         } catch (e: SocketTimeoutException) {
             RequestExecutionErrorReason.HttpTimeoutError
         } catch (e: InterruptedIOException) {
@@ -429,6 +420,24 @@ private class TlsHandshakeTracker : EventListener() {
     override fun secureConnectEnd(call: Call, handshake: Handshake?) {
         inProgress = false
     }
+}
+
+/**
+ * Classifies an [SSLException]. During the TLS handshake, one is usually a certificate or protocol
+ * problem, such as a server that doesn't speak TLS. After it, Android reports a reset connection
+ * this way ("Read error: ssl=…: I/O error during system call, Connection reset by peer").
+ */
+private fun RequestExecutionErrorReason.Companion.sslFailure(
+    e: SSLException,
+    call: Call,
+    tlsHandshake: TlsHandshakeTracker,
+    networkAvailabilityProvider: NetworkAvailabilityProvider
+): RequestExecutionErrorReason = when {
+    call.isCanceled() -> RequestExecutionErrorReason.CancellationError
+    tlsHandshake.inProgress -> RequestExecutionErrorReason.GenericError(
+        errorMessage = e.localizedMessage ?: e.toString()
+    )
+    else -> connectionError(e, networkAvailabilityProvider)
 }
 
 // Leave the message empty so the library renders its own localized, translated offline string
