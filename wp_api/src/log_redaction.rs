@@ -199,7 +199,7 @@ pub fn redact_request_url_for_log(url: &str, detail: WpRequestUrlLogDetail) -> S
     parsed.to_string()
 }
 
-/// A header's value as it can be printed for debugging.
+/// Returns the value of the header `name` as it can be printed for debugging.
 ///
 /// The value of a header that carries a credential (`Authorization`,
 /// `Proxy-Authorization`, `Cookie`, `Set-Cookie` or `X-WP-Nonce`, matched without
@@ -229,12 +229,15 @@ pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
     }
 }
 
-/// A JSON body as it can be printed for debugging.
+/// Returns `body` as it can be printed for debugging.
 ///
 /// When `body` is a JSON object or array, the value of each secret member
 /// becomes `"REDACTED"`, whatever the value is and at any depth. The JSON is
 /// written back compactly, so its spacing and member order can differ from the
-/// body's. A UTF-8 byte order mark in front of the JSON is dropped.
+/// body's. So can a number's spelling: an integer too large for 64 bits comes
+/// back in exponent notation (`123456789012345678901` as
+/// `1.2345678901234567e+20`), and a trailing zero is dropped (`1.10` as `1.1`).
+/// A UTF-8 byte order mark in front of the JSON is dropped.
 ///
 /// A member is a secret when its name, ignoring case, contains `token`,
 /// `secret` or `password`, or is one of the names

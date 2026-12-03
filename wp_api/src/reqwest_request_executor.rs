@@ -241,9 +241,9 @@ fn request_execution_error_from_reqwest(
     }
 }
 
-/// reqwest's text for `error`, which ends with the request's URL. The URL is redacted by
-/// `redact_request_url_for_log`, since its query can carry a credential such as a `token`
-/// value.
+/// Returns reqwest's text for `error`, which ends with the request's URL. The URL is
+/// redacted by `redact_request_url_for_log`, since its query can carry a credential such
+/// as a `token` value.
 fn error_message(error: &reqwest::Error) -> String {
     let message = error.to_string();
     match error.url() {
@@ -307,7 +307,7 @@ impl From<&HyperError> for RequestExecutionErrorReason {
 }
 
 trait ExaminableError {
-    /// The request's URL as it can be printed: without the secrets
+    /// Returns the request's URL as it can be printed: without the secrets
     /// `redact_request_url_for_log` removes, such as a `token` query value.
     fn url_for_log(&self) -> String;
     fn as_io_error(&self) -> Option<&std::io::Error>;

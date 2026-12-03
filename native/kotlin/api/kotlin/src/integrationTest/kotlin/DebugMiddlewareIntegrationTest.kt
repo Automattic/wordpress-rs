@@ -72,7 +72,7 @@ class DebugMiddlewareIntegrationTest {
     }
 
     /**
-     * What [DebugMiddleware] prints while a client lists users and gets [response] back.
+     * Returns what [DebugMiddleware] prints while a client lists users and gets [response] back.
      *
      * The list's own result is left out: a body made up for the middleware may not be a list of
      * users the client can read, and only what the middleware printed is under test.

@@ -3,8 +3,8 @@ import WordPressAPIInternal
 
 /// Keeps credentials out of what the library prints about a request for debugging.
 enum DebugLogRedaction {
-    /// The lines `WpNetworkRequest.debugPrint()` prints, with the value of each header that carries a credential
-    /// reduced by `redactHeaderValueForLog`, and the body as its size only.
+    /// Returns the lines `WpNetworkRequest.debugPrint()` prints, with the value of each header that carries a
+    /// credential reduced by `redactHeaderValueForLog`, and the body as its size only.
     static func requestLines(method: String, url: String, headers: [String: [String]], body: String?) -> [String] {
         var lines = ["\(method) \(url)"]
         for (name, values) in headers.sorted(by: { $0.key < $1.key }) {
