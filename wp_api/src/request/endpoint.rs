@@ -201,11 +201,7 @@ impl ApiUrlResolver for WpOrgSiteApiUrlResolver {
         let url = self
             .api_root_url
             .by_extending_rest_api_path([namespace].into_iter().chain(endpoint_segments));
-        ResolvedUrl::new(
-            Arc::new(ParsedUrl::new(url)),
-            self.api_root_url.clone(),
-            route_path,
-        )
+        ResolvedUrl::new(Arc::new(ParsedUrl::new(url)), route_path)
     }
 
     fn route_path(&self, namespace: String, endpoint_path: String) -> String {

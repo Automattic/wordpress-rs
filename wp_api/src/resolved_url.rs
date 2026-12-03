@@ -16,14 +16,10 @@ pub struct ResolvedUrl {
     /// Request URL in the site's advertised form (`…/wp-json/…` or
     /// `…?rest_route=…`). This is the URL to actually fetch.
     inner: Url,
-    /// The API root this was resolved against (`…/wp-json`, `…/index.php?rest_route=/`,
-    /// or a WordPress.com base). Retained as the resolution context so callers
-    /// never have to pass the root back in to derive the key.
-    api_root: Arc<ParsedUrl>,
-    /// The canonical, origin-less REST route path (e.g. `/wp/v2/themes`),
-    /// memoized at resolve time so [`canonical_route_key`](Self::canonical_route_key)
-    /// is a pure concatenation and is guaranteed to match `route_path()`.
-    route_path: String,
+    /// The route as the editor's `api-fetch` sees it, such as `/wp/v2/themes`:
+    /// one leading slash, no trailing slash, and on WordPress.com no
+    /// `sites/{id}` segment, because the editor adds that after preloading.
+    preload_path: String,
 }
 
 impl ResolvedUrl {
@@ -42,16 +38,14 @@ impl ResolvedUrl {
     ///
     /// Exported so foreign [`ApiUrlResolver`](crate::request::endpoint::ApiUrlResolver)
     /// implementations can build the value their `resolve` returns. `url` is the
-    /// request URL, `api_root` is the root it was resolved against, and
-    /// `route_path` is the canonical route path the same resolver's
-    /// `route_path()` would produce for these inputs (leading slash, real
-    /// slashes, no trailing slash).
+    /// request URL. `preload_path` is the route the editor requests, such as
+    /// `/wp/v2/themes`, without any WordPress.com `sites/{id}` segment. Leading
+    /// and trailing slashes are normalized, so `wp/v2/themes/` works too.
     #[uniffi::constructor]
-    pub fn new(url: Arc<ParsedUrl>, api_root: Arc<ParsedUrl>, route_path: String) -> Arc<Self> {
+    pub fn new(url: Arc<ParsedUrl>, preload_path: String) -> Arc<Self> {
         Arc::new(Self {
             inner: url.inner.clone(),
-            api_root,
-            route_path,
+            preload_path: format!("/{}", preload_path.trim_matches('/')),
         })
     }
 
@@ -68,9 +62,8 @@ impl ResolvedUrl {
         Arc::new(ParsedUrl::new(self.inner.clone()))
     }
 
-    /// A copy with `pairs` appended to the request URL's query, preserving the
-    /// resolution context. The route path is unchanged by query parameters, so
-    /// the canonical route key gains the same pairs but keeps its path.
+    /// A copy with `pairs` appended to the request URL's query. The canonical
+    /// route key gains the same pairs and keeps its path.
     ///
     /// Delegates to [`ParsedUrl::by_appending_query_pairs`] so the encoding
     /// matches the request URL exactly.
@@ -87,58 +80,55 @@ impl ResolvedUrl {
         let appended = ParsedUrl::new(self.inner.clone()).by_appending_query_pairs(pairs)?;
         Ok(Arc::new(Self {
             inner: appended.inner.clone(),
-            api_root: self.api_root.clone(),
-            route_path: self.route_path.clone(),
+            preload_path: self.preload_path.clone(),
         }))
     }
 
-    /// The origin-less canonical `path[?query]` that `@wordpress/api-fetch`'s
-    /// preload middleware matches on.
+    /// The origin-less `path[?query]` that `@wordpress/api-fetch`'s preload
+    /// middleware matches a request against, such as
+    /// `/wp/v2/themes?context=edit`.
     ///
-    /// `api-fetch` normalizes both an outgoing request and each preload key
-    /// through the same origin-less function: it keys on path + query, unwraps
-    /// the `?rest_route=` form back to the canonical `/wp/v2/…` path, and early
-    /// returns when there is no query. So the key is the canonical route path
-    /// plus the endpoint query params (everything except `rest_route`), and a
-    /// query-less endpoint is just the bare path — no trailing `?`.
-    ///
-    /// INVARIANT: for the same inputs, this is byte-identical on pretty
-    /// (`…/wp-json/…`) and plain (`…?rest_route=…`) permalink sites. The path
-    /// comes from the memoized `route_path`; the query is re-serialized from the
-    /// request URL with `rest_route` dropped, which is the only per-form
-    /// difference.
+    /// The key is the same on pretty (`…/wp-json/…`) and plain
+    /// (`…?rest_route=…`) permalink sites. It has no `?` when there is no query.
+    /// The query leaves out `rest_route` and encodes names and values the way
+    /// JavaScript's `encodeURIComponent` does, as `api-fetch`'s `normalizePath`
+    /// does. Form encoding would write a space as `+`, which `normalizePath`
+    /// turns into `%2B`, so the key would never match.
     pub fn canonical_route_key(&self) -> String {
-        // Rebuild the query from the request URL's own pairs, dropping the
-        // `rest_route` param that only plain-permalink roots carry. Re-encoding
-        // through `query_pairs_mut` reuses the exact form-encoding the request
-        // URL was built with, so the key's query is byte-for-byte what the
-        // request carries (minus `rest_route`).
-        let retained: Vec<(String, String)> = self
+        let query = self
             .inner
             .query_pairs()
-            .filter_map(|(name, value)| {
-                (name != "rest_route").then(|| (name.into_owned(), value.into_owned()))
+            .filter(|(name, _)| name != "rest_route")
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    encode_uri_component(&name),
+                    encode_uri_component(&value)
+                )
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .join("&");
 
-        if retained.is_empty() {
-            return self.route_path.clone();
-        }
-
-        let mut scratch = self.inner.clone();
-        scratch.set_query(None);
-        {
-            let mut query_pairs = scratch.query_pairs_mut();
-            for (name, value) in &retained {
-                query_pairs.append_pair(name, value);
-            }
-        }
-
-        match scratch.query() {
-            Some(query) => format!("{}?{}", self.route_path, query),
-            None => self.route_path.clone(),
+        if query.is_empty() {
+            self.preload_path.clone()
+        } else {
+            format!("{}?{}", self.preload_path, query)
         }
     }
+}
+
+/// Percent-encodes `value` like JavaScript's `encodeURIComponent`, which leaves
+/// only ASCII letters, digits and `-_.!~*'()` unescaped.
+fn encode_uri_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -148,13 +138,12 @@ mod tests {
 
     /// Builds a `ResolvedUrl` the way a resolver would, for exercising the
     /// projections in isolation from `ApiUrlResolver::resolve`.
-    fn resolved(request_url: &str, api_root: &str, route_path: &str) -> Arc<ResolvedUrl> {
+    fn resolved(request_url: &str, preload_path: &str) -> Arc<ResolvedUrl> {
         ResolvedUrl::new(
             ParsedUrl::parse(request_url)
                 .expect("valid request url")
                 .into(),
-            ParsedUrl::parse(api_root).expect("valid api root").into(),
-            route_path.to_string(),
+            preload_path.to_string(),
         )
     }
 
@@ -172,7 +161,6 @@ mod tests {
     fn url_accessors_return_the_request_url() {
         let resolved = resolved(
             "https://example.com/wp-json/wp/v2/themes?context=edit",
-            "https://example.com/wp-json",
             "/wp/v2/themes",
         );
         let expected = "https://example.com/wp-json/wp/v2/themes?context=edit";
@@ -187,11 +175,7 @@ mod tests {
 
     #[test]
     fn appending_query_pairs_preserves_route_path_and_extends_the_request_url() {
-        let resolved = resolved(
-            "https://example.com/wp-json/wp/v2/themes",
-            "https://example.com/wp-json",
-            "/wp/v2/themes",
-        );
+        let resolved = resolved("https://example.com/wp-json/wp/v2/themes", "/wp/v2/themes");
         let appended = resolved
             .by_appending_query_pairs(query_pairs(&[("context", "edit"), ("status", "active")]))
             .expect("no reserved names");
@@ -206,16 +190,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::pretty(
-        "https://example.com/wp-json/wp/v2/themes",
-        "https://example.com/wp-json"
-    )]
-    #[case::plain(
-        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
-        "https://example.com/index.php?rest_route=/"
-    )]
-    fn appending_a_rest_route_pair_is_rejected(#[case] request_url: &str, #[case] api_root: &str) {
-        let resolved = resolved(request_url, api_root, "/wp/v2/themes");
+    #[case::pretty("https://example.com/wp-json/wp/v2/themes")]
+    #[case::plain("https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes")]
+    fn appending_a_rest_route_pair_is_rejected(#[case] request_url: &str) {
+        let resolved = resolved(request_url, "/wp/v2/themes");
         assert_eq!(
             resolved
                 .by_appending_query_pairs(query_pairs(&[("rest.route", "/wp/v2/users")]))
@@ -231,7 +209,7 @@ mod tests {
     #[case::pretty("https://example.com/wp-json/wp/v2/themes")]
     #[case::plain("https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes")]
     fn canonical_route_key_without_query_is_the_bare_path(#[case] request_url: &str) {
-        let resolved = resolved(request_url, "https://example.com/wp-json", "/wp/v2/themes");
+        let resolved = resolved(request_url, "/wp/v2/themes");
         assert_eq!(resolved.canonical_route_key(), "/wp/v2/themes");
     }
 
@@ -249,18 +227,38 @@ mod tests {
         "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&exclude=core%2Cgutenberg",
         "/wp/v2/themes?exclude=core%2Cgutenberg"
     )]
+    #[case::space(
+        "https://example.com/wp-json/wp/v2/themes?search=hello+world",
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&search=hello+world",
+        "/wp/v2/themes?search=hello%20world"
+    )]
+    #[case::characters_encode_uri_component_keeps(
+        "https://example.com/wp-json/wp/v2/themes?search=it%27s%21%2A%28x%29~",
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&search=it%27s%21%2A%28x%29~",
+        "/wp/v2/themes?search=it's!*(x)~"
+    )]
+    #[case::non_ascii_and_array_name(
+        "https://example.com/wp-json/wp/v2/themes?tags%5B%5D=caf%C3%A9",
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&tags%5B%5D=caf%C3%A9",
+        "/wp/v2/themes?tags%5B%5D=caf%C3%A9"
+    )]
     fn canonical_route_key_is_identical_across_permalink_forms(
         #[case] pretty_url: &str,
         #[case] plain_url: &str,
         #[case] expected_key: &str,
     ) {
-        let pretty = resolved(pretty_url, "https://example.com/wp-json", "/wp/v2/themes");
-        let plain = resolved(
-            plain_url,
-            "https://example.com/index.php?rest_route=/",
-            "/wp/v2/themes",
-        );
+        let pretty = resolved(pretty_url, "/wp/v2/themes");
+        let plain = resolved(plain_url, "/wp/v2/themes");
         assert_eq!(pretty.canonical_route_key(), expected_key);
         assert_eq!(plain.canonical_route_key(), expected_key);
+    }
+
+    #[rstest]
+    #[case::no_leading_slash("wp/v2/themes")]
+    #[case::trailing_slash("/wp/v2/themes/")]
+    #[case::both("wp/v2/themes/")]
+    fn preload_path_slashes_are_normalized(#[case] preload_path: &str) {
+        let resolved = resolved("https://example.com/wp-json/wp/v2/themes", preload_path);
+        assert_eq!(resolved.canonical_route_key(), "/wp/v2/themes");
     }
 }

@@ -453,7 +453,7 @@ struct FixedUrlResolver(Arc<ParsedUrl>);
 impl ApiUrlResolver for FixedUrlResolver {
     fn resolve(&self, namespace: String, endpoint_segments: Vec<String>) -> Arc<ResolvedUrl> {
         let route_path = self.route_path(namespace, endpoint_segments.join("/"));
-        ResolvedUrl::new(self.0.clone(), self.0.clone(), route_path)
+        ResolvedUrl::new(self.0.clone(), route_path)
     }
 
     fn route_path(&self, namespace: String, endpoint_path: String) -> String {
