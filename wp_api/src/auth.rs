@@ -325,7 +325,7 @@ impl WpAuthenticationProvider {
     /// The credential currently in use, so callers can tell which authentication
     /// scheme a request was made with (e.g. an application password versus a
     /// bearer token).
-    pub(crate) fn current_auth(&self) -> WpAuthentication {
+    pub fn current_auth(&self) -> WpAuthentication {
         match self {
             WpAuthenticationProvider::StaticAuthenticationProvider { auth } => auth.clone(),
             WpAuthenticationProvider::DynamicAuthenticationProvider { inner } => inner.auth(),

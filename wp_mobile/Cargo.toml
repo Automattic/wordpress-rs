@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = ["aes-gcm-encryption"]
-aes-gcm-encryption = ["dep:aes-gcm", "dep:hkdf", "dep:sha2", "dep:base64"]
+aes-gcm-encryption = ["dep:aes-gcm", "dep:hkdf", "dep:base64"]
 reqwest-request-executor = ["wp_api/reqwest-request-executor"]
 export-uncancellable-endpoints = ["wp_api/export-uncancellable-endpoints"]
 
@@ -21,10 +21,11 @@ futures = { workspace = true }
 http = { workspace = true }
 hkdf = { workspace = true, optional = true }
 log = { workspace = true }
-sha2 = { workspace = true, optional = true }
+sha2 = { workspace = true }
 zeroize = { workspace = true, features = ["derive"] }
 paste = { workspace = true }
 rand = { workspace = true }
+rusqlite = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
@@ -39,7 +40,6 @@ wp_mobile_cache = { path = "../wp_mobile_cache" }
 [dev-dependencies]
 async-trait = { workspace = true }
 rstest = { workspace = true }
-rusqlite = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 wp_mobile_cache = { path = "../wp_mobile_cache", features = ["test-helpers"] }

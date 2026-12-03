@@ -2,6 +2,8 @@
 //! [`wp_api::image_request`]: Photon for public images, the account's token for private
 //! WordPress.com images, and the proxy for private Atomic sites.
 
+use crate::service::sites::SiteInfo;
+use disk_cache::{CacheKey, ImageCacheError, ImageDiskCache, account_folder};
 use futures::future::{AbortHandle, BoxFuture, FutureExt, Shared, WeakShared, abortable};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -131,6 +133,7 @@ pub struct ImageClient {
 /// The state every client made from one [`ImageClient::new`] shares.
 struct Loader {
     executor: Arc<dyn RequestExecutor>,
+    disk_cache: Option<Arc<ImageDiskCache>>,
     auth: Arc<WpAuthenticationProvider>,
     wpcom: WpComApiClient,
     /// What each host turned out to be, by lowercase host.
@@ -159,12 +162,139 @@ impl From<&ImageRequest> for ImageRequestKey {
 
 #[uniffi::export]
 impl ImageClient {
-    /// `delegate`'s authentication is only sent to WordPress.com, and only when it's a bearer
-    /// token.
+    /// Keeps downloaded images in `disk_cache`. `delegate`'s authentication is only sent to
+    /// WordPress.com, and only when it's a bearer token.
     #[uniffi::constructor]
-    pub fn new(delegate: WpApiClientDelegate) -> Self {
+    pub fn new(delegate: WpApiClientDelegate, disk_cache: Arc<ImageDiskCache>) -> Self {
+        Self::build(delegate, Some(disk_cache))
+    }
+
+    /// Returns a client that asks Photon for images in `format`. A new client asks for
+    /// [`PhotonFormat::Jpeg`]. The returned client shares this one's downloads, disk cache and
+    /// what it has learned about sites, so making one is cheap.
+    pub fn with_format(&self, format: PhotonFormat) -> Self {
+        Self {
+            loader: self.loader.clone(),
+            format,
+        }
+    }
+
+    /// Returns a client for the images shown for `site`. They're kept in the disk cache under
+    /// `site`, so [`ImageDiskCache::clear_site`] deletes them.
+    ///
+    /// Pass `kind` when the app knows which kind of site it is, such as a private Atomic site.
+    /// When it's `None`, an image Photon can't read is looked up once, by its host, and the answer
+    /// is remembered.
+    ///
+    /// The returned client asks for images in this client's format. It shares this one's downloads
+    /// and what it has learned about sites, so making one is cheap.
+    pub fn for_site(self: Arc<Self>, site: SiteInfo, kind: Option<ImageSite>) -> SiteImageClient {
+        SiteImageClient {
+            client: self,
+            site,
+            kind,
+        }
+    }
+
+    /// Downloads `image_url`, resized to `options` where the server can resize it, for an image
+    /// that belongs to no site, such as an avatar. These are only deleted by
+    /// [`ImageDiskCache::clear`]. Use [`ImageClient::for_site`] for a site's images.
+    ///
+    /// Cancelling the call cancels the download, unless another caller is waiting for it too.
+    /// Swift's async calls can't be cancelled this way: use the Swift wrapper, which calls
+    /// [`ImageClient::fetch_cancellable`].
+    pub async fn fetch(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+    ) -> Result<ImageData, ImageError> {
+        self.fetch_for(image_url, options, None, None).await
+    }
+
+    /// Deletes the images this client's account fetched from the disk cache, including those of
+    /// every client made from it. Call it when the account signs out. Images still downloading
+    /// aren't stored. Other accounts' images are kept.
+    pub async fn clear_cache(&self) -> Result<(), ImageCacheError> {
+        match &self.loader.disk_cache {
+            Some(disk_cache) => {
+                let account = account_folder(&self.loader.auth.current_auth());
+                disk_cache.clear_account(account).await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
+    /// dropping them. Calling `cancellation.cancel()` ends the call with
+    /// [`ImageError::Cancelled`].
+    pub async fn fetch_cancellable(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        cancellation: Arc<ImageFetchCancellation>,
+    ) -> Result<ImageData, ImageError> {
+        cancellable(self.fetch(image_url, options), &cancellation).await
+    }
+}
+
+/// Downloads the images shown for one site. Get one from [`ImageClient::for_site`].
+#[derive(uniffi::Object)]
+pub struct SiteImageClient {
+    client: Arc<ImageClient>,
+    site: SiteInfo,
+    kind: Option<ImageSite>,
+}
+
+#[uniffi::export]
+impl SiteImageClient {
+    /// Downloads `image_url`, resized to `options` where the server can resize it.
+    ///
+    /// Cancelling the call cancels the download, unless another caller is waiting for it too.
+    /// Swift's async calls can't be cancelled this way: use the Swift wrapper, which calls
+    /// [`SiteImageClient::fetch_cancellable`].
+    pub async fn fetch(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+    ) -> Result<ImageData, ImageError> {
+        self.client
+            .fetch_for(image_url, options, Some(&self.site), self.kind.clone())
+            .await
+    }
+
+    /// The same as [`SiteImageClient::fetch`], for platforms whose async calls can't be
+    /// cancelled by dropping them. Calling `cancellation.cancel()` ends the call with
+    /// [`ImageError::Cancelled`].
+    pub async fn fetch_cancellable(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        cancellation: Arc<ImageFetchCancellation>,
+    ) -> Result<ImageData, ImageError> {
+        cancellable(self.fetch(image_url, options), &cancellation).await
+    }
+}
+
+async fn cancellable(
+    fetch: impl std::future::Future<Output = Result<ImageData, ImageError>>,
+    cancellation: &ImageFetchCancellation,
+) -> Result<ImageData, ImageError> {
+    let (fetch, handle) = abortable(fetch);
+    cancellation.register(handle);
+    fetch.await.unwrap_or(Err(ImageError::Cancelled))
+}
+
+impl ImageClient {
+    /// A client that caches nothing, for tests that send the same request twice.
+    #[cfg(test)]
+    fn uncached(delegate: WpApiClientDelegate) -> Self {
+        Self::build(delegate, None)
+    }
+
+    fn build(delegate: WpApiClientDelegate, disk_cache: Option<Arc<ImageDiskCache>>) -> Self {
         let loader = Loader {
             executor: delegate.request_executor.clone(),
+            disk_cache,
             auth: delegate.auth_provider.clone(),
             // Site lookups go to WordPress.com, so they must never carry a self-hosted site's
             // password or nonce.
@@ -183,67 +313,61 @@ impl ImageClient {
         }
     }
 
-    /// Returns a client that asks Photon for images in `format`. A new client asks for
-    /// [`PhotonFormat::Jpeg`]. The returned client shares this one's downloads and what it has
-    /// learned about sites, so making one is cheap.
-    pub fn with_format(&self, format: PhotonFormat) -> Self {
-        Self {
-            loader: self.loader.clone(),
-            format,
+    async fn fetch_for(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        belongs_to: Option<&SiteInfo>,
+        kind: Option<ImageSite>,
+    ) -> Result<ImageData, ImageError> {
+        let (loader, format) = (&self.loader, self.format);
+        let Some(disk_cache) = &loader.disk_cache else {
+            return loader
+                .download_image(image_url, options, kind, format)
+                .await
+                .map(|downloaded| downloaded.image);
+        };
+        let account = account_folder(&loader.auth.current_auth());
+        let key = CacheKey::new(&image_url, &options, format, belongs_to, &account);
+        let (cached, clears) = disk_cache.lookup(&key).await;
+        if let Some(image) = cached {
+            return Ok(image);
         }
-    }
-
-    /// Downloads `image_url`, resized to `options` where the server can resize it.
-    ///
-    /// Pass `site` when the caller knows which kind of site the image belongs to. When it's
-    /// `None`, the client works it out: an image Photon can't read is looked up once, by its host,
-    /// and the answer is remembered.
-    ///
-    /// Cancelling the call cancels the download, unless another caller is waiting for it too.
-    /// Swift's async calls can't be cancelled this way: use the Swift wrapper, which calls
-    /// [`ImageClient::fetch_cancellable`].
-    pub async fn fetch(
-        &self,
-        image_url: String,
-        options: PhotonOptions,
-        site: Option<ImageSite>,
-    ) -> Result<ImageData, ImageError> {
-        self.loader
-            .download_image(image_url, options, site, self.format)
-            .await
-    }
-
-    /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
-    /// dropping them. Calling `cancellation.cancel()` ends the call with
-    /// [`ImageError::Cancelled`].
-    pub async fn fetch_cancellable(
-        &self,
-        image_url: String,
-        options: PhotonOptions,
-        site: Option<ImageSite>,
-        cancellation: Arc<ImageFetchCancellation>,
-    ) -> Result<ImageData, ImageError> {
-        cancellable(self.fetch(image_url, options, site), &cancellation).await
+        let Downloaded { image, cacheable } = loader
+            .download_image(image_url, options, kind, format)
+            .await?;
+        if let Some(clears) = clears
+            && cacheable
+        {
+            disk_cache.put(&key, image.clone(), clears);
+        }
+        Ok(image)
     }
 }
 
-async fn cancellable(
-    fetch: impl std::future::Future<Output = Result<ImageData, ImageError>>,
-    cancellation: &ImageFetchCancellation,
-) -> Result<ImageData, ImageError> {
-    let (fetch, handle) = abortable(fetch);
-    cancellation.register(handle);
-    fetch.await.unwrap_or(Err(ImageError::Cancelled))
+/// A downloaded image, and whether the disk cache may keep it.
+struct Downloaded {
+    image: ImageData,
+    /// False for an image loaded directly because Photon failed for a while, such as when rate
+    /// limited. It's the full-size original, and Photon may resize it next time.
+    cacheable: bool,
 }
 
 impl Loader {
+    /// Downloads an image without the disk cache.
     async fn download_image(
         &self,
         image_url: String,
         options: PhotonOptions,
         site: Option<ImageSite>,
         format: PhotonFormat,
-    ) -> Result<ImageData, ImageError> {
+    ) -> Result<Downloaded, ImageError> {
+        let cacheable = |result: DownloadResult| {
+            result.map(|image| Downloaded {
+                image: unwrap_shared(image),
+                cacheable: true,
+            })
+        };
         let host = Url::parse(&image_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned));
@@ -256,11 +380,11 @@ impl Loader {
         let result = self.download(&request).await;
 
         if !is_photon_url(request.url.clone()) {
-            return result.map(unwrap_shared);
+            return cacheable(result);
         }
         let photon_status = match &result {
             Err(ImageError::UnexpectedStatus { status_code }) => *status_code,
-            _ => return result.map(unwrap_shared),
+            _ => return cacheable(result),
         };
         match (photon_status, host) {
             // Photon can't read the image: the site may be private.
@@ -268,18 +392,24 @@ impl Loader {
                 let site = self.look_up_site(&host).await;
                 if site != ImageSite::Public {
                     let request = image_request(image_url, options, site, format);
-                    return self.download(&request).await.map(unwrap_shared);
+                    return cacheable(self.download(&request).await);
                 }
-                result.map(unwrap_shared)
+                cacheable(result)
             }
             // Photon couldn't reach the host (404, which also means a missing image), couldn't use
             // its answer (a TLS error, a timeout, a server error, a file it can't read or a rate
             // limit on Photon's servers), or failed. Only this image skips Photon.
-            (400 | 404 | 429 | 500..=599, _) => self
-                .load_directly(image_url, options, format)
-                .await
-                .map(unwrap_shared),
-            _ => result.map(unwrap_shared),
+            (400 | 404, _) => cacheable(self.load_directly(image_url, options, format).await),
+            // Photon is rate limited or failing for now, so the original isn't cached.
+            (429 | 500..=599, _) => {
+                self.load_directly(image_url, options, format)
+                    .await
+                    .map(|image| Downloaded {
+                        image: unwrap_shared(image),
+                        cacheable: false,
+                    })
+            }
+            _ => cacheable(result),
         }
     }
 
@@ -528,6 +658,8 @@ fn image_data(response: WpNetworkResponse) -> Result<ImageData, ImageError> {
     }
     ImageData::from_bytes(response.body).ok_or(ImageError::NotAnImage)
 }
+
+pub mod disk_cache;
 
 #[cfg(test)]
 mod tests;

@@ -12,8 +12,8 @@ import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import uniffi.wp_api.ImageFileFormat
-import uniffi.wp_api.ImageSite
 import uniffi.wp_api.PhotonFormat
 import uniffi.wp_api.PhotonOptions
 import uniffi.wp_api.PhotonSize
@@ -21,8 +21,12 @@ import uniffi.wp_api.RequestExecutionErrorReason
 import uniffi.wp_api.RequestExecutionException
 import uniffi.wp_api.WpAuthentication
 import uniffi.wp_api.WpAuthenticationProvider
+import uniffi.wp_mobile.ByteSize
 import uniffi.wp_mobile.ImageClient
+import uniffi.wp_mobile.ImageDiskCache
 import uniffi.wp_mobile.ImageException
+import uniffi.wp_mobile.SiteInfo
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -43,9 +47,46 @@ import kotlin.test.assertNull
 class ImageClientTest {
     private val hosts = FakeHosts()
 
+    // Each test gets its own cache, so one test's downloads never answer another's.
+    @TempDir
+    lateinit var folder: File
+    private val cache by lazy { ImageDiskCache(folder.path, ByteSize.Megabytes(1u)) }
+
     @AfterEach
     fun tearDown() {
         hosts.close()
+    }
+
+    @Test
+    fun `a cached image is loaded without a request until the cache is cleared`() = runBlocking {
+        hosts.respond { jpeg() }
+        val client = images()
+
+        val downloaded = client.fetch("https://example.com/a.jpg", WIDTH_400)
+        val cached = client.fetch("https://example.com/a.jpg", WIDTH_400)
+        assertContentEquals(downloaded.bytes, cached.bytes)
+        assertEquals(1, hosts.requests.size)
+
+        cache.clear()
+        assertEquals(0uL, cache.sizeInBytes())
+        client.fetch("https://example.com/a.jpg", WIDTH_400)
+        assertEquals(2, hosts.requests.size)
+    }
+
+    @Test
+    fun `clearing a site deletes the images fetched for it`() = runBlocking {
+        hosts.respond { jpeg() }
+        val wpcom = apiClient(hosts.client, isNetworkAvailable = true)
+        val site = SiteInfo.WordPressCom(siteId = 1uL)
+
+        wpcom.imagesFor(site).fetch("https://example.com/a.jpg", WIDTH_400)
+        wpcom.images().fetch("https://example.com/a.jpg", WIDTH_400)
+        cache.clearSite(site)
+        wpcom.images().fetch("https://example.com/a.jpg", WIDTH_400)
+        wpcom.imagesFor(site).fetch("https://example.com/a.jpg", WIDTH_400)
+
+        // The image without a site stayed cached; the site's copy was downloaded again.
+        assertEquals(3, hosts.requests.size)
     }
 
     @Test
@@ -54,7 +95,7 @@ class ImageClientTest {
 
         apiClient(hosts.client, isNetworkAvailable = true)
             .images(PhotonFormat.WEBP)
-            .fetch("https://example.com/a.jpg", WIDTH_400, null)
+            .fetch("https://example.com/a.jpg", WIDTH_400)
 
         assertEquals("image/webp,image/*", hosts.requests.single().getHeader("Accept"))
     }
@@ -63,7 +104,7 @@ class ImageClientTest {
     fun `a public image loads through Photon without the token`() = runBlocking {
         hosts.respond { jpeg() }
 
-        val image = images().fetch("https://example.com/a.jpg", WIDTH_400, null)
+        val image = images().fetch("https://example.com/a.jpg", WIDTH_400)
 
         assertContentEquals(JPEG, image.bytes)
         assertEquals(ImageFileFormat.JPEG, image.format)
@@ -78,7 +119,7 @@ class ImageClientTest {
     fun `a WordPress com image is sent the token`() = runBlocking {
         hosts.respond { jpeg() }
 
-        images().fetch("https://site.wordpress.com/wp-content/uploads/a.jpg", WIDTH_400, null)
+        images().fetch("https://site.wordpress.com/wp-content/uploads/a.jpg", WIDTH_400)
 
         val request = hosts.requests.single()
         assertEquals("site.wordpress.com", request.host)
@@ -97,7 +138,7 @@ class ImageClientTest {
             }
         }
 
-        val image = images().fetch("https://site.wordpress.com/wp-content/uploads/a.jpg", WIDTH_400, null)
+        val image = images().fetch("https://site.wordpress.com/wp-content/uploads/a.jpg", WIDTH_400)
 
         assertContentEquals(JPEG, image.bytes)
         assertEquals(
@@ -126,7 +167,7 @@ class ImageClientTest {
             }
         }
 
-        val image = images().fetch("https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com", WIDTH_400, null)
+        val image = images().fetch("https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com", WIDTH_400)
 
         assertContentEquals(JPEG, image.bytes)
         assertEquals(2, screenshotRequests)
@@ -136,7 +177,7 @@ class ImageClientTest {
     fun `a status other than 2xx is an unexpected status`() = runBlocking {
         hosts.respond { MockResponse().setResponseCode(404) }
 
-        val error = runCatching { images().fetch("https://example.com/a.jpg", WIDTH_400, null) }
+        val error = runCatching { images().fetch("https://example.com/a.jpg", WIDTH_400) }
             .exceptionOrNull()
 
         assertIs<ImageException.UnexpectedStatus>(error)
@@ -153,7 +194,7 @@ class ImageClientTest {
         val client = imageClient(offline, isNetworkAvailable = false)
 
         val error = runCatching {
-            client.fetch("https://example.com/a.jpg", WIDTH_400, ImageSite.Public)
+            client.fetch("https://example.com/a.jpg", WIDTH_400)
         }.exceptionOrNull()
 
         assertIs<ImageException.RequestFailed>(error)
@@ -170,6 +211,7 @@ class ImageClientTest {
     private fun apiClient(client: OkHttpClient, isNetworkAvailable: Boolean) = WpComApiClient(
         WpAuthenticationProvider.staticWithAuth(WpAuthentication.Bearer(TOKEN)),
         WpRequestExecutor(WpHttpClient.CustomOkHttpClient(client), { isNetworkAvailable }),
+        imageCache = cache,
     )
 
     private fun jpeg() = MockResponse()

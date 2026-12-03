@@ -8,24 +8,68 @@ import WordPressAPI
 /// Runs `ImageClient` through the real `URLSession` request executor. `StubImageServer` answers
 /// every request, so nothing reaches the network.
 @Suite(.serialized)
-struct ImageClientTests {
+final class ImageClientTests {
 
     private static let token = "test-token"
     private static let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0, 1, 2, 3])
     private static let width400 = PhotonOptions(size: .width(width: 400), quality: nil)
 
-    private func images(
-        format: PhotonFormat = .jpeg,
-        answering respond: @escaping @Sendable (URLRequest) -> StubbedResponse
-    ) -> ImageClient {
+    /// Each test gets its own cache, so one test's downloads never answer another's.
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("images-\(UUID().uuidString)")
+    private lazy var cache = ImageDiskCache(directory: folder.path, maxSize: .megabytes(1))
+
+    deinit {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func apiClient(answering respond: @escaping @Sendable (URLRequest) -> StubbedResponse) -> WPComApiClient {
         StubImageServer.reset(respond)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubImageServer.self]
         return WPComApiClient(
             urlSession: URLSession(configuration: configuration),
-            authentication: .bearer(token: Self.token)
+            authentication: .bearer(token: Self.token),
+            imageCache: cache
         )
-        .images(format: format)
+    }
+
+    private func images(
+        format: PhotonFormat = .jpeg,
+        answering respond: @escaping @Sendable (URLRequest) -> StubbedResponse
+    ) -> ImageClient {
+        apiClient(answering: respond).images(format: format)
+    }
+
+    @Test
+    func aCachedImageIsLoadedWithoutARequestUntilTheCacheIsCleared() async throws {
+        let client = images { _ in .image(Self.jpeg, contentType: "image/jpeg") }
+        let url = try #require(URL(string: "https://example.com/a.jpg"))
+
+        let downloaded = try await client.fetch(url, options: Self.width400)
+        let cached = try await client.fetch(url, options: Self.width400)
+        #expect(cached == downloaded)
+        #expect(StubImageServer.requests.count == 1)
+
+        try await cache.clear()
+        #expect(try await cache.sizeInBytes() == 0)
+        _ = try await client.fetch(url, options: Self.width400)
+        #expect(StubImageServer.requests.count == 2)
+    }
+
+    @Test
+    func clearingASiteDeletesTheImagesFetchedForIt() async throws {
+        let wpcom = apiClient { _ in .image(Self.jpeg, contentType: "image/jpeg") }
+        let url = try #require(URL(string: "https://example.com/a.jpg"))
+        let site = SiteInfo.wordPressCom(siteId: 1)
+
+        _ = try await wpcom.imagesFor(site: site).fetch(url, options: Self.width400)
+        _ = try await wpcom.images().fetch(url, options: Self.width400)
+        try await cache.clearSite(site: site)
+        _ = try await wpcom.images().fetch(url, options: Self.width400)
+        _ = try await wpcom.imagesFor(site: site).fetch(url, options: Self.width400)
+
+        // The image without a site stayed cached; the site's copy was downloaded again.
+        #expect(StubImageServer.requests.count == 3)
     }
 
     @Test
@@ -41,7 +85,10 @@ struct ImageClientTests {
     func aPublicImageLoadsThroughPhotonWithoutTheToken() async throws {
         let client = images { _ in .image(Self.jpeg, contentType: "image/jpeg") }
 
-        let image = try await client.fetch(URL(string: "https://example.com/a.jpg")!, options: Self.width400)
+        let image = try await client.fetch(
+            URL(string: "https://example.com/a.jpg")!,
+            options: Self.width400
+        )
 
         #expect(image.bytes == Self.jpeg)
         #expect(image.format == .jpeg)
@@ -126,7 +173,10 @@ struct ImageClientTests {
         let client = images { _ in .status(404) }
 
         await #expect {
-            _ = try await client.fetch(URL(string: "https://example.com/a.jpg")!, options: Self.width400)
+            _ = try await client.fetch(
+                URL(string: "https://example.com/a.jpg")!,
+                options: Self.width400
+            )
         } throws: { error in
             guard case .UnexpectedStatus(let statusCode) = error as? ImageError else { return false }
             return statusCode == 404
@@ -138,7 +188,10 @@ struct ImageClientTests {
         let client = images { _ in .offline }
 
         await #expect {
-            _ = try await client.fetch(URL(string: "https://example.com/a.jpg")!, options: Self.width400)
+            _ = try await client.fetch(
+                URL(string: "https://example.com/a.jpg")!,
+                options: Self.width400
+            )
         } throws: { error in
             guard
                 case .RequestFailed(let failure) = error as? ImageError,
