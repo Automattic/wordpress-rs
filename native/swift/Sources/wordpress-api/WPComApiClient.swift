@@ -11,9 +11,7 @@ public final class WPComApiClient: Sendable {
     private let internalClient: WordPressAPIInternal.UniffiWpComApiClient
     private let delegate: WpApiClientDelegate
 
-    /// Downloads remote images, resized where the server can resize them. It sends this client's
-    /// token only to WordPress.com, and only when the token is a WordPress.com account's.
-    public let images: ImageClient
+    private let imageClient: ImageClient
 
     public static func oauthConfiguration(
         clientId: UInt64,
@@ -32,7 +30,19 @@ public final class WPComApiClient: Sendable {
     public init(delegate: WpApiClientDelegate) {
         self.delegate = delegate // We need to retain this ourselves because it's passed to a Rust object
         self.internalClient = UniffiWpComApiClient(delegate: delegate)
-        self.images = ImageClient(delegate: delegate)
+        self.imageClient = ImageClient(delegate: delegate)
+    }
+
+    /// Returns a client for remote images, resized where the server can resize them.
+    ///
+    /// Photon sends images in `format`. Ask for `.webp` only where the image view can animate
+    /// WebP, because animated GIFs arrive as animated WebP.
+    ///
+    /// The client sends this client's token only to WordPress.com, and only when the token is a
+    /// WordPress.com account's. Every client returned here shares downloads and what it has
+    /// learned about sites, so getting one is cheap.
+    public func images(format: PhotonFormat = .jpeg) -> ImageClient {
+        imageClient.withFormat(format: format)
     }
 
     public convenience init(
