@@ -45,6 +45,7 @@ pub mod stats_visits;
 pub mod subscribers;
 pub mod support_bots;
 pub mod support_eligibility;
+pub mod support_feedback;
 pub mod support_tickets;
 pub mod transactions;
 pub mod unified_conversations;

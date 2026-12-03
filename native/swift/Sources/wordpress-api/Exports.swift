@@ -392,6 +392,12 @@ public typealias CreateBotConversationFeedbackParams = WordPressAPIInternal.Crea
 public typealias CreateSupportTicketParams = WordPressAPIInternal.CreateSupportTicketParams
 public typealias AddMessageToSupportConversationParams = WordPressAPIInternal.AddMessageToSupportConversationParams
 
+// MARK: Support Feedback
+public typealias FeedbackApplication = WordPressAPIInternal.FeedbackApplication
+public typealias SendFeedbackParams = WordPressAPIInternal.SendFeedbackParams
+public typealias SendSignedOutFeedbackParams = WordPressAPIInternal.SendSignedOutFeedbackParams
+public typealias SendFeedbackResponse = WordPressAPIInternal.SendFeedbackResponse
+
 // MARK: - Jetpack
 public typealias JetpackConnectionClient = WordPressAPIInternal.JetpackConnectionClient
 
