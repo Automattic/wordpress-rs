@@ -443,6 +443,117 @@ async fn a_named_site_photon_refuses_is_not_looked_up() {
     assert_eq!(executor.sent_urls(), [ATOMIC_PHOTON]);
 }
 
+const PHOTON_IMAGE: &str = "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1";
+const DIRECT_IMAGE: &str = "https://example.com/a.jpg";
+
+async fn fetch_example(
+    client: &ImageClient,
+    site: Option<ImageSite>,
+) -> Result<ImageData, ImageError> {
+    client
+        .fetch(DIRECT_IMAGE.to_string(), width(400), site)
+        .await
+}
+
+#[tokio::test]
+async fn a_site_photon_cant_reach_loads_directly_after_two_of_its_images_do() {
+    let (client, executor) = signed_in();
+    let fetch = |name: &str| client.fetch(format!("https://example.com/{name}"), width(400), None);
+    let photon = |name: &str| {
+        format!("https://i0.wp.com/example.com/{name}?quality=80&strip=info&w=400&ssl=1")
+    };
+    for _ in 0..3 {
+        executor.reply("https://i0.wp.com/", Reply::Status(404));
+    }
+    for _ in 0..4 {
+        executor.reply("https://example.com/", Reply::Image("image/jpeg"));
+    }
+
+    let image = fetch("a.jpg").await.unwrap();
+    // The same image again isn't a second image.
+    fetch("a.jpg").await.unwrap();
+    fetch("b.jpg").await.unwrap();
+    fetch("c.jpg").await.unwrap();
+
+    assert_eq!(image.bytes, b"https://example.com/a.jpg");
+    assert_eq!(
+        executor.sent(),
+        [
+            sent(&photon("a.jpg"), false),
+            sent("https://example.com/a.jpg", false),
+            sent(&photon("a.jpg"), false),
+            sent("https://example.com/a.jpg", false),
+            sent(&photon("b.jpg"), false),
+            sent("https://example.com/b.jpg", false),
+            sent("https://example.com/c.jpg", false),
+        ]
+    );
+}
+
+#[rstest]
+#[case::unusable_answer(400)]
+#[case::rate_limited(429)]
+#[case::internal_error(500)]
+#[case::unavailable(503)]
+#[tokio::test]
+async fn an_image_photon_cant_load_loads_directly_and_the_next_tries_photon(#[case] status: u32) {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Status(status));
+    executor.reply(DIRECT_IMAGE, Reply::Image("image/jpeg"));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    fetch_example(&client, None).await.unwrap();
+    fetch_example(&client, None).await.unwrap();
+
+    assert_eq!(
+        executor.sent_urls(),
+        [PHOTON_IMAGE, DIRECT_IMAGE, PHOTON_IMAGE]
+    );
+}
+
+#[tokio::test]
+async fn a_named_site_photon_cant_reach_loads_directly_but_is_not_remembered() {
+    let (client, executor) = signed_in();
+    let fetch = |name: &str, site: Option<ImageSite>| {
+        client.fetch(format!("https://example.com/{name}"), width(400), site)
+    };
+    executor.reply("https://i0.wp.com/", Reply::Status(404));
+    executor.reply("https://i0.wp.com/", Reply::Status(404));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+    executor.reply("https://example.com/", Reply::Image("image/jpeg"));
+    executor.reply("https://example.com/", Reply::Image("image/jpeg"));
+
+    fetch("a.jpg", Some(ImageSite::Public)).await.unwrap();
+    fetch("b.jpg", Some(ImageSite::Public)).await.unwrap();
+    fetch("c.jpg", None).await.unwrap();
+
+    let urls = executor.sent_urls();
+    assert!(
+        urls[4].starts_with("https://i0.wp.com/example.com/c.jpg"),
+        "{urls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_image_is_reported_and_its_host_still_uses_photon() {
+    let (client, executor) = signed_in();
+    executor.reply("https://i0.wp.com/", Reply::Status(404));
+    executor.reply(DIRECT_IMAGE, Reply::Status(404));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    let result = fetch_example(&client, None).await;
+    fetch_example(&client, None).await.unwrap();
+
+    assert_eq!(
+        result,
+        Err(ImageError::UnexpectedStatus { status_code: 404 })
+    );
+    assert_eq!(
+        executor.sent_urls(),
+        [PHOTON_IMAGE, DIRECT_IMAGE, PHOTON_IMAGE]
+    );
+}
+
 #[tokio::test]
 async fn the_token_is_sent_again_when_a_redirect_dropped_it() {
     let (client, executor) = signed_in();
@@ -677,7 +788,6 @@ async fn a_finished_download_cancels_nothing() {
 }
 
 #[rstest]
-#[case::not_found(Reply::Status(404), Err(ImageError::UnexpectedStatus { status_code: 404 }))]
 #[case::offline(Reply::Offline, Err(ImageError::RequestFailed(RequestExecutionError::RequestExecutionFailed {
     status_code: None,
     redirects: None,

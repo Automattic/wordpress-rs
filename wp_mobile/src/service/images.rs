@@ -108,6 +108,9 @@ pub struct ImageClient {
     wpcom: WpComApiClient,
     /// What each host turned out to be, by lowercase host.
     sites: Mutex<HashMap<String, ImageSite>>,
+    /// The first image on each host that Photon answered 404 for but that loaded directly, by
+    /// lowercase host.
+    photon_misses: Mutex<HashMap<String, String>>,
     /// Downloads in progress, so callers asking for the same request share one. Weak, so a
     /// download every caller has given up on is dropped and cancelled.
     downloads: Mutex<HashMap<ImageRequestKey, WeakShared<BoxFuture<'static, DownloadResult>>>>,
@@ -146,6 +149,7 @@ impl ImageClient {
                 ..delegate
             }),
             sites: Mutex::default(),
+            photon_misses: Mutex::default(),
             downloads: Mutex::default(),
         }
     }
@@ -174,18 +178,41 @@ impl ImageClient {
         let request = image_request(image_url.clone(), options.clone(), site.clone());
         let result = self.download(&request).await;
 
-        let photon_refused = matches!(
-            result,
-            Err(ImageError::UnexpectedStatus { status_code: 403 })
-        ) && is_photon_url(request.url.clone());
-        if let (true, false, Some(host)) = (photon_refused, known, host) {
-            let site = self.look_up_site(&host).await;
-            if site != ImageSite::Public {
-                let request = image_request(image_url, options, site);
-                return self.download(&request).await.map(unwrap_shared);
-            }
+        if !is_photon_url(request.url.clone()) {
+            return result.map(unwrap_shared);
         }
-        result.map(unwrap_shared)
+        let photon_status = match &result {
+            Err(ImageError::UnexpectedStatus { status_code }) => *status_code,
+            _ => return result.map(unwrap_shared),
+        };
+        match (photon_status, host) {
+            // Photon can't read the image: the site may be private.
+            (403, Some(host)) if !known => {
+                let site = self.look_up_site(&host).await;
+                if site != ImageSite::Public {
+                    let request = image_request(image_url, options, site);
+                    return self.download(&request).await.map(unwrap_shared);
+                }
+                result.map(unwrap_shared)
+            }
+            // Photon answers 404 both when the image is missing and when it can't reach the host,
+            // such as a site on a local network.
+            (404, host) => {
+                let direct = self.load_directly(image_url.clone(), options).await;
+                if let (Ok(_), Some(host), false) = (&direct, host, known) {
+                    self.record_photon_miss(host, image_url);
+                }
+                direct.map(unwrap_shared)
+            }
+            // Photon reached the host but couldn't use its answer (a TLS error, a timeout, a server
+            // error, a file it can't read or a rate limit on Photon's servers), or Photon failed.
+            // Only this image skips Photon.
+            (400 | 429 | 500..=599, _) => self
+                .load_directly(image_url, options)
+                .await
+                .map(unwrap_shared),
+            _ => result.map(unwrap_shared),
+        }
     }
 
     /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
@@ -205,6 +232,40 @@ impl ImageClient {
 }
 
 impl ImageClient {
+    /// Downloads `image_url` itself, without Photon or the token.
+    async fn load_directly(&self, image_url: String, options: PhotonOptions) -> DownloadResult {
+        let request = image_request(image_url, options, ImageSite::PrivateSelfHosted);
+        self.download(&request).await
+    }
+
+    /// Remembers that Photon can't reach `host` once a second image on it loaded directly after
+    /// a Photon 404. One image isn't enough: Photon briefly caches a 404, such as for an image
+    /// asked for before its upload finished.
+    fn record_photon_miss(&self, host: String, image_url: String) {
+        let mut misses = self
+            .photon_misses
+            .lock()
+            .expect("photon misses lock poisoned");
+        match misses.get(&host) {
+            Some(first) if *first != image_url => {
+                misses.remove(&host);
+                drop(misses);
+                self.remember_site(host, ImageSite::PrivateSelfHosted);
+            }
+            Some(_) => {}
+            None => {
+                misses.insert(host, image_url);
+            }
+        }
+    }
+
+    fn remember_site(&self, host: String, site: ImageSite) {
+        self.sites
+            .lock()
+            .expect("sites lock poisoned")
+            .insert(host, site);
+    }
+
     fn remembered_site(&self, host: &str) -> Option<ImageSite> {
         self.sites
             .lock()
