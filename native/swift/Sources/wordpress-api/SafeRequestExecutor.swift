@@ -171,10 +171,9 @@ public final class WpRequestExecutor: SafeRequestExecutor {
             // A connection severed mid-request. That happens when the device drops off the network,
             // but just as often on a healthy one — a server or proxy reset, a load balancer's idle
             // timeout, a stale keep-alive connection reused on iOS. Only the network path can tell
-            // the two apart: offline if it's gone, otherwise a failed HTTP exchange, matching
-            // reqwest's `UnexpectedEof`. See #1499.
+            // the two apart: offline if it's gone, otherwise a failed connection. See #1499.
             return networkAvailability.isNetworkAvailable
-                ? .httpError(reason: urlError.localizedDescription)
+                ? .connectionError(reason: urlError.localizedDescription)
                 : .deviceIsOfflineError(errorMessage: urlError.localizedDescription)
         case .badServerResponse, .cannotParseResponse, .cannotDecodeRawData, .cannotDecodeContentData,
             .zeroByteResource, .dataLengthExceedsMaximum, .requestBodyStreamExhausted:

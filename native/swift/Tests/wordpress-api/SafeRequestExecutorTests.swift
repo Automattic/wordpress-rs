@@ -259,15 +259,15 @@ struct SafeRequestExecutorTests {
         }
     }
 
-    @Test("A lost connection on a working network is classified as .httpError")
-    func testConnectionLostWithNetworkIsHttpError() async throws {
+    @Test("A lost connection on a working network is classified as .connectionError")
+    func testConnectionLostWithNetworkIsConnectionError() async throws {
         let reason = try await failureReason(
             forInjected: .networkConnectionLost,
             networkAvailability: StubNetworkAvailability(isNetworkAvailable: true)
         )
 
-        guard case .httpError = reason else {
-            Issue.record("Expected .httpError, got \(reason)")
+        guard case .connectionError = reason else {
+            Issue.record("Expected .connectionError, got \(reason)")
             return
         }
     }
