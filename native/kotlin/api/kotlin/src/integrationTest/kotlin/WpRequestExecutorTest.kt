@@ -7,19 +7,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import uniffi.wp_api.CloudflareErrorKind
 import uniffi.wp_api.MediaCreateParams
 import uniffi.wp_api.RequestExecutionErrorReason
 import uniffi.wp_api.UserListParams
+import uniffi.wp_api.WpAuthentication
 import uniffi.wp_api.WpAuthenticationProvider
+import uniffi.wp_api.WpErrorCode
 import java.io.File
+import java.io.IOException
+import java.net.NoRouteToHostException
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -225,7 +233,7 @@ class WpRequestExecutorTest {
                 wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
                 authProvider = WpAuthenticationProvider.none(),
                 requestExecutor = executor,
-                errorLogger = RequestErrorLogger { message -> loggedErrors.add(message) }
+                errorLogger = WpRequestErrorLogger { message -> loggedErrors.add(message) }
             )
 
             var observedResult: WpRequestResult<*>? = null
@@ -281,6 +289,288 @@ class WpRequestExecutorTest {
         )
     }
 
+    @Test
+    fun `no route to host is mapped to ConnectionError`() = runTest {
+        // OkHttp passes `NoRouteToHostException` through unchanged. The JVM throws it whenever
+        // `connect()` fails with EHOSTUNREACH; Android does only when the client has no connect
+        // timeout (with one, it throws a `ConnectException`). A real one depends on the machine's
+        // network, so an interceptor throws it. No connection was made, so it must classify as
+        // ConnectionError, not the generic HttpError.
+        val reason = requestFailingWith(NoRouteToHostException("Host unreachable"))
+
+        assertIs<RequestExecutionErrorReason.ConnectionError>(reason)
+        assertTrue(reason.isSiteUnreachable)
+        // Passed through without a prefix: the localized message already says the connection failed.
+        assertEquals("Host unreachable", reason.reason)
+    }
+
+    @Test
+    fun `a connection failure without a message reports the exception type`() = runTest {
+        // A message-less exception must not render as the literal text "null".
+        val reason = requestFailingWith(NoRouteToHostException())
+
+        assertIs<RequestExecutionErrorReason.ConnectionError>(reason)
+        assertEquals("java.net.NoRouteToHostException", reason.reason)
+    }
+
+    private suspend fun requestFailingWith(exception: IOException): RequestExecutionErrorReason {
+        val client = OkHttpClient.Builder()
+            .addInterceptor { throw exception }
+            .build()
+
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(client),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+        )
+
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.users().listWithEditContext(params = UserListParams())
+        }
+
+        assertIs<WpRequestResult.RequestExecutionFailed<*>>(result)
+        return result.reason
+    }
+
+    @Test
+    fun `a file that fails while its bytes are read is mapped to MediaFileUnreadable`() = runTest {
+        // A file that passes the pre-upload check (`exists()`/`isFile`/`canRead()`) but then fails
+        // when OkHttp reads its bytes to stream the body — e.g. deleted after the check, or a storage
+        // read error. This drives the whole executor -> caller chain that `MediaFileRequestBodyTest`
+        // only covers in isolation: `MediaFileRequestBody` tags the read failure as
+        // `MediaFileUnreadableException`, `executeRequestSafely` catches it *before* the generic
+        // `IOException`, and it surfaces as `WpRequestResult.MediaFileUnreadable` carrying the path.
+        // Guards against dropping/reordering that catch, which would re-drop it to `GenericError`.
+        // The body write fails before any response is read, so an enqueued response is never used —
+        // it only keeps a regression that lets the request complete from blocking on an empty queue.
+        mockWebServer.enqueue(MockResponse())
+
+        val filePath = "/tmp/wp-rs-test/gone-after-check.jpg"
+        // Lies about being present and readable so `canBeUploaded()` passes, but points at a path with
+        // no file, so okio's `file.source()` throws `FileNotFoundException` exactly where OkHttp
+        // streams the request body — a deterministic, uid-independent stand-in for a mid-upload read
+        // failure (a genuine one is a non-deterministic TOCTOU race against the pre-upload check).
+        val unreadableFileResolver = object : FileResolver {
+            override fun getFile(path: String): File = object : File(filePath) {
+                override fun exists() = true
+                override fun isFile() = true
+                override fun canRead() = true
+                override fun length() = 8L
+            }
+        }
+
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true },
+            fileResolver = unreadableFileResolver
+        )
+
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.media().create(
+                params = MediaCreateParams(title = "Unreadable upload", filePath = filePath)
+            )
+        }
+
+        assertIs<WpRequestResult.MediaFileUnreadable<*>>(result)
+        assertEquals(filePath, (result as WpRequestResult.MediaFileUnreadable<*>).filePath)
+    }
+
+    /**
+     * OkHttp only requests `http` and `https` addresses. Anything else must fail the request with
+     * `GenericError` (as reqwest and the Swift executor do), not escape the UniFFI callback as
+     * OkHttp's `IllegalArgumentException`, which makes `WpApiClient.request` throw an `InternalException`.
+     */
+    @Test
+    fun `a non-web address is mapped to GenericError`() = runTest {
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+        )
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(NON_WEB_API_ROOT).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.users().listWithEditContext(params = UserListParams())
+        }
+
+        assertIs<WpRequestResult.RequestExecutionFailed<*>>(result)
+        assertIs<RequestExecutionErrorReason.GenericError>(
+            (result as WpRequestResult.RequestExecutionFailed<*>).reason
+        )
+    }
+
+    @Test
+    fun `an upload to a non-web address is mapped to GenericError`() = runTest {
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true },
+            fileResolver = ClasspathFileResolver()
+        )
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(NON_WEB_API_ROOT).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.media().create(
+                params = MediaCreateParams(title = "Non-web upload", filePath = "test_media.jpg")
+            )
+        }
+
+        assertIs<WpRequestResult.RequestExecutionFailed<*>>(result)
+        assertIs<RequestExecutionErrorReason.GenericError>(
+            (result as WpRequestResult.RequestExecutionFailed<*>).reason
+        )
+    }
+
+    /**
+     * Cloudflare only sends its JSON error body when the request carries `Accept-Encoding`
+     * alongside `Accept: application/json`. OkHttp adds `Accept-Encoding` itself; this guards
+     * against anything removing it, and checks the Kotlin path classifies the JSON body.
+     */
+    @Test
+    fun `a Cloudflare JSON error is mapped to CloudflareError`() = runTest {
+        mockWebServer.enqueue(
+            MockResponse()
+                .setResponseCode(522)
+                .setHeader("Content-Type", "application/json; charset=utf-8")
+                .setHeader("Server", "cloudflare")
+                .setHeader("CF-RAY", "a50c80a41cb4ff4c-SEA")
+                .setHeader("Retry-After", "120")
+                .setBody(
+                    """{"title":"Error 522: Connection timed out","status":522,""" +
+                        """"error_code":522,"error_category":"origin",""" +
+                        """"ray_id":"a50c80a41cb4ff4c","cloudflare_error":true,"retry_after":120}"""
+                )
+        )
+
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+        )
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.users().listWithEditContext(params = UserListParams())
+        }
+
+        val request = mockWebServer.takeRequest()
+        assertEquals("application/json", request.getHeader("Accept"))
+        assertNotNull(request.getHeader("Accept-Encoding"))
+
+        assertIs<WpRequestResult.RequestExecutionFailed<*>>(result)
+        val reason = (result as WpRequestResult.RequestExecutionFailed<*>).reason
+        assertIs<RequestExecutionErrorReason.CloudflareError>(reason)
+        assertEquals(CloudflareErrorKind.ORIGIN_TIMEOUT, reason.kind)
+        assertEquals(522u, reason.cloudflareCode)
+        assertEquals("a50c80a41cb4ff4c", reason.rayId)
+        assertEquals(120uL, reason.retryAfter)
+    }
+
+    /**
+     * A non-ASCII header value must reach the site as UTF-8, as reqwest sends it. OkHttp's `addHeader`
+     * throws for one, and `WpApiClient.request` then throws an `InternalException`.
+     */
+    @Test
+    fun `a nonce with a byte-order mark is sent as UTF-8`() = runTest {
+        // An example nonce with a byte-order mark at the start.
+        val nonce = "\uFEFFabc123def0"
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+        )
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.staticWithAuth(WpAuthentication.Nonce(nonce = nonce)),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.users().listWithEditContext(params = UserListParams())
+        }
+
+        assertEquals(nonce, mockWebServer.takeRequest().getHeader("X-WP-Nonce"))
+        assertIs<WpRequestResult.Success<*>>(result)
+    }
+
+    @Test
+    fun `an upload with a non-ASCII token is sent as UTF-8`() = runTest {
+        mockWebServer.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setHeader("Content-Type", "application/json; charset=UTF-8")
+                .setBody(
+                    """{"code":"rest_not_logged_in","message":"You are not currently logged in.",""" +
+                        """"data":{"status":401}}"""
+                )
+        )
+
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { true },
+            fileResolver = ClasspathFileResolver()
+        )
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.staticWithAuth(WpAuthentication.Bearer(token = "tökén")),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.media().create(
+                params = MediaCreateParams(title = "Non-ASCII token", filePath = "test_media.jpg")
+            )
+        }
+
+        assertEquals("Bearer tökén", mockWebServer.takeRequest().getHeader("Authorization"))
+        assertIs<WpRequestResult.WpError<*>>(result)
+        assertIs<WpErrorCode.Unauthorized>((result as WpRequestResult.WpError<*>).errorCode)
+    }
+
+    @Test
+    fun `a relative link resolves against where a redirect ended`() = runTest {
+        // The homepage at `/start` redirects to `/blog/`, whose `Link` header is relative.
+        val home = mockWebServer.url("/blog").toString()
+        val apiRoot = """{"name":"Site","description":"","url":"$home","home":"$home","gmt_offset":0,""" +
+            """"timezone_string":"","namespaces":["wp/v2"],"authentication":{"application-passwords":""" +
+            """{"endpoints":{"authorization":"$home/wp-admin/authorize-application.php"}}},"routes":{}}"""
+        mockWebServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/start" -> MockResponse().setResponseCode(301).setHeader("Location", "/blog/")
+                "/blog/" -> MockResponse().setHeader("Link", "<wp-json/>; rel=\"https://api.w.org/\"")
+                "/blog/wp-json/" -> MockResponse().setHeader("Content-Type", "application/json").setBody(apiRoot)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val result = WpLoginClient(emptyList(), NetworkAvailabilityProvider { true })
+            .apiDiscovery(mockWebServer.url("/start").toString())
+
+        assertIs<ApiDiscoveryResult.Success>(result)
+        assertEquals(mockWebServer.url("/blog/wp-json/").toString(), result.success.apiRootUrl.url())
+    }
+
     /**
      * Resolves media fixtures (e.g. `test_media.jpg`) from the test classpath so uploads can be
      * built without touching the real filesystem layout.
@@ -288,5 +578,10 @@ class WpRequestExecutorTest {
     private class ClasspathFileResolver : FileResolver {
         override fun getFile(path: String): File? =
             this::class.java.classLoader?.getResource(path)?.file?.let { File(it) }
+    }
+
+    private companion object {
+        // Has a path, so the request reaches the executor. `data:,` would not (#1781).
+        const val NON_WEB_API_ROOT = "file:///tmp/wp-json"
     }
 }

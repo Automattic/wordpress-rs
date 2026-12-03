@@ -24,6 +24,23 @@ members = [
 ]
 resolver = "3"
 
+# Every crate inherits this version. Bump it with the `## [X.Y.Z]` header in
+# CHANGELOG.md when releasing; CI checks that the two match.
+[workspace.package]
+version = "0.11.1"
+
+# Test binaries carry line tables instead of full debug info, which caps the
+# memory a `cargo test` link consumes on CI. Backtraces still resolve to file
+# and line; a debugger can no longer print locals or format values. For a
+# debugging session, override per invocation:
+#
+#   CARGO_PROFILE_TEST_DEBUG=full cargo test
+#
+# This profile covers every crate a `cargo test` run builds, dependencies
+# included — not just the crate under test.
+[profile.test]
+debug = "line-tables-only"
+
 [workspace.dependencies]
 aes-gcm = "0.11"
 android_logger = "0.15"
@@ -36,7 +53,7 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 chrono = "0.4"
 clap = "4.6"
 colored = "3.1"
-convert_case = "0.11"
+convert_case = "0.12"
 csv = "1.4"
 fluent-bundle = "0.16"
 fluent-langneg = "0.13"
@@ -45,15 +62,17 @@ fluent-templates = "0.13"
 futures = "0.3"
 h2 = "0.4"
 hkdf = "0.13"
+htmlize = "1.1"
 http = "1.4"
 hyper = "1.1" # Use the same version as `reqwest`: https://github.com/seanmonstar/reqwest/blob/v0.13.4/Cargo.toml
 hyper-util = "0.1.20"
 indoc = "2.0"
 itertools = "0.15.0"
+# Only to check `ParsedUrl::rfc3986_url` against an RFC 3986 parser we didn't write.
+iri-string = "0.7.8"
 linkify = "0.11.0"
 log = "0.4"
 oslog = "0.2"
-parse_link_header = "0.4"
 paste = "1.0"
 proc-macro-crate = "3.5.0"
 proc-macro2 = "1.0"
@@ -64,17 +83,18 @@ reqwest = "0.13.4"
 rocket = "0.5"
 rocket_dyn_templates = "0.2.0"
 roxmltree = "0.21"
-rstest = "0.26"
+rstest = "0.28"
 rstest_reuse = "0.7.0"
-rusqlite = "0.37.0"
+# rusqlite 0.41 requires SQLite 3.45.3; iOS 18 ships system SQLite 3.43.2.
+# Its sqlite3_set_clientdata calls require iOS 26 when using system SQLite.
+rusqlite = "=0.40.2"
 rustls = "0.23.40"
 scraper = "0.27"
-semver = "1.0"
 serde = "1.0"
 serde_json = "1.0"
 serde_repr = "0.1"
 serde_urlencoded = "0.7"
-serial_test = "3.5"
+serial_test = "4.0"
 sha2 = "0.11"
 strum = "0.28"
 strum_macros = "0.28"

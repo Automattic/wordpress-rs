@@ -73,6 +73,22 @@ impl From<WpEndpointUrl> for String {
     }
 }
 
+/// `url` as a string that only uses characters RFC 3986 allows, or `None` if
+/// it isn't a URL.
+///
+/// Request URLs are built with the `url` crate, which follows the WHATWG URL
+/// standard and leaves characters such as `{`, `}`, `|` and `^` unencoded.
+/// Stricter parsers reject them: Foundation's `URL(string:)` returns `nil` for
+/// `{` in a host on every OS version, and for `|` or `^` in a path or query
+/// before iOS 17 and macOS 14. The result percent-encodes them, and names the
+/// same resource.
+#[uniffi::export]
+pub fn wp_endpoint_url_rfc3986(url: WpEndpointUrl) -> Option<String> {
+    Url::parse(&url.0)
+        .ok()
+        .map(|url| crate::parsed_url::rfc3986_serialization(&url))
+}
+
 #[derive(Debug)]
 pub struct ApiEndpointUrl {
     url: Url,
@@ -118,6 +134,15 @@ pub trait DerivedRequest {
 
 pub trait AsNamespace: Send + Sync {
     fn namespace_value(&self) -> &'static str;
+
+    /// The query parameter name this namespace reads to localize a response, or
+    /// `None` for namespaces that don't accept one.
+    ///
+    /// Namespaces that return a name have the parameter appended to every request
+    /// built for them, using the value from the client's language provider.
+    fn locale_param_name(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter)]
@@ -195,11 +220,33 @@ impl ApiUrlResolver for WpOrgSiteApiUrlResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parsed_url::ParsedUrl;
+    use crate::parsed_url::{ParsedUrl, QueryPair};
     use rstest::*;
     use std::sync::Arc;
 
     const EXAMPLE_WP_JSON_URL: &str = "https://example.com/wp-json";
+
+    #[rstest]
+    #[case::unchanged("https://example.com/wp-json/", "https://example.com/wp-json/")]
+    #[case::host_placeholder("https://{cdn}/wp-json/", "https://%7Bcdn%7D/wp-json/")]
+    #[case::path_and_query(
+        "https://example.com/wp-json/a|b?q[0]=^",
+        "https://example.com/wp-json/a%7Cb?q%5B0%5D=%5E"
+    )]
+    fn wp_endpoint_url_rfc3986(#[case] input: &str, #[case] expected: &str) {
+        assert_eq!(
+            super::wp_endpoint_url_rfc3986(WpEndpointUrl(input.to_string())).as_deref(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn wp_endpoint_url_rfc3986_not_a_url() {
+        assert_eq!(
+            super::wp_endpoint_url_rfc3986(WpEndpointUrl("not a url".to_string())),
+            None
+        );
+    }
 
     #[fixture]
     pub fn fixture_wp_org_site_api_url_resolver() -> Arc<dyn ApiUrlResolver> {
@@ -276,24 +323,24 @@ mod tests {
         "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&context=edit&exclude=core%2Cgutenberg"
     )]
     fn resolve_then_append_query_pairs(#[case] api_root: &str, #[case] expected: &str) {
-        use crate::parsed_url::QueryPair;
-
         let resolver =
             WpOrgSiteApiUrlResolver::new(ParsedUrl::parse(api_root).expect("valid url").into());
         let resolved = resolver.resolve(
             WpNamespace::WpV2.namespace_value().to_string(),
             vec!["themes".to_string()],
         );
-        let result = resolved.by_appending_query_pairs(vec![
-            QueryPair {
-                name: "context".to_string(),
-                value: "edit".to_string(),
-            },
-            QueryPair {
-                name: "exclude".to_string(),
-                value: "core,gutenberg".to_string(),
-            },
-        ]);
+        let result = resolved
+            .by_appending_query_pairs(vec![
+                QueryPair {
+                    name: "context".to_string(),
+                    value: "edit".to_string(),
+                },
+                QueryPair {
+                    name: "exclude".to_string(),
+                    value: "core,gutenberg".to_string(),
+                },
+            ])
+            .expect("no reserved names");
         assert_eq!(result.url(), expected);
         // The canonical route key is origin-less and identical on every API-root
         // form — the request URLs above differ, but the key does not.

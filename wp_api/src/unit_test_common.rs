@@ -31,7 +31,7 @@ where
 #[cfg(test)]
 pub fn unit_test_example_date_as_option() -> Option<WpGmtDateTime> {
     Some(
-        "2024-02-09T02:14:13+0000"
+        "2024-02-09T02:14:13+00:00"
             .parse::<WpGmtDateTime>()
             .expect("Example date is parseable"),
     )
@@ -51,5 +51,6 @@ pub fn wp_network_response_from_json(json: &str, status_code: u32) -> WpNetworkR
         request_url: WpEndpointUrl("http://example.com".to_string()),
         request_method: RequestMethod::GET,
         request_header_map: Arc::new(WpNetworkHeaderMap::default()),
+        response_url: None,
     }
 }

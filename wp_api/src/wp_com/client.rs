@@ -10,8 +10,11 @@ use super::endpoint::{
     products_endpoint::{ProductsRequestBuilder, ProductsRequestExecutor},
     publicize_endpoint::{PublicizeRequestBuilder, PublicizeRequestExecutor},
     purchases_endpoint::{PurchasesRequestBuilder, PurchasesRequestExecutor},
+    reader_posts_endpoint::{ReaderPostsRequestBuilder, ReaderPostsRequestExecutor},
+    reader_saved_endpoint::{ReaderSavedRequestBuilder, ReaderSavedRequestExecutor},
     shopping_cart_endpoint::{ShoppingCartRequestBuilder, ShoppingCartRequestExecutor},
     site_plans_endpoint::{SitePlansRequestBuilder, SitePlansRequestExecutor},
+    stats_archives_endpoint::{StatsArchivesRequestBuilder, StatsArchivesRequestExecutor},
     stats_city_views_endpoint::{StatsCityViewsRequestBuilder, StatsCityViewsRequestExecutor},
     stats_clicks_endpoint::{StatsClicksRequestBuilder, StatsClicksRequestExecutor},
     stats_country_views_endpoint::{
@@ -71,6 +74,7 @@ use crate::{
         segments_endpoint::{SegmentsRequestBuilder, SegmentsRequestExecutor},
         sites_endpoint::{SitesRequestBuilder, SitesRequestExecutor},
     },
+    wp_com::language::WpComLanguageProvider,
 };
 use std::sync::Arc;
 
@@ -85,9 +89,12 @@ pub struct WpComApiRequestBuilder {
     products: Arc<ProductsRequestBuilder>,
     publicize: Arc<PublicizeRequestBuilder>,
     purchases: Arc<PurchasesRequestBuilder>,
+    reader_posts: Arc<ReaderPostsRequestBuilder>,
+    reader_saved: Arc<ReaderSavedRequestBuilder>,
     shopping_cart: Arc<ShoppingCartRequestBuilder>,
     site_plans: Arc<SitePlansRequestBuilder>,
     sites: Arc<SitesRequestBuilder>,
+    stats_archives: Arc<StatsArchivesRequestBuilder>,
     stats_city_views: Arc<StatsCityViewsRequestBuilder>,
     stats_clicks: Arc<StatsClicksRequestBuilder>,
     stats_file_downloads: Arc<StatsFileDownloadsRequestBuilder>,
@@ -118,12 +125,16 @@ pub struct WpComApiRequestBuilder {
 }
 
 impl WpComApiRequestBuilder {
-    pub fn new(auth_provider: Arc<WpAuthenticationProvider>) -> Self {
+    pub fn new(
+        auth_provider: Arc<WpAuthenticationProvider>,
+        language_provider: Option<Arc<dyn WpComLanguageProvider>>,
+    ) -> Self {
         let api_url_resolver: Arc<dyn ApiUrlResolver> =
             Arc::new(WpComApiClientInternalUrlResolver::default());
         api_client_generate_request_builder!(
             api_url_resolver,
-            auth_provider;
+            auth_provider,
+            language_provider;
             domains,
             followers,
             jetpack_connection,
@@ -134,9 +145,12 @@ impl WpComApiRequestBuilder {
             products,
             publicize,
             purchases,
+            reader_posts,
+            reader_saved,
             shopping_cart,
             site_plans,
             sites,
+            stats_archives,
             stats_city_views,
             stats_clicks,
             stats_file_downloads,
@@ -194,9 +208,12 @@ pub struct WpComApiClient {
     products: Arc<ProductsRequestExecutor>,
     publicize: Arc<PublicizeRequestExecutor>,
     purchases: Arc<PurchasesRequestExecutor>,
+    reader_posts: Arc<ReaderPostsRequestExecutor>,
+    reader_saved: Arc<ReaderSavedRequestExecutor>,
     shopping_cart: Arc<ShoppingCartRequestExecutor>,
     site_plans: Arc<SitePlansRequestExecutor>,
     sites: Arc<SitesRequestExecutor>,
+    stats_archives: Arc<StatsArchivesRequestExecutor>,
     stats_city_views: Arc<StatsCityViewsRequestExecutor>,
     stats_clicks: Arc<StatsClicksRequestExecutor>,
     stats_file_downloads: Arc<StatsFileDownloadsRequestExecutor>,
@@ -244,9 +261,12 @@ impl WpComApiClient {
             products,
             publicize,
             purchases,
+            reader_posts,
+            reader_saved,
             shopping_cart,
             site_plans,
             sites,
+            stats_archives,
             stats_city_views,
             stats_clicks,
             stats_file_downloads,
@@ -287,9 +307,12 @@ api_client_generate_endpoint_impl!(WpComApi, oauth2);
 api_client_generate_endpoint_impl!(WpComApi, products);
 api_client_generate_endpoint_impl!(WpComApi, publicize);
 api_client_generate_endpoint_impl!(WpComApi, purchases);
+api_client_generate_endpoint_impl!(WpComApi, reader_posts);
+api_client_generate_endpoint_impl!(WpComApi, reader_saved);
 api_client_generate_endpoint_impl!(WpComApi, shopping_cart);
 api_client_generate_endpoint_impl!(WpComApi, site_plans);
 api_client_generate_endpoint_impl!(WpComApi, sites);
+api_client_generate_endpoint_impl!(WpComApi, stats_archives);
 api_client_generate_endpoint_impl!(WpComApi, stats_city_views);
 api_client_generate_endpoint_impl!(WpComApi, stats_clicks);
 api_client_generate_endpoint_impl!(WpComApi, stats_file_downloads);

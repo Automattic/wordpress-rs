@@ -11,6 +11,7 @@ services:
             - '4000:4000'
         volumes:
             - ./:/app
+            - badssl-root:/badssl-root:ro
         environment:
             ROCKET_ADDRESS: 0.0.0.0
             ROCKET_PORT: 4000
@@ -34,8 +35,34 @@ services:
         image: 'public.ecr.aws/docker/library/mariadb:11.2'
         ports:
             - '3306:3306'
+        # Keep the data in memory rather than on disk – most tests restore this database from a dump,
+        # which is about 10x faster this way. The data doesn't survive the container stopping, but
+        # `make test-server` always starts from an empty database anyway.
+        tmpfs:
+            - /var/lib/mysql
         environment:
             MYSQL_DATABASE: 'wordpress'
             MYSQL_USER: 'wordpress'
             MYSQL_PASSWORD: 'wordpress'
             MYSQL_RANDOM_ROOT_PASSWORD: true
+
+    # A copy of badssl.com, for the tests of how TLS failures are reported. Each site a test uses
+    # needs an alias here. Port 443 is how tests on this machine reach it, as `*.badssl.localhost`.
+    badssl:
+        build:
+            context: .
+            dockerfile: badssl.Dockerfile
+        container_name: 'badssl'
+        ports:
+            - '443:443'
+        volumes:
+            - badssl-root:/badssl-root
+        networks:
+            default:
+                aliases:
+                    - no-common-name.badssl.localhost
+                    - no-common-name-mismatch.badssl.localhost
+                    - wrong.host.badssl.localhost
+
+volumes:
+    badssl-root:

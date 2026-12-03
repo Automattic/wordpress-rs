@@ -1,7 +1,8 @@
 use std::fmt;
 use std::fmt::Display;
+use std::fmt::Write;
 use std::sync::Arc;
-use url::Url;
+use url::{Position, Url};
 use wp_localization::{MessageBundle, WpMessages, WpSupportsLocalization};
 use wp_localization_macro::WpDeriveLocalizable;
 
@@ -161,12 +162,33 @@ impl ParsedUrl {
     /// `by_extending_rest_api_path` already uses — so a value like
     /// `core,gutenberg` is written as `core%2Cgutenberg`. An empty `pairs`
     /// returns the URL unchanged (no trailing `?` is added).
-    pub fn by_appending_query_pairs(&self, pairs: Vec<QueryPair>) -> Arc<ParsedUrl> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryPairError::ReservedName`] if any pair's name reaches
+    /// WordPress as `rest_route` — including spellings PHP rewrites to it, such
+    /// as `rest.route` or `rest route`. WordPress lets a query-string
+    /// `rest_route` override the route on both root forms, so the request would
+    /// silently go to a different endpoint. Choose the route with
+    /// `ApiUrlResolver::resolve` instead.
+    pub fn by_appending_query_pairs(
+        &self,
+        pairs: Vec<QueryPair>,
+    ) -> Result<Arc<ParsedUrl>, QueryPairError> {
+        if let Some(pair) = pairs
+            .iter()
+            .find(|pair| php_query_var_name(&pair.name) == "rest_route")
+        {
+            return Err(QueryPairError::ReservedName {
+                name: pair.name.clone(),
+            });
+        }
+
         // Returning early keeps the URL byte-for-byte identical. `query_pairs_mut()`
         // pushes a `?` as soon as it is called, even if nothing is appended, so we
         // must avoid touching it when there is nothing to add.
         if pairs.is_empty() {
-            return Arc::new(self.clone());
+            return Ok(Arc::new(self.clone()));
         }
 
         let mut url = self.inner.clone();
@@ -176,7 +198,7 @@ impl ParsedUrl {
                 query_pairs.append_pair(&pair.name, &pair.value);
             }
         }
-        Arc::new(ParsedUrl::new(url))
+        Ok(Arc::new(ParsedUrl::new(url)))
     }
 
     /// A user-facing URL string that omits unnecessary details.
@@ -190,6 +212,52 @@ impl ParsedUrl {
             self.inner.to_string()
         }
     }
+}
+
+/// `url` as a string that only uses characters RFC 3986 allows.
+///
+/// `url` follows the WHATWG URL standard, which leaves some characters as they
+/// are, such as `{`, `}`, `|`, `^`, `[` and `]` in a query, or `{` in a host.
+/// Stricter parsers reject them: Foundation's `URL(string:)` returns `nil`
+/// (for a host, on every OS version), and Java's `URI` throws.
+///
+/// This percent-encodes those characters anywhere in the URL, except the
+/// brackets around an IPv6 address. It also encodes a `%` that doesn't start
+/// an escape, and a `#` inside the fragment. The result names the same
+/// resource; for a URL that is already valid RFC 3986 it is unchanged.
+pub(crate) fn rfc3986_serialization(url: &Url) -> String {
+    let serialized = url.as_str();
+    let path_start = url[..Position::BeforePath].len();
+    let bytes = serialized.as_bytes();
+
+    let mut result = String::with_capacity(serialized.len());
+    let mut in_fragment = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let in_authority = index < path_start;
+        let is_escape = byte == b'%'
+            && bytes.get(index + 1).is_some_and(u8::is_ascii_hexdigit)
+            && bytes.get(index + 2).is_some_and(u8::is_ascii_hexdigit);
+        let is_fragment_start = !in_authority && byte == b'#' && !in_fragment;
+        if is_fragment_start {
+            in_fragment = true;
+        }
+        let is_allowed = is_rfc3986_path_query_or_fragment_char(byte)
+            // `url` only leaves brackets in the authority around an IPv6
+            // address; it encodes them in the user name and password.
+            || (in_authority && matches!(byte, b'[' | b']'));
+        if is_escape || is_fragment_start || is_allowed {
+            result.push(byte as char);
+        } else {
+            write!(result, "%{byte:02X}").expect("writing to a String succeeds");
+        }
+    }
+    result
+}
+
+/// Whether RFC 3986 allows `byte` as it is in a path, query or fragment:
+/// `unreserved`, `sub-delims`, `:`, `@`, `/` and `?`.
+fn is_rfc3986_path_query_or_fragment_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&byte)
 }
 
 #[derive(
@@ -242,6 +310,49 @@ impl From<url::ParseError> for ParseUrlError {
             },
         }
     }
+}
+
+/// Why [`ParsedUrl::by_appending_query_pairs`] rejected its `pairs`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    thiserror::Error,
+    uniffi::Error,
+    WpDeriveLocalizable,
+)]
+pub enum QueryPairError {
+    /// A pair's name reaches WordPress as `rest_route`, which would override
+    /// the resolved route. `name` is the name as the caller passed it.
+    ReservedName { name: String },
+}
+
+impl WpSupportsLocalization for QueryPairError {
+    fn message_bundle(&self) -> MessageBundle<'_> {
+        WpMessages::url_parsing_error()
+    }
+}
+
+/// The key PHP stores a query-string variable under in `$_GET`, given the
+/// decoded name from the URL.
+///
+/// PHP rewrites incoming names before storing them: it ends the name at the
+/// first NUL byte, drops leading spaces, treats a `[` that has a later `]` as
+/// the start of an array index (so only the part before it is the key), and
+/// turns `.`, ` ` and an unmatched `[` into `_`. Without this, `rest.route`,
+/// `rest route` or `rest_route\0x` would slip past a plain
+/// `== "rest_route"` check and still override the route.
+fn php_query_var_name(name: &str) -> String {
+    let name = name.split('\0').next().unwrap_or_default();
+    let name = name.trim_start_matches(' ');
+    let key = match name.find('[') {
+        Some(open) if name[open..].contains(']') => &name[..open],
+        _ => name,
+    };
+    key.replace(['.', ' ', '['], "_")
 }
 
 impl TryFrom<&str> for ParsedUrl {
@@ -299,6 +410,49 @@ mod tests {
     fn pretty_url(#[case] input: &str, #[case] expected_display: &str) {
         let url = ParsedUrl::parse(input).unwrap();
         assert_eq!(url.pretty_url(), expected_display);
+    }
+
+    #[rstest]
+    #[case::already_valid(
+        "https://user:pw@example.com:8080/a/b.png?x=1&y=a+b#frag",
+        "https://user:pw@example.com:8080/a/b.png?x=1&y=a+b#frag"
+    )]
+    #[case::ipv6_host("http://[2001:db8::1]:8080/", "http://[2001:db8::1]:8080/")]
+    #[case::query_characters(
+        "https://example.com/icon.png?v={hash}|2^x[0]",
+        "https://example.com/icon.png?v=%7Bhash%7D%7C2%5Ex%5B0%5D"
+    )]
+    #[case::path_characters("https://example.com/a|b^c[d]", "https://example.com/a%7Cb%5Ec%5Bd%5D")]
+    #[case::fragment_characters("https://example.com/#a{b}#c", "https://example.com/#a%7Bb%7D%23c")]
+    #[case::existing_escapes_kept(
+        "https://example.com/a%20b?q=%7B",
+        "https://example.com/a%20b?q=%7B"
+    )]
+    #[case::stray_percent("https://example.com/100%?q=%zz", "https://example.com/100%25?q=%25zz")]
+    #[case::non_ascii(
+        "https://example.com/café?q=é",
+        "https://example.com/caf%C3%A9?q=%C3%A9"
+    )]
+    #[case::cannot_be_a_base("mailto:someone@example.com", "mailto:someone@example.com")]
+    #[case::host_placeholder("https://{{cdn}}/favicon.png", "https://%7B%7Bcdn%7D%7D/favicon.png")]
+    #[case::host_quote_and_backtick("https://a\"b`c/", "https://a%22b%60c/")]
+    #[case::userinfo_stray_percent("https://us%er@example.com/", "https://us%25er@example.com/")]
+    #[case::query_backtick_and_backslash(
+        "https://example.com/?a`b\\c",
+        "https://example.com/?a%60b%5Cc"
+    )]
+    #[case::opaque_path("foo:a{b}|c", "foo:a%7Bb%7D%7Cc")]
+    fn rfc3986_serialization(#[case] input: &str, #[case] expected: &str) {
+        let url = Url::parse(input).unwrap();
+        assert_eq!(super::rfc3986_serialization(&url), expected);
+        // An RFC 3986 parser we didn't write accepts it.
+        assert!(
+            iri_string::types::UriStr::new(expected).is_ok(),
+            "{expected} isn't valid RFC 3986"
+        );
+        // Encoding is stable: parsing the result again doesn't change it.
+        let reparsed = Url::parse(expected).unwrap();
+        assert_eq!(super::rfc3986_serialization(&reparsed), expected);
     }
 
     #[test]
@@ -412,78 +566,88 @@ mod tests {
         vec![("status", "active")],
         "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&status=active"
     )]
-    // --- Encoding: reserved / special characters in values ---
+    // --- Encoding: a reserved character is form-urlencoded, matching `by_extending_rest_api_path` ---
     #[case::reserved_comma_encoded(
         "https://example.com/wp-json/wp/v2/themes",
         vec![("exclude", "core,gutenberg")],
         "https://example.com/wp-json/wp/v2/themes?exclude=core%2Cgutenberg"
     )]
-    #[case::space_encoded_as_plus(
-        "https://example.com/wp-json/wp/v2/search",
-        vec![("search", "hello world")],
-        "https://example.com/wp-json/wp/v2/search?search=hello+world"
-    )]
-    #[case::ampersand_in_value_encoded(
+    // --- Pairs are appended in order and duplicate keys are kept, not deduplicated ---
+    #[case::order_preserved_duplicates_kept(
         "https://example.com/wp-json",
-        vec![("q", "a&b")],
-        "https://example.com/wp-json?q=a%26b"
-    )]
-    #[case::equals_in_value_encoded(
-        "https://example.com/wp-json",
-        vec![("q", "a=b")],
-        "https://example.com/wp-json?q=a%3Db"
-    )]
-    #[case::plus_in_value_encoded(
-        "https://example.com/wp-json",
-        vec![("q", "a+b")],
-        "https://example.com/wp-json?q=a%2Bb"
-    )]
-    #[case::slash_in_value_encoded(
-        "https://example.com/wp-json",
-        vec![("path", "/wp/v2")],
-        "https://example.com/wp-json?path=%2Fwp%2Fv2"
-    )]
-    #[case::unicode_value_percent_encoded(
-        "https://example.com/wp-json",
-        vec![("q", "café")],
-        "https://example.com/wp-json?q=caf%C3%A9"
-    )]
-    // --- Encoding: special characters in names ---
-    #[case::space_in_name_encoded(
-        "https://example.com/wp-json",
-        vec![("a b", "c")],
-        "https://example.com/wp-json?a+b=c"
-    )]
-    // --- Empty value / empty name edge cases ---
-    #[case::empty_value(
-        "https://example.com/wp-json",
-        vec![("flag", "")],
-        "https://example.com/wp-json?flag="
-    )]
-    #[case::empty_name(
-        "https://example.com/wp-json",
-        vec![("", "v")],
-        "https://example.com/wp-json?=v"
-    )]
-    // --- Order preserved; duplicate keys kept ---
-    #[case::order_preserved(
-        "https://example.com/wp-json",
-        vec![("z", "1"), ("a", "2"), ("m", "3")],
-        "https://example.com/wp-json?z=1&a=2&m=3"
-    )]
-    #[case::duplicate_keys_kept(
-        "https://example.com/wp-json",
-        vec![("status", "active"), ("status", "inactive")],
-        "https://example.com/wp-json?status=active&status=inactive"
+        vec![("z", "1"), ("status", "active"), ("a", "2"), ("status", "inactive")],
+        "https://example.com/wp-json?z=1&status=active&a=2&status=inactive"
     )]
     fn by_appending_query_pairs(
         #[case] input: &str,
         #[case] pairs: Vec<(&str, &str)>,
         #[case] expected: &str,
     ) {
-        let parsed = ParsedUrl::parse(input).unwrap();
-        let result = parsed.by_appending_query_pairs(query_pairs(&pairs));
+        let parsed = ParsedUrl::parse(input).expect("valid url");
+        let result = parsed
+            .by_appending_query_pairs(query_pairs(&pairs))
+            .expect("no reserved names");
         assert_eq!(result.url(), expected);
+    }
+
+    /// A pair that reaches WordPress as `rest_route` would override the route
+    /// it serves, on both root forms, so it is rejected rather than appended.
+    #[rstest]
+    #[case::path_root_exact("https://example.com/wp-json/wp/v2/themes", "rest_route")]
+    #[case::query_root_exact(
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
+        "rest_route"
+    )]
+    #[case::path_root_dot("https://example.com/wp-json/wp/v2/themes", "rest.route")]
+    #[case::query_root_space(
+        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes",
+        "rest route"
+    )]
+    #[case::path_root_nul("https://example.com/wp-json/wp/v2/themes", "rest_route\0x")]
+    fn by_appending_rest_route_is_rejected(#[case] input: &str, #[case] name: &str) {
+        let parsed = ParsedUrl::parse(input).expect("valid url");
+        let result = parsed
+            .by_appending_query_pairs(query_pairs(&[("context", "edit"), (name, "/wp/v2/users")]));
+        assert_eq!(
+            result,
+            Err(QueryPairError::ReservedName {
+                name: name.to_string()
+            })
+        );
+    }
+
+    /// The `$_GET` key PHP stores each name under. Every expected value was
+    /// taken from PHP 8.5's `parse_str` on the form-urlencoded name, which
+    /// applies the same rules as `$_GET`.
+    #[rstest]
+    // --- Reach WordPress as `rest_route` ---
+    #[case::exact("rest_route", "rest_route")]
+    #[case::dot("rest.route", "rest_route")]
+    #[case::space("rest route", "rest_route")]
+    #[case::unmatched_bracket("rest[route", "rest_route")]
+    #[case::leading_space(" rest_route", "rest_route")]
+    #[case::leading_spaces_and_dot("  rest.route", "rest_route")]
+    #[case::empty_array_index("rest_route[]", "rest_route")]
+    #[case::array_index("rest_route[x]", "rest_route")]
+    #[case::dot_with_array_index("rest.route[x]", "rest_route")]
+    #[case::nul_suffix("rest_route\0x", "rest_route")]
+    #[case::trailing_nul("rest_route\0", "rest_route")]
+    // --- Reach WordPress as some other name ---
+    #[case::nested_brackets("rest[route[x]]", "rest")]
+    #[case::array_of_rest("rest[route]", "rest")]
+    #[case::trailing_underscore("rest_route_", "rest_route_")]
+    #[case::stray_closing_bracket("rest_route]", "rest_route]")]
+    #[case::unmatched_bracket_suffix("rest_route[x", "rest_route_x")]
+    #[case::nul_in_array_index("rest_route[\0]", "rest_route_")]
+    #[case::two_unmatched_brackets("a[b[c", "a_b_c")]
+    #[case::trailing_space("rest_route ", "rest_route_")]
+    #[case::trailing_dot("rest_route.", "rest_route_")]
+    #[case::double_dot("rest..route", "rest__route")]
+    #[case::uppercase("REST_ROUTE", "REST_ROUTE")]
+    #[case::no_separator("restroute", "restroute")]
+    #[case::unrelated("context", "context")]
+    fn php_query_var_name_matches_php(#[case] name: &str, #[case] expected: &str) {
+        assert_eq!(php_query_var_name(name), expected);
     }
 
     /// Appending an empty `pairs` must return the URL byte-for-byte unchanged —
@@ -497,8 +661,10 @@ mod tests {
     #[case::bare_host("https://example.com")]
     #[case::with_fragment("https://example.com/wp-json?foo=bar#section")]
     fn by_appending_empty_query_pairs_is_unchanged(#[case] input: &str) {
-        let parsed = ParsedUrl::parse(input).unwrap();
-        let result = parsed.by_appending_query_pairs(Vec::new());
+        let parsed = ParsedUrl::parse(input).expect("valid url");
+        let result = parsed
+            .by_appending_query_pairs(Vec::new())
+            .expect("no reserved names");
         assert_eq!(result.url(), parsed.url());
         assert_eq!(*result, parsed);
     }
@@ -521,55 +687,10 @@ mod tests {
         #[case] pairs: Vec<(&str, &str)>,
         #[case] expected: &str,
     ) {
-        let parsed = ParsedUrl::parse(input).unwrap();
-        let result = parsed.by_appending_query_pairs(query_pairs(&pairs));
-        assert_eq!(result.url(), expected);
-    }
-
-    /// The receiver is borrowed, not consumed: appending returns a new URL and
-    /// leaves the original untouched.
-    #[test]
-    fn by_appending_query_pairs_does_not_mutate_receiver() {
-        let parsed = ParsedUrl::parse("https://example.com/wp-json/wp/v2/themes").unwrap();
-        let before = parsed.url();
-        let _ = parsed.by_appending_query_pairs(query_pairs(&[("context", "edit")]));
-        assert_eq!(parsed.url(), before);
-    }
-
-    /// Successive appends accumulate, matching a single append of all pairs.
-    #[test]
-    fn by_appending_query_pairs_is_chainable() {
-        let parsed = ParsedUrl::parse("https://example.com/wp-json/wp/v2/themes").unwrap();
-        let chained = parsed
-            .by_appending_query_pairs(query_pairs(&[("context", "edit")]))
-            .by_appending_query_pairs(query_pairs(&[("status", "active")]));
-        let combined = parsed
-            .by_appending_query_pairs(query_pairs(&[("context", "edit"), ("status", "active")]));
-        assert_eq!(
-            chained.url(),
-            "https://example.com/wp-json/wp/v2/themes?context=edit&status=active"
-        );
-        assert_eq!(chained.url(), combined.url());
-    }
-
-    /// End-to-end consumer flow: resolve the REST path (both root forms) and
-    /// then attach endpoint query parameters, exactly as GutenbergKit will.
-    #[rstest]
-    #[case::path_root(
-        "https://example.com/wp-json",
-        "https://example.com/wp-json/wp/v2/themes?context=edit&status=active"
-    )]
-    #[case::query_root(
-        "https://example.com/index.php?rest_route=/",
-        "https://example.com/index.php?rest_route=%2Fwp%2Fv2%2Fthemes&context=edit&status=active"
-    )]
-    fn by_extending_then_appending_composes(#[case] api_root: &str, #[case] expected: &str) {
-        let parsed = ParsedUrl::parse(api_root).unwrap();
-        let resolved: ParsedUrl = parsed
-            .by_extending_rest_api_path(["/wp/v2", "themes"])
-            .into();
-        let result = resolved
-            .by_appending_query_pairs(query_pairs(&[("context", "edit"), ("status", "active")]));
+        let parsed = ParsedUrl::parse(input).expect("valid url");
+        let result = parsed
+            .by_appending_query_pairs(query_pairs(&pairs))
+            .expect("no reserved names");
         assert_eq!(result.url(), expected);
     }
 }

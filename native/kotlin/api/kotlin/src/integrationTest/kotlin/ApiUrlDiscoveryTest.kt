@@ -3,6 +3,7 @@ package rs.wordpress.api.kotlin
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.junit.jupiter.api.parallel.Execution
 import org.junit.jupiter.api.parallel.ExecutionMode
 import uniffi.wp_api.ApiDiscoveryAuthenticationMiddleware
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertInstanceOf
 import uniffi.wp_api.ApplicationPasswordsNotSupportedReason
 import uniffi.wp_api.ApplicationPasswordsNotSupportedReason.ApplicationPasswordsDisabledForHttpSite
 import uniffi.wp_api.ApplicationPasswordsNotSupportedReason.SiteIsLocalDevelopmentEnvironment
+import uniffi.wp_api.AutoDiscoveryAttemptFailure
 import uniffi.wp_api.AutoDiscoveryAttemptSuccess
 import uniffi.wp_api.applicationPasswordsUrl
 import uniffi.wp_api.FetchAndParseApiRootFailure
@@ -24,6 +26,11 @@ import uniffi.wp_api.RequestExecutionErrorReason
 import uniffi.wp_api.RequestExecutionException
 import kotlin.test.assertContains
 import kotlin.test.assertNotNull
+
+// Where the TLS tests find the copy of badssl.com that `scripts/badssl-server.sh` runs, such as
+// `badssl.localhost`. They need its root trusted: OkHttp only reports a name mismatch once it
+// trusts the chain.
+private val badsslDomain: String? = System.getenv("BADSSL_DOMAIN")
 
 @Execution(ExecutionMode.CONCURRENT)
 class ApiUrlDiscoveryTest {
@@ -283,6 +290,43 @@ class ApiUrlDiscoveryTest {
         assertContains(presentedHostnames, "vanilla.wpmt.co")
     }
 
+    // `wrong.host.<badssl domain>` serves a valid `*.<badssl domain>` certificate on a host
+    // it doesn't cover — a genuine name mismatch whose identities live in the SANs.
+    // The old code reported only the Common Name; assert the `<badssl domain>` SAN is
+    // now included too.
+    @Test
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
+    fun testNameMismatchReportsAllPresentedNames() = runTest {
+        val domain = assertNotNull(badsslDomain)
+        val sslError = certificateNotValidForName("wrong.host.$domain")
+
+        assertEquals("wrong.host.$domain", sslError.hostname)
+        assertContains(sslError.presentedHostnames, domain)
+    }
+
+    // `no-common-name-mismatch.<badssl domain>` serves a certificate with no Common Name and
+    // a single SAN, `no-common-name.<badssl domain>`, on a host it doesn't cover. That SAN is
+    // the whole list of presented names.
+    @Test
+    @EnabledIfEnvironmentVariable(named = "BADSSL_DOMAIN", matches = ".+")
+    fun testCommonNameLessCertificateReportsSan() = runTest {
+        val domain = assertNotNull(badsslDomain)
+        val sslError = certificateNotValidForName("no-common-name-mismatch.$domain")
+
+        assertEquals("no-common-name-mismatch.$domain", sslError.hostname)
+        assertEquals(listOf("no-common-name.$domain"), sslError.presentedHostnames)
+    }
+
+    private suspend fun certificateNotValidForName(host: String): InvalidSslErrorReason.CertificateNotValidForName {
+        val reason = loginClient.apiDiscovery("https://$host")
+            .assertFailureFindApiRoot().getRequestExecutionErrorReason()
+        assertInstanceOf(RequestExecutionErrorReason.InvalidSslError::class.java, reason)
+
+        val sslError = (reason as RequestExecutionErrorReason.InvalidSslError).reason
+        assertInstanceOf(InvalidSslErrorReason.CertificateNotValidForName::class.java, sslError)
+        return sslError as InvalidSslErrorReason.CertificateNotValidForName
+    }
+
     @Test // Spec Example 17 (with exception)
     fun testInvalidHttpsWithExceptionWorks() = runTest {
         val httpClient = WpHttpClient.DefaultHttpClient(emptyList())
@@ -349,19 +393,27 @@ private fun AutoDiscoveryAttemptSuccess.assertApplicationPasswordsUrl(): String 
     return parsedUrl.url()
 }
 
+private fun ApiDiscoveryResult.assertFailure(): AutoDiscoveryAttemptFailure {
+    assert(this is ApiDiscoveryResult.Failure)
+    return (this as ApiDiscoveryResult.Failure).failure
+}
+
 private fun ApiDiscoveryResult.assertFailureParseSiteUrl(): ParseUrlException {
-    assert(this is ApiDiscoveryResult.FailureParseSiteUrl)
-    return (this as ApiDiscoveryResult.FailureParseSiteUrl).error
+    val failure = assertFailure()
+    assert(failure is AutoDiscoveryAttemptFailure.ParseSiteUrl)
+    return (failure as AutoDiscoveryAttemptFailure.ParseSiteUrl).error
 }
 
 private fun ApiDiscoveryResult.assertFailureFindApiRoot(): FindApiRootFailure {
-    assert(this is ApiDiscoveryResult.FailureFindApiRoot)
-    return (this as ApiDiscoveryResult.FailureFindApiRoot).findApiRootFailure
+    val failure = assertFailure()
+    assert(failure is AutoDiscoveryAttemptFailure.FindApiRoot)
+    return (failure as AutoDiscoveryAttemptFailure.FindApiRoot).findApiRootFailure
 }
 
 private fun ApiDiscoveryResult.assertFailureFetchAndParseApiRoot(): FetchAndParseApiRootFailure {
-    assert(this is ApiDiscoveryResult.FailureFetchAndParseApiRoot)
-    return (this as ApiDiscoveryResult.FailureFetchAndParseApiRoot).fetchAndParseApiRootFailure
+    val failure = assertFailure()
+    assert(failure is AutoDiscoveryAttemptFailure.FetchAndParseApiRoot)
+    return (failure as AutoDiscoveryAttemptFailure.FetchAndParseApiRoot).fetchAndParseApiRootFailure
 }
 
 private fun FetchAndParseApiRootFailure.getApplicationPasswordsNotSupportedReason(): ApplicationPasswordsNotSupportedReason? {
@@ -387,5 +439,6 @@ private fun RequestExecutionException.reason(): RequestExecutionErrorReason? {
     return when (this) {
         is RequestExecutionException.RequestExecutionFailed -> this.reason
         is RequestExecutionException.MediaFileNotFound -> null
+        is RequestExecutionException.MediaFileUnreadable -> null
     }
 }
