@@ -283,7 +283,9 @@ impl Loader {
         }
     }
 
-    /// Downloads `image_url` itself, without Photon or the token.
+    /// Downloads `image_url` itself, without Photon or the token. Uses
+    /// [`ImageSite::PrivateSelfHosted`] whatever the site is, because that's the case that loads an
+    /// image from its own URL.
     async fn load_directly(
         &self,
         image_url: String,
@@ -304,6 +306,9 @@ impl Loader {
 
     /// Looks up the site at `host` on WordPress.com. Remembers the answer unless the lookup itself
     /// failed, so a dropped connection is retried next time.
+    ///
+    /// Only called after Photon refused the image. A site with no proxy for its images is then
+    /// [`ImageSite::PrivateSelfHosted`], public or not, so its images load from their own URL.
     async fn look_up_site(&self, host: &str) -> ImageSite {
         let identifier = WpComSiteIdentifier::Slug {
             value: host.to_owned(),

@@ -26,6 +26,9 @@ pub enum ImageSite {
     },
     /// A private self-hosted site. Its images load as they are: Photon can't read them, and no
     /// WordPress.com proxy serves them.
+    ///
+    /// The image client also uses this case for images on any site, public ones included, that can
+    /// only load from their own URL, such as one Photon failed to fetch. No token is sent.
     PrivateSelfHosted,
 }
 
