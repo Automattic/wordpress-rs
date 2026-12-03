@@ -1021,8 +1021,8 @@ impl FromStr for HttpAuthMethod {
 }
 
 /// Prints the body through [`redact_json_body_for_log`], so a JSON body's secrets, such
-/// as an `access_token`, are left out. A body that doesn't start with `{` or `[` is
-/// printed as it is.
+/// as an `access_token`, are left out. A body that may hold JSON it can't redact, such
+/// as JSON after a PHP notice, is printed as its size only.
 impl Debug for WpNetworkResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = format!(

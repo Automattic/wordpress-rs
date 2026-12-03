@@ -247,23 +247,41 @@ pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
 ///
 /// A body that starts with `{` or `[` but doesn't parse, such as a truncated
 /// one or one followed by a PHP warning, can't be redacted, so only its size is
-/// returned. Any other body is returned as it is.
+/// returned.
+///
+/// So is any other body with a `{` followed, after any whitespace, by `"`,
+/// since a JSON object may start there: a site that displays PHP errors prints
+/// a notice in front of the JSON, and an HTML page can carry JSON in a script.
+/// Any other body is returned as it is.
 #[uniffi::export]
 pub fn redact_json_body_for_log(body: &str) -> String {
     let json = body.strip_prefix('\u{FEFF}').unwrap_or(body);
-    if !json.trim_start().starts_with(['{', '[']) {
-        return body.to_string();
-    }
-    match serde_json::from_str::<Value>(json) {
-        Ok(mut value) => {
-            redact_json_secrets(&mut value);
-            value.to_string()
+    if json.trim_start().starts_with(['{', '[']) {
+        match serde_json::from_str::<Value>(json) {
+            Ok(mut value) => {
+                redact_json_secrets(&mut value);
+                value.to_string()
+            }
+            Err(_) => format!(
+                "<{} bytes of JSON that doesn't parse, not printed>",
+                body.len()
+            ),
         }
-        Err(_) => format!(
-            "<{} bytes of JSON that doesn't parse, not printed>",
+    } else if may_contain_json_object(body) {
+        format!(
+            "<{} bytes that may contain a JSON object, not printed>",
             body.len()
-        ),
+        )
+    } else {
+        body.to_string()
     }
+}
+
+/// Whether `text` has a `{` followed, after any whitespace, by `"`: where a JSON
+/// object with a member would start.
+fn may_contain_json_object(text: &str) -> bool {
+    text.match_indices('{')
+        .any(|(index, _)| text[index + 1..].trim_start().starts_with('"'))
 }
 
 fn redact_json_secrets(value: &mut Value) {
@@ -960,7 +978,29 @@ mod tests {
     }
 
     #[rstest]
+    // `POST /wp/v2/users/me/application-passwords` on a site that displays PHP errors.
+    #[case::after_a_php_notice(
+        "<br />\n<b>Notice</b>: oops in <b>/srv/a.php</b> on line <b>1</b><br />\n{\"uuid\":\"u\",\"password\":\"abcd efgh\"}"
+    )]
+    #[case::pretty_printed_after_a_php_notice(
+        "<b>Notice</b>: oops\n{\n    \"password\": \"abcd efgh\"\n}"
+    )]
+    #[case::in_an_html_script(
+        r#"<html><script>var wpApiSettings = {"nonce":"abc123"};</script></html>"#
+    )]
+    fn a_body_that_may_contain_a_json_object_is_reduced_to_its_size(#[case] body: &str) {
+        assert_eq!(
+            redact_json_body_for_log(body),
+            format!(
+                "<{} bytes that may contain a JSON object, not printed>",
+                body.len()
+            )
+        );
+    }
+
+    #[rstest]
     #[case::not_json("<html><body>Not found</body></html>")]
+    #[case::css_in_html("<style>body { color: red; }</style>")]
     #[case::a_json_string(r#""abc123""#)]
     #[case::a_json_number("42")]
     #[case::empty("")]
