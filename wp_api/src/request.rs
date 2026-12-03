@@ -2,7 +2,10 @@ use self::endpoint::WpEndpointUrl;
 use crate::{
     api_error::{ParsedRequestError, RequestExecutionError, WpApiError, WpErrorCode},
     auth::{WpAuthentication, WpAuthenticationProvider},
-    log_redaction::{is_credential_header, redact_header_value_for_log, redact_json_body_for_log},
+    log_redaction::{
+        WpRequestUrlLogDetail, is_credential_header, redact_header_value_for_log,
+        redact_json_body_for_log, redact_request_url_for_log,
+    },
     url_query::{FromUrlQueryPairs, UrlQueryPairsMap},
 };
 use crate::{html_links::resolve_web_address, link_header};
@@ -302,8 +305,9 @@ impl WpNetworkRequest {
     }
 }
 
-/// Prints the body as its size only, since a form body can carry a password or an
-/// OAuth client secret.
+/// Prints the URL through [`redact_request_url_for_log`], since its query can carry a
+/// credential such as a `token` value, and the body as its size only, since a form body
+/// can carry a password or an OAuth client secret.
 impl Debug for WpNetworkRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let body = match &self.body {
@@ -314,12 +318,15 @@ impl Debug for WpNetworkRequest {
             indoc::indoc! {"
                 WpNetworkRequest {{
                     method: '{:?}',
-                    url: '{:?}',
+                    url: '{}',
                     header_map: '{:?}',
                     body: '{}'
                 }}
                 "},
-            self.method, self.url, self.header_map, body
+            self.method,
+            redact_request_url_for_log(&self.url.0, WpRequestUrlLogDetail::Full),
+            self.header_map,
+            body
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -425,18 +432,23 @@ impl WpMultipartFormRequest {
     }
 }
 
+/// Prints the URL through [`redact_request_url_for_log`], since its query can carry a
+/// credential such as a `token` value.
 impl std::fmt::Debug for WpMultipartFormRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = format!(
             indoc::indoc! {"
                 WpMultipartFormRequest {{
                     method: '{:?}',
-                    url: '{:?}',
+                    url: '{}',
                     header_map: '{:?}',
                     form: '{:?}'
                 }}
                 "},
-            self.method, self.url, self.header_map, self.form
+            self.method,
+            redact_request_url_for_log(&self.url.0, WpRequestUrlLogDetail::Full),
+            self.header_map,
+            self.form
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -1304,6 +1316,18 @@ mod tests {
             ))),
         };
         let retried = request.adding_http_authentication("admin", NOT_A_REAL_TOKEN);
+        // `GET /oauth2/token-info` sends the WordPress.com access token as `token`.
+        let url_with_token = WpEndpointUrl(format!(
+            "https://public-api.wordpress.com/oauth2/token-info?client_id=11&token={NOT_A_REAL_TOKEN}"
+        ));
+        let request_with_token = WpNetworkRequest::get(url_with_token.clone());
+        let multipart_request_with_token = WpMultipartFormRequest {
+            uuid: "uuid".to_string(),
+            method: RequestMethod::POST,
+            url: url_with_token,
+            header_map: Arc::new(header_map_with_credentials()),
+            form: vec![],
+        };
         // The body `POST /oauth2/token` answers with.
         let response = WpNetworkResponse {
             body: format!(r#"{{"access_token":"{NOT_A_REAL_TOKEN}","token_type":"bearer"}}"#)
@@ -1325,12 +1349,24 @@ mod tests {
         for printed in [
             format!("{request:?}"),
             format!("{retried:?}"),
+            format!("{request_with_token:?}"),
+            format!("{multipart_request_with_token:?}"),
             format!("{response:?}"),
             format!("{parsed:?}"),
         ] {
             assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
             assert!(printed.contains("REDACTED"), "{printed}");
         }
+        let redacted_url =
+            "url: 'https://public-api.wordpress.com/oauth2/token-info?client_id=11&token=REDACTED'";
+        assert!(
+            format!("{request_with_token:?}").contains(redacted_url),
+            "{request_with_token:?}"
+        );
+        assert!(
+            format!("{multipart_request_with_token:?}").contains(redacted_url),
+            "{multipart_request_with_token:?}"
+        );
         let body_size = format!("body: '<{} bytes, not printed>'", form_body.len());
         assert!(format!("{request:?}").contains(&body_size), "{request:?}");
         assert!(
