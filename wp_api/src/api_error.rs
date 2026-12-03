@@ -600,6 +600,19 @@ pub enum WpErrorCode {
     #[serde(rename = "unexpected_output")]
     WpCoreUnexpectedOutput,
     // ------------------------------------------------------------------------------------
+    // Bearer token errors, as returned by WordPress.com
+    // ------------------------------------------------------------------------------------
+    /// The bearer token is invalid. Returned by the `/wp/v2` proxy and `/wpcom/v2`.
+    #[serde(rename = "oauth2_invalid_token")]
+    OAuth2InvalidToken,
+    /// The bearer token is invalid. Returned by `/rest/v1.x`.
+    #[serde(rename = "invalid_token")]
+    InvalidToken,
+    /// The bearer token is valid but too old for the endpoint, such as account security
+    /// settings. Signing in again issues a fresh token.
+    #[serde(rename = "reauthorization_required")]
+    ReauthorizationRequired,
+    // ------------------------------------------------------------------------------------
     // Fallback to a `String` error code
     // ------------------------------------------------------------------------------------
     #[serde(untagged)]
@@ -608,7 +621,13 @@ pub enum WpErrorCode {
 
 impl WpErrorCode {
     fn is_unauthorized(&self) -> bool {
-        self == &Self::Unauthorized
+        matches!(
+            self,
+            Self::Unauthorized
+                | Self::OAuth2InvalidToken
+                | Self::InvalidToken
+                | Self::ReauthorizationRequired
+        )
     }
 }
 
@@ -1041,6 +1060,30 @@ mod tests {
             WpErrorCode::CustomError("invalid_query".to_string())
         );
         assert_eq!(parsed.message, "Domain searches must contain a word");
+    }
+
+    /// Bodies recorded from WordPress.com.
+    #[rstest]
+    #[case::wp_v2_proxy(
+        br#"{"code":"oauth2_invalid_token","message":"The OAuth2 token is invalid.","data":{"status":401}}"#,
+        WpErrorCode::OAuth2InvalidToken
+    )]
+    #[case::rest_v1(
+        br#"{"error":"invalid_token","message":"The OAuth2 token is invalid."}"#,
+        WpErrorCode::InvalidToken
+    )]
+    #[case::rest_v1_fresh_token_required(
+        br#"{"error":"reauthorization_required","message":"A fresh access token must be used to query information about the current user."}"#,
+        WpErrorCode::ReauthorizationRequired
+    )]
+    fn test_parses_wp_com_token_errors_as_unauthorized(
+        #[case] body: &[u8],
+        #[case] expected: WpErrorCode,
+    ) {
+        let parsed = WpError::try_parse(body).expect("body should parse as an error");
+
+        assert_eq!(parsed.code, expected);
+        assert!(parsed.code.is_unauthorized());
     }
 
     /// OAuth2 rejections carry `error` without a `message`, so they stay
