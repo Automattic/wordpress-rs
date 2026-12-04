@@ -6,6 +6,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -28,8 +30,11 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.URI
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -217,9 +222,7 @@ class WpRequestExecutorTest {
             // enclosing coroutine must surface as cancellation out of `WpApiClient.request`, not a
             // returned `RequestExecutionFailed`. That guarantee is caller-side: `request` catches only
             // `WpApiException`, so a `CancellationException` propagates instead of being mapped to a
-            // result. (The blocking `call.execute()` isn't interruptible, so the executor's own
-            // `catch (CancellationException)` is never reached by coroutine cancellation — this test
-            // covers the caller-side half of the contract.)
+            // result. The tests below check that the HTTP call itself stops too.
             mockWebServer.enqueue(
                 MockResponse()
                     .setBody("[]")
@@ -258,6 +261,85 @@ class WpRequestExecutorTest {
             assertNull(observedResult, "cancellation should not yield a returned WpRequestResult")
             assertTrue(loggedErrors.isEmpty(), "cancellation should not be logged as an error: $loggedErrors")
         }
+
+    @Test
+    fun `cancelling the enclosing coroutine cancels the HTTP call`() = runBlocking {
+        // The server never answers, so the call can only end within the test's wait if it's cancelled.
+        mockWebServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+
+        val callEvents = CallEventRecorder()
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = WpRequestExecutor(
+                httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient.Builder().eventListener(callEvents).build()),
+                networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+            )
+        )
+
+        val job = launch(Dispatchers.IO) {
+            apiClient.request { requestBuilder ->
+                requestBuilder.users().listWithEditContext(params = UserListParams())
+            }
+        }
+        assertNotNull(mockWebServer.takeRequest(5, TimeUnit.SECONDS), "request should have reached the mock server")
+        job.cancelAndJoin()
+
+        assertTrue(callEvents.canceled.await(5, TimeUnit.SECONDS), "the HTTP call should be cancelled")
+        assertTrue(callEvents.failed.await(5, TimeUnit.SECONDS), "the HTTP call should stop")
+    }
+
+    @Test
+    fun `cancelling the enclosing coroutine stops an upload partway through`() = runBlocking {
+        mockWebServer.enqueue(MockResponse().setBody("{}"))
+
+        val largeFile = File.createTempFile("large-upload", ".bin").apply {
+            deleteOnExit()
+            writeBytes(ByteArray(1024 * 1024))
+        }
+        val callEvents = CallEventRecorder()
+        val uploadStarted = CountDownLatch(1)
+        val uploadedEverything = AtomicBoolean(false)
+        val uploadListener = object : WpRequestExecutor.UploadListener {
+            override fun onProgressUpdate(uploadedBytes: Long, totalBytes: Long) {
+                if (uploadedBytes >= totalBytes) uploadedEverything.set(true)
+                uploadStarted.countDown()
+                // Holds the upload here, partway through, until the call is cancelled.
+                callEvents.canceled.await(5, TimeUnit.SECONDS)
+            }
+
+            override fun onUploadStarted(cancellableUpload: WpRequestExecutor.CancellableUpload) {
+                // Not relevant to this test.
+            }
+        }
+
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = WpRequestExecutor(
+                httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient.Builder().eventListener(callEvents).build()),
+                networkAvailabilityProvider = NetworkAvailabilityProvider { true },
+                fileResolver = object : FileResolver {
+                    override fun getFile(path: String): File = largeFile
+                },
+                uploadListener = uploadListener
+            )
+        )
+
+        val job = launch(Dispatchers.IO) {
+            apiClient.request { requestBuilder ->
+                requestBuilder.media().create(
+                    params = MediaCreateParams(title = "Cancelled upload", filePath = largeFile.path)
+                )
+            }
+        }
+        assertTrue(uploadStarted.await(5, TimeUnit.SECONDS), "the upload should have started")
+        job.cancelAndJoin()
+
+        assertTrue(callEvents.canceled.await(5, TimeUnit.SECONDS), "the upload should be cancelled")
+        assertTrue(callEvents.failed.await(5, TimeUnit.SECONDS), "the upload should stop")
+        assertFalse(uploadedEverything.get(), "the whole file should not have been sent")
+    }
 
     @Test
     fun `refused connection is mapped to ConnectionError`() = runTest {
@@ -586,6 +668,15 @@ class WpRequestExecutorTest {
     private class ClasspathFileResolver : FileResolver {
         override fun getFile(path: String): File? =
             this::class.java.classLoader?.getResource(path)?.file?.let { File(it) }
+    }
+
+    private class CallEventRecorder : EventListener() {
+        val canceled = CountDownLatch(1)
+        val failed = CountDownLatch(1)
+
+        override fun canceled(call: Call) = canceled.countDown()
+
+        override fun callFailed(call: Call, ioe: IOException) = failed.countDown()
     }
 
     private companion object {
