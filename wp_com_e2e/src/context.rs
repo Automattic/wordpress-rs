@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use integration_test_credentials::WpComTestCredentials;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use wp_api::{
@@ -18,6 +18,64 @@ pub struct TestContext {
     pub site_id: WpComSiteId,
     pub token: String,
     pub runtime: Runtime,
+    pub locks: AccountLocks,
+}
+
+/// Account state that some trials change and put back, and others read and compare exactly. CI
+/// runs every trial at once, so a trial that changes some holds its lock for writing for the whole
+/// trial, and one whose checks it would break holds it for reading. A trial that needs more than
+/// one takes them in the order of these fields, at its start, so no two trials wait on each other.
+#[derive(Default)]
+pub struct AccountLocks {
+    /// The sites the account follows and blocks: a blocked site reads as not followed. The
+    /// Following stream is made of them.
+    pub follows: RwLock<()>,
+    /// The seen state of the account's followed posts: the trials that change it can pick the
+    /// same post.
+    pub seen: Mutex<()>,
+}
+
+/// Holds account state for a trial that changes it. A trial that failed by panicking leaves the
+/// lock poisoned, which says nothing about the next trial, so it's taken anyway.
+pub fn changing(lock: &RwLock<()>) -> RwLockWriteGuard<'_, ()> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Holds account state for a trial that reads it and expects it not to change.
+pub fn reading(lock: &RwLock<()>) -> RwLockReadGuard<'_, ()> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Holds account state that only trials that change it use.
+pub fn alone(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many times [`read_back`] asks, and how long it waits between asks.
+const READ_BACK_TRIES: u32 = 5;
+const READ_BACK_PAUSE: Duration = Duration::from_secs(2);
+
+/// Reads back something the server took, asking again until `shows_it` accepts the answer.
+///
+/// For a moment after a change, a read can be answered with what the server had before it: seen
+/// marks have read back stale straight after the server took the change, and then caught up. So
+/// the read is asked again, [`READ_BACK_PAUSE`] apart, until `shows_it` accepts it or it has been
+/// asked [`READ_BACK_TRIES`] times. The last answer is returned either way, for the trial to
+/// compare exactly and fail with its own message. A read that fails isn't asked again: its error
+/// is returned.
+pub async fn read_back<T>(
+    mut read: impl AsyncFnMut() -> Result<T, libtest_mimic::Failed>,
+    shows_it: impl Fn(&T) -> bool,
+) -> Result<T, libtest_mimic::Failed> {
+    let mut answer = read().await?;
+    for _ in 1..READ_BACK_TRIES {
+        if shows_it(&answer) {
+            break;
+        }
+        tokio::time::sleep(READ_BACK_PAUSE).await;
+        answer = read().await?;
+    }
+    Ok(answer)
 }
 
 #[derive(Debug)]
@@ -72,6 +130,7 @@ impl TestContext {
             site_id: WpComSiteId(site_id),
             token,
             runtime,
+            locks: AccountLocks::default(),
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use libtest_mimic::{Failed, Trial};
 use std::sync::Arc;
+use std::time::Duration;
 use wp_api::posts::PostId;
 use wp_api::wp_com::reader_blocks::ReaderBlockedSitesParams;
 use wp_api::wp_com::reader_posts::{ReaderPost, ReaderStreamParams};
@@ -10,15 +11,13 @@ use wp_api::wp_com::reader_seen::{
     ReaderSeenFeedItemsParams, ReaderSeenSitePostsParams, ReaderSeenSource,
 };
 
-use crate::context::{TestContext, alone, changing, making_a_change, read_back, reading};
-use crate::reader_service_tests::settle_after_a_block;
+use crate::context::{TestContext, alone, changing, read_back, reading};
 
 pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
     vec![
         Trial::test("reader_blocks::block_and_unblock_a_site", {
             let ctx = Arc::clone(&ctx);
             move || {
-                let _changes = making_a_change(&ctx.locks);
                 let _follows = changing(&ctx.locks.follows);
                 ctx.runtime.block_on(async {
                     let site = ctx.site_id;
@@ -72,7 +71,6 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
         Trial::test("reader_seen::mark_a_post_and_put_it_back", {
             let ctx = Arc::clone(&ctx);
             move || {
-                let _changes = making_a_change(&ctx.locks);
                 let _follows = reading(&ctx.locks.follows);
                 let _seen = alone(&ctx.locks.seen);
                 ctx.runtime.block_on(async {
@@ -100,6 +98,17 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             }
         }),
     ]
+}
+
+/// How long a trial waits after a block or an unblock before it reads the list of blocked sites.
+///
+/// The server keeps its answer to the list, for each page and page size, until the next block or
+/// unblock clears it. Once, in a parallel run, the list still had a site 14 minutes after it was
+/// unblocked, and another unblock cleared it. Measured since, a read on its way while the server
+/// takes an unblock leaves it stale like that, and a read that starts after the unblock is
+/// answered doesn't; what overlapped the unblock in that run wasn't found, so the wait stays.
+async fn settle_after_a_block() {
+    tokio::time::sleep(Duration::from_secs(3)).await;
 }
 
 async fn is_blocked(ctx: &TestContext) -> Result<bool, Failed> {
