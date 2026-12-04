@@ -6,6 +6,7 @@ use crate::{
 use std::sync::Arc;
 use strum::IntoEnumIterator;
 
+pub mod activity_log_endpoint;
 pub mod domains_endpoint;
 pub mod extensions;
 pub mod followers_endpoint;
