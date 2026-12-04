@@ -84,6 +84,8 @@ macro_rules! notification_kind {
     };
 }
 
+pub(crate) use notification_kind;
+
 notification_kind! {
     /// What a notification is about. These are the types the WordPress apps and the web
     /// notifications panel show in their own way; every other type is `Other`.
@@ -977,7 +979,7 @@ fn sort_notes<T>(notes: Option<LenientVec<T>>) -> (Vec<T>, Vec<UnreadableNotific
 
 /// Readers that take whatever the API sends for a value and make the best of it: a value of the
 /// wrong type reads as absent rather than failing the note.
-mod lenient {
+pub(crate) mod lenient {
     use super::{NotificationAction, NotificationIds, NotificationIndices, NotificationLinks};
     use crate::{
         comments::CommentId, date::WpGmtDateTime, posts::PostId, wp_com::WpComSiteId,
@@ -990,7 +992,7 @@ mod lenient {
     use std::{fmt, marker::PhantomData, str::FromStr};
 
     /// Any JSON value, with only scalars kept.
-    pub(super) enum Scalar {
+    pub(crate) enum Scalar {
         Text(String),
         Unsigned(u64),
         Signed(i64),
@@ -1098,15 +1100,15 @@ mod lenient {
         }
     }
 
-    pub(super) fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    pub(crate) fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
         Ok(Scalar::deserialize(d)?.into_text())
     }
 
-    pub(super) fn text_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    pub(crate) fn text_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         Ok(Scalar::deserialize(d)?.into_text().unwrap_or_default())
     }
 
-    pub(super) fn kind<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+    pub(crate) fn kind<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: From<String>,
@@ -1114,20 +1116,20 @@ mod lenient {
         Ok(text(d)?.map(T::from))
     }
 
-    pub(super) fn unsigned<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    pub(crate) fn unsigned<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
         Ok(Scalar::deserialize(d)?.as_u64())
     }
 
-    pub(super) fn small_unsigned<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    pub(crate) fn small_unsigned<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
         Ok(unsigned(d)?.and_then(|number| u32::try_from(number).ok()))
     }
 
-    pub(super) fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    pub(crate) fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
         Ok(Scalar::deserialize(d)?.as_bool())
     }
 
     /// A date as text in any form [`WpGmtDateTime`] reads, or seconds since 1970 as a number.
-    pub(super) fn date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WpGmtDateTime>, D::Error> {
+    pub(crate) fn date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WpGmtDateTime>, D::Error> {
         Ok(match Scalar::deserialize(d)? {
             Scalar::Text(text) => WpGmtDateTime::from_str(text.trim()).ok(),
             Scalar::Unsigned(seconds) => i64::try_from(seconds).ok().and_then(from_seconds),
@@ -1143,7 +1145,7 @@ mod lenient {
     }
 
     /// The ID types a note holds.
-    pub(super) trait FromId: Sized {
+    pub(crate) trait FromId: Sized {
         fn from_id(id: u64) -> Option<Self>;
     }
 
@@ -1182,7 +1184,7 @@ mod lenient {
     }
 
     /// An ID as a number or a string. `0` and anything else read as `None`.
-    pub(super) fn id<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+    pub(crate) fn id<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: FromId,
@@ -1191,7 +1193,7 @@ mod lenient {
     }
 
     /// An ID the value can't do without.
-    pub(super) fn required_id<'de, D, T>(d: D) -> Result<T, D::Error>
+    pub(crate) fn required_id<'de, D, T>(d: D) -> Result<T, D::Error>
     where
         D: Deserializer<'de>,
         T: FromId,
@@ -1200,13 +1202,20 @@ mod lenient {
     }
 
     /// `[start, end]`. Anything else reads as `None`.
-    pub(super) fn indices<'de, D: Deserializer<'de>>(
+    pub(crate) fn indices<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<Option<NotificationIndices>, D::Error> {
+        Ok(index_pair(d)?.map(|(start, end)| NotificationIndices { start, end }))
+    }
+
+    /// `[start, end]` as a pair. Anything else reads as `None`.
+    pub(crate) fn index_pair<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<(u32, u32)>, D::Error> {
         struct IndicesVisitor;
 
         impl<'de> Visitor<'de> for IndicesVisitor {
-            type Value = Option<NotificationIndices>;
+            type Value = Option<(u32, u32)>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
                 formatter.write_str("any JSON value")
@@ -1218,7 +1227,7 @@ mod lenient {
                     positions.push(position.as_u64().and_then(|p| u32::try_from(p).ok()));
                 }
                 Ok(match positions[..] {
-                    [Some(start), Some(end)] => Some(NotificationIndices { start, end }),
+                    [Some(start), Some(end)] => Some((start, end)),
                     _ => None,
                 })
             }
@@ -1316,7 +1325,7 @@ mod lenient {
 
     /// An object, or `None` for anything else, such as the empty list the API sends for an
     /// object with nothing in it.
-    pub(super) fn object<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+    pub(crate) fn object<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de>,
@@ -1335,7 +1344,7 @@ mod lenient {
 
     /// A list of objects. An element that isn't an object is left out, and anything that isn't
     /// a list reads as an empty one.
-    pub(super) fn list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+    pub(crate) fn list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de>,
@@ -1399,7 +1408,7 @@ mod lenient {
 
     /// An object's entries in the order they arrived, with only scalar values kept. Anything
     /// that isn't an object has none.
-    pub(super) struct Entries(Vec<(String, Scalar)>);
+    pub(crate) struct Entries(Vec<(String, Scalar)>);
 
     impl<'de> Deserialize<'de> for Entries {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1525,7 +1534,7 @@ mod lenient {
     }
 
     /// A block's actions: an object of each action's name and whether it's on.
-    pub(super) fn actions<'de, D: Deserializer<'de>>(
+    pub(crate) fn actions<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<Vec<NotificationAction>, D::Error> {
         let Entries(entries) = Entries::deserialize(d)?;

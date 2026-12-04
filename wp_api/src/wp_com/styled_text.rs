@@ -102,6 +102,22 @@ pub enum TextRunLink {
         comment_id: Option<CommentId>,
         url: Option<String>,
     },
+    /// A plugin on a site, such as one an Activity Log entry says was updated.
+    Plugin {
+        /// The plugin's slug, such as `akismet`.
+        slug: Option<String>,
+        /// The slug of the site it's on, such as `example.wordpress.com`.
+        site_slug: Option<String>,
+        url: Option<String>,
+    },
+    /// A theme on a site, such as one an Activity Log entry says was activated.
+    Theme {
+        /// The theme's slug, such as `twentytwentyfive`.
+        slug: Option<String>,
+        /// The slug of the site it's on, such as `example.wordpress.com`.
+        site_slug: Option<String>,
+        url: Option<String>,
+    },
 }
 
 /// Something a run shows instead of its text.

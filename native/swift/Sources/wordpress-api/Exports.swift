@@ -623,6 +623,27 @@ public typealias ReaderUnfollowTagResponse = WordPressAPIInternal.ReaderUnfollow
 public typealias ReaderUnreadableMenuItem = WordPressAPIInternal.ReaderUnreadableMenuItem
 public typealias ReaderUnreadableTag = WordPressAPIInternal.ReaderUnreadableTag
 
+// MARK: Activity Log
+public typealias ActivityLogActor = WordPressAPIInternal.ActivityLogActor
+public typealias ActivityLogActorKind = WordPressAPIInternal.ActivityLogActorKind
+public typealias ActivityLogContent = WordPressAPIInternal.ActivityLogContent
+public typealias ActivityLogGroupCount = WordPressAPIInternal.ActivityLogGroupCount
+public typealias ActivityLogGroupCountsParams = WordPressAPIInternal.ActivityLogGroupCountsParams
+public typealias ActivityLogGroupCountsResponse = WordPressAPIInternal.ActivityLogGroupCountsResponse
+public typealias ActivityLogIndices = WordPressAPIInternal.ActivityLogIndices
+public typealias ActivityLogParams = WordPressAPIInternal.ActivityLogParams
+public typealias ActivityLogRange = WordPressAPIInternal.ActivityLogRange
+public typealias ActivityLogRangeKind = WordPressAPIInternal.ActivityLogRangeKind
+public typealias ActivityLogRequestExecutor = WordPressAPIInternal.ActivityLogRequestExecutor
+public typealias ActivityLogRequestGroupCountsResponse = WordPressAPIInternal.ActivityLogRequestGroupCountsResponse
+public typealias ActivityLogRequestListResponse = WordPressAPIInternal.ActivityLogRequestListResponse
+public typealias ActivityLogRequestListRewindableResponse =
+    WordPressAPIInternal.ActivityLogRequestListRewindableResponse
+public typealias ActivityLogResponse = WordPressAPIInternal.ActivityLogResponse
+public typealias ActivityLogStatus = WordPressAPIInternal.ActivityLogStatus
+public typealias UnreadableActivity = WordPressAPIInternal.UnreadableActivity
+public typealias WpComActivity = WordPressAPIInternal.WpComActivity
+
 // MARK: Notifications
 public typealias NotificationAction = WordPressAPIInternal.NotificationAction
 public typealias NotificationActionKind = WordPressAPIInternal.NotificationActionKind

@@ -1,4 +1,5 @@
 use super::endpoint::{
+    activity_log_endpoint::{ActivityLogRequestBuilder, ActivityLogRequestExecutor},
     domains_endpoint::{DomainsRequestBuilder, DomainsRequestExecutor},
     followers_endpoint::{FollowersRequestBuilder, FollowersRequestExecutor},
     jetpack_connection_endpoint::{
@@ -91,6 +92,7 @@ use crate::{
 use std::sync::Arc;
 
 pub struct WpComApiRequestBuilder {
+    activity_log: Arc<ActivityLogRequestBuilder>,
     domains: Arc<DomainsRequestBuilder>,
     followers: Arc<FollowersRequestBuilder>,
     jetpack_connection: Arc<JetpackConnectionRequestBuilder>,
@@ -157,6 +159,7 @@ impl WpComApiRequestBuilder {
             api_url_resolver,
             auth_provider,
             language_provider;
+            activity_log,
             domains,
             followers,
             jetpack_connection,
@@ -230,6 +233,7 @@ impl UniffiWpComApiClient {
 }
 
 pub struct WpComApiClient {
+    activity_log: Arc<ActivityLogRequestExecutor>,
     domains: Arc<DomainsRequestExecutor>,
     followers: Arc<FollowersRequestExecutor>,
     jetpack_connection: Arc<JetpackConnectionRequestExecutor>,
@@ -293,6 +297,7 @@ impl WpComApiClient {
         api_client_generate_api_client!(
             api_url_resolver,
             delegate;
+            activity_log,
             domains,
             followers,
             jetpack_connection,
@@ -349,6 +354,7 @@ impl WpComApiClient {
         )
     }
 }
+api_client_generate_endpoint_impl!(WpComApi, activity_log);
 api_client_generate_endpoint_impl!(WpComApi, domains);
 api_client_generate_endpoint_impl!(WpComApi, followers);
 api_client_generate_endpoint_impl!(WpComApi, jetpack_connection);

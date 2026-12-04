@@ -3,6 +3,7 @@ use crate::{request::endpoint::AsNamespace, wp_content_u64_id};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub mod activity_log;
 pub mod client;
 pub mod domains;
 pub mod endpoint;
