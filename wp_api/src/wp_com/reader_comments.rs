@@ -14,14 +14,12 @@ use crate::{
     url_query::{
         AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
     },
+    users::UserId,
     wp_com::{WpComSiteId, me::WpComUserId, reader_saved::deserialize_optional_text},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::{
-    LenientVec, deserialize_bool_or_int, deserialize_optional_bool_or_int,
-    deserialize_u64_or_string_or_none,
-};
+use wp_serde_helper::{LenientVec, deserialize_optional_bool_or_int};
 
 /// The order of a post's comments.
 #[derive(
@@ -63,7 +61,8 @@ impl_as_query_value_from_to_string!(ReaderCommentsOrder);
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ReaderCommentsTypeFilter {
-    /// Every kind. The API's default.
+    /// Every kind, including the Fediverse likes, reposts and quotes some sites keep as comments.
+    /// Leaving the type out hides those.
     Any,
     /// Only what readers wrote.
     Comment,
@@ -91,7 +90,7 @@ impl_as_query_value_from_to_string!(ReaderCommentsTypeFilter);
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ReaderCommentsStatusFilter {
-    /// The API's default, and the only one that can be asked for signed out.
+    /// The API's default, and the only one a user who can't edit the site's posts can ask for.
     Approved,
     Unapproved,
     Spam,
@@ -142,8 +141,8 @@ pub struct ReaderCommentsParams {
     #[uniffi(default = None)]
     #[field_name("type")]
     pub comment_type: Option<ReaderCommentsTypeFilter>,
-    /// The moderation statuses to return. Signed out, anything but approved comments is a 403
-    /// `unauthorized`.
+    /// The moderation statuses to return. Anything but approved comments is a 403 `unauthorized`
+    /// for a user who can't edit the site's posts, and signed out.
     #[uniffi(default = None)]
     pub status: Option<ReaderCommentsStatusFilter>,
     /// Add [`ReaderCommentAuthor::wpcom_id`] and [`ReaderCommentAuthor::wpcom_login`] to each
@@ -178,21 +177,18 @@ pub struct ReaderCommentsResponse {
     pub unreadable_comments: Vec<ReaderUnreadableComment>,
     /// How many comments match the request, on every page. It counts replies as well as
     /// top-level comments, with `hierarchical` too.
-    #[uniffi(default = None)]
-    pub found: Option<u64>,
+    pub found: u64,
 }
 
 #[derive(Deserialize)]
 struct RawReaderCommentsResponse {
-    #[serde(default)]
-    comments: Option<LenientVec<ReaderComment>>,
-    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
-    found: Option<u64>,
+    comments: LenientVec<ReaderComment>,
+    found: u64,
 }
 
 impl From<RawReaderCommentsResponse> for ReaderCommentsResponse {
     fn from(raw: RawReaderCommentsResponse) -> Self {
-        let comments = raw.comments.unwrap_or_default();
+        let comments = raw.comments;
         let unreadable_comments = comments
             .invalid
             .into_iter()
@@ -269,8 +265,7 @@ pub struct ReaderComment {
     /// [`Self::like_count`] is.
     #[uniffi(default = None)]
     pub i_like: Option<bool>,
-    /// What the API calls the user having replied to it. Don't rely on it: signed out it's
-    /// `false`, except that one comment on a Jetpack site had it `true`.
+    /// Whether the user replied to it. Signed out, it's whether someone without an account did.
     #[uniffi(default = None)]
     pub i_replied: Option<bool>,
     /// Whether the user can moderate it. `false` signed out.
@@ -281,11 +276,13 @@ pub struct ReaderComment {
 /// Who wrote a [`ReaderComment`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderCommentAuthor {
-    /// The author's WordPress.com user ID. `None` for someone who commented without an account,
-    /// and for a pingback, both of which the API sends as `0`.
+    /// The author's user ID on the comment's site. On a WordPress.com site it's their WordPress.com
+    /// user ID, and a Jetpack site asked for without `force=wpcom` sends its own. `None` for
+    /// someone who commented without an account, and for a pingback, both of which the API sends
+    /// as `0`.
     #[serde(rename = "ID", default, deserialize_with = "deserialize_optional_id")]
     #[uniffi(default = None)]
-    pub id: Option<WpComUserId>,
+    pub id: Option<UserId>,
     /// The author's username. Only an author with an account has one.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
@@ -487,16 +484,14 @@ pub struct ReaderPostCommentsSubscription {
     pub i_subscribe: bool,
     /// Whether new comments send the user a notification. It can be `false` for a post the user
     /// is subscribed to.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub receives_notifications: Option<bool>,
+    pub receives_notifications: bool,
 }
 
 /// Request body to subscribe to a post's comments.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderSubscribeToCommentsParams {
-    /// Whether new comments should send the user a notification as well. It wasn't tried, and
-    /// the apps don't send it: a subscription made without it had notifications off.
+    /// `true` turns the subscription's notifications on as well. Without it, a new subscription's
+    /// are off.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub receive_notifications: Option<bool>,
@@ -515,17 +510,11 @@ pub struct ReaderCommentsNotificationsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostCommentsSubscriptionResponse {
     /// Whether the user is subscribed to the post's comments now.
-    #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub i_subscribe: bool,
     /// Whether new comments send the user a notification now.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub receives_notifications: Option<bool>,
-    /// `true` in every answer seen, including an unsubscribe with nothing to remove. The iOS app
-    /// reads it as whether the change was made.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub success: Option<bool>,
+    pub receives_notifications: bool,
+    /// Whether the change was made. An unsubscribe with nothing to remove is `true` too.
+    pub success: bool,
 }
 
 /// An ID the API sends as a number or a string.
@@ -550,7 +539,8 @@ where
         .and_then(T::from_id))
 }
 
-/// The ID types a comment holds: comment and post IDs are signed, and user and site IDs aren't.
+/// The ID types a comment holds: comment, post and site user IDs are signed, and WordPress.com
+/// user and site IDs aren't.
 trait FromId: Sized {
     fn from_id(id: u64) -> Option<Self>;
 }
@@ -562,6 +552,12 @@ impl FromId for CommentId {
 }
 
 impl FromId for PostId {
+    fn from_id(id: u64) -> Option<Self> {
+        i64::try_from(id).ok().map(Self)
+    }
+}
+
+impl FromId for UserId {
     fn from_id(id: u64) -> Option<Self> {
         i64::try_from(id).ok().map(Self)
     }
@@ -632,7 +628,7 @@ mod tests {
             "../../tests/wpcom/reader_comments/comments.json"
         ));
 
-        assert_eq!(page.found, Some(825));
+        assert_eq!(page.found, 825);
         assert!(page.unreadable_comments.is_empty());
         let [reply, top_level, guest, pingback] = &page.comments[..] else {
             panic!("Expected four comments");
@@ -665,7 +661,7 @@ mod tests {
         assert_eq!(reply.i_replied, Some(false));
         assert_eq!(reply.can_moderate, Some(false));
         let author = reply.author.as_ref().expect("an author");
-        assert_eq!(author.id, Some(WpComUserId(1001)));
+        assert_eq!(author.id, Some(UserId(1001)));
         assert_eq!(author.login.as_deref(), Some("exampleuser1"));
         assert_eq!(author.name.as_deref(), Some("Example User One"));
         assert_eq!(author.site_id, Some(WpComSiteId(2001)));
@@ -697,7 +693,7 @@ mod tests {
     fn test_deserialize_no_comments() {
         let page = page(r#"{ "found": 0, "site_ID": 3584907, "comments": [] }"#);
         assert!(page.comments.is_empty());
-        assert_eq!(page.found, Some(0));
+        assert_eq!(page.found, 0);
     }
 
     /// A Jetpack site's comment, asked for without `force=wpcom`, has no likes.
@@ -799,7 +795,7 @@ mod tests {
             "i_like": 1,
         }));
         let author = comment.author.expect("an author");
-        assert_eq!(author.id, Some(WpComUserId(7)));
+        assert_eq!(author.id, Some(UserId(7)));
         assert_eq!(author.login, None);
         assert_eq!(author.url, None);
         assert_eq!(author.avatar_url, None);
@@ -826,7 +822,7 @@ mod tests {
 
         let ids: Vec<_> = page.comments.iter().map(|comment| comment.id).collect();
         assert_eq!(ids, [CommentId(1), CommentId(4)]);
-        assert_eq!(page.found, Some(4));
+        assert_eq!(page.found, 4);
         let unreadable: Vec<_> = page.unreadable_comments.iter().map(|c| c.id).collect();
         assert_eq!(unreadable, [Some(CommentId(2)), None]);
         assert!(
@@ -838,38 +834,25 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case(json!({ "comments": null }))]
-    #[case(json!({}))]
-    fn test_a_page_without_comments(#[case] page: serde_json::Value) {
-        let page: ReaderCommentsResponse = serde_json::from_value(page).expect("the page parses");
-        assert!(page.comments.is_empty());
-        assert!(page.unreadable_comments.is_empty());
-    }
-
     #[test]
     fn test_a_page_that_is_not_one_is_an_error() {
-        let result = serde_json::from_value::<ReaderCommentsResponse>(json!({ "comments": 7 }));
+        let result =
+            serde_json::from_value::<ReaderCommentsResponse>(json!({ "comments": 7, "found": 1 }));
         assert!(result.is_err());
     }
 
     #[rstest]
-    #[case(r#"{"i_subscribe":true,"receives_notifications":false,"meta":{"links":{"site":"https://public-api.wordpress.com/rest/v1.1/sites/3584907"}}}"#, true, Some(false))]
+    #[case(r#"{"i_subscribe":true,"receives_notifications":false,"meta":{"links":{"site":"https://public-api.wordpress.com/rest/v1.1/sites/3584907"}}}"#, true, false)]
     #[case(
         r#"{"i_subscribe":false,"receives_notifications":false,"meta":{"links":{}}}"#,
         false,
-        Some(false)
+        false
     )]
-    #[case(
-        r#"{"i_subscribe":true,"receives_notifications":true}"#,
-        true,
-        Some(true)
-    )]
-    #[case(r#"{"i_subscribe":false}"#, false, None)]
+    #[case(r#"{"i_subscribe":true,"receives_notifications":true}"#, true, true)]
     fn test_deserialize_post_comments_subscription(
         #[case] json: &str,
         #[case] i_subscribe: bool,
-        #[case] receives_notifications: Option<bool>,
+        #[case] receives_notifications: bool,
     ) {
         let subscription: ReaderPostCommentsSubscription =
             serde_json::from_str(json).expect("it parses");
@@ -906,7 +889,7 @@ mod tests {
         assert_eq!(comment.i_like, Some(false));
         assert_eq!(comment.can_moderate, Some(true));
         let author = comment.author.expect("an author");
-        assert_eq!(author.id, Some(WpComUserId(1001)));
+        assert_eq!(author.id, Some(UserId(1001)));
         assert_eq!(author.login.as_deref(), Some("exampleuser1"));
         assert_eq!(author.site_id, Some(WpComSiteId(2001)));
     }
@@ -963,22 +946,10 @@ mod tests {
             answer,
             ReaderPostCommentsSubscriptionResponse {
                 i_subscribe,
-                receives_notifications: Some(false),
-                success: Some(true),
+                receives_notifications: false,
+                success: true,
             }
         );
-    }
-
-    #[test]
-    fn test_a_post_comments_subscription_response_with_little_in_it() {
-        let answer: ReaderPostCommentsSubscriptionResponse =
-            serde_json::from_str(r#"{ "i_subscribe": 1 }"#).expect("it parses");
-        assert!(answer.i_subscribe);
-        assert_eq!(answer.receives_notifications, None);
-        assert_eq!(answer.success, None);
-
-        let without = r#"{ "success": true }"#;
-        assert!(serde_json::from_str::<ReaderPostCommentsSubscriptionResponse>(without).is_err());
     }
 
     /// Turning notifications on answers with the subscription, and no `success`.
@@ -989,7 +960,7 @@ mod tests {
         )
         .expect("it parses");
         assert!(answer.i_subscribe);
-        assert_eq!(answer.receives_notifications, Some(true));
+        assert!(answer.receives_notifications);
     }
 
     #[test]
