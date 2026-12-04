@@ -45,7 +45,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 ctx.runtime.block_on(async {
                     let page =
                         comments(&ctx.client, SITE, POST, ReaderCommentsParams::default()).await?;
-                    if page.comments.len() != 20 || page.found < Some(800) {
+                    if page.comments.len() != 20 || page.found < 800 {
                         return Err("Expected the first 20 of over 800 comments".into());
                     }
                     let dates: Vec<_> = page
@@ -75,7 +75,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     // Signed out, a flat list by offset, oldest first, until a page is empty.
                     let client = signed_out_client(&ctx);
                     let mut ids = Vec::new();
-                    let mut found = None;
+                    let mut found = 0;
                     for _ in 0..20 {
                         let params = ReaderCommentsParams {
                             number: Some(100),
@@ -94,9 +94,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
                         return Err("A comment was listed twice".into());
                     }
-                    if Some(ids.len() as u64) != found {
+                    if ids.len() as u64 != found {
                         return Err(
-                            format!("The pages have {} of {found:?} comments", ids.len()).into(),
+                            format!("The pages have {} of {found} comments", ids.len()).into()
                         );
                     }
                     Ok(())
@@ -110,7 +110,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     let client = signed_out_client(&ctx);
                     let number = 20;
                     let mut total = 0;
-                    let mut found = None;
+                    let mut found = 0;
                     for page_number in 1..=10 {
                         let params = ReaderCommentsParams {
                             number: Some(number),
@@ -147,8 +147,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             break;
                         }
                     }
-                    if Some(total) != found {
-                        return Err(format!("The pages have {total} of {found:?} comments").into());
+                    if total != found {
+                        return Err(format!("The pages have {total} of {found} comments").into());
                     }
                     Ok(())
                 })
