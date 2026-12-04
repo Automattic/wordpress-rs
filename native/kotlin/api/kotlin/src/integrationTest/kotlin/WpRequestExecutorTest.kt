@@ -6,15 +6,21 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import uniffi.wp_api.CloudflareErrorKind
 import uniffi.wp_api.MediaCreateParams
 import uniffi.wp_api.RequestExecutionErrorReason
@@ -24,10 +30,19 @@ import uniffi.wp_api.WpAuthenticationProvider
 import uniffi.wp_api.WpErrorCode
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URI
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -215,9 +230,7 @@ class WpRequestExecutorTest {
             // enclosing coroutine must surface as cancellation out of `WpApiClient.request`, not a
             // returned `RequestExecutionFailed`. That guarantee is caller-side: `request` catches only
             // `WpApiException`, so a `CancellationException` propagates instead of being mapped to a
-            // result. (The blocking `call.execute()` isn't interruptible, so the executor's own
-            // `catch (CancellationException)` is never reached by coroutine cancellation — this test
-            // covers the caller-side half of the contract.)
+            // result. The tests below check that the HTTP call itself stops too.
             mockWebServer.enqueue(
                 MockResponse()
                     .setBody("[]")
@@ -256,6 +269,85 @@ class WpRequestExecutorTest {
             assertNull(observedResult, "cancellation should not yield a returned WpRequestResult")
             assertTrue(loggedErrors.isEmpty(), "cancellation should not be logged as an error: $loggedErrors")
         }
+
+    @Test
+    fun `cancelling the enclosing coroutine cancels the HTTP call`() = runBlocking {
+        // The server never answers, so the call can only end within the test's wait if it's cancelled.
+        mockWebServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+
+        val callEvents = CallEventRecorder()
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = WpRequestExecutor(
+                httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient.Builder().eventListener(callEvents).build()),
+                networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+            )
+        )
+
+        val job = launch(Dispatchers.IO) {
+            apiClient.request { requestBuilder ->
+                requestBuilder.users().listWithEditContext(params = UserListParams())
+            }
+        }
+        assertNotNull(mockWebServer.takeRequest(5, TimeUnit.SECONDS), "request should have reached the mock server")
+        job.cancelAndJoin()
+
+        assertTrue(callEvents.canceled.await(5, TimeUnit.SECONDS), "the HTTP call should be cancelled")
+        assertTrue(callEvents.failed.await(5, TimeUnit.SECONDS), "the HTTP call should stop")
+    }
+
+    @Test
+    fun `cancelling the enclosing coroutine stops an upload partway through`() = runBlocking {
+        mockWebServer.enqueue(MockResponse().setBody("{}"))
+
+        val largeFile = File.createTempFile("large-upload", ".bin").apply {
+            deleteOnExit()
+            writeBytes(ByteArray(1024 * 1024))
+        }
+        val callEvents = CallEventRecorder()
+        val uploadStarted = CountDownLatch(1)
+        val uploadedEverything = AtomicBoolean(false)
+        val uploadListener = object : WpRequestExecutor.UploadListener {
+            override fun onProgressUpdate(uploadedBytes: Long, totalBytes: Long) {
+                if (uploadedBytes >= totalBytes) uploadedEverything.set(true)
+                uploadStarted.countDown()
+                // Holds the upload here, partway through, until the call is cancelled.
+                callEvents.canceled.await(5, TimeUnit.SECONDS)
+            }
+
+            override fun onUploadStarted(cancellableUpload: WpRequestExecutor.CancellableUpload) {
+                // Not relevant to this test.
+            }
+        }
+
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = WpRequestExecutor(
+                httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient.Builder().eventListener(callEvents).build()),
+                networkAvailabilityProvider = NetworkAvailabilityProvider { true },
+                fileResolver = object : FileResolver {
+                    override fun getFile(path: String): File = largeFile
+                },
+                uploadListener = uploadListener
+            )
+        )
+
+        val job = launch(Dispatchers.IO) {
+            apiClient.request { requestBuilder ->
+                requestBuilder.media().create(
+                    params = MediaCreateParams(title = "Cancelled upload", filePath = largeFile.path)
+                )
+            }
+        }
+        assertTrue(uploadStarted.await(5, TimeUnit.SECONDS), "the upload should have started")
+        job.cancelAndJoin()
+
+        assertTrue(callEvents.canceled.await(5, TimeUnit.SECONDS), "the upload should be cancelled")
+        assertTrue(callEvents.failed.await(5, TimeUnit.SECONDS), "the upload should stop")
+        assertFalse(uploadedEverything.get(), "the whole file should not have been sent")
+    }
 
     @Test
     fun `refused connection is mapped to ConnectionError`() = runTest {
@@ -313,18 +405,195 @@ class WpRequestExecutorTest {
         assertEquals("java.net.NoRouteToHostException", reason.reason)
     }
 
-    private suspend fun requestFailingWith(exception: IOException): RequestExecutionErrorReason {
-        val client = OkHttpClient.Builder()
-            .addInterceptor { throw exception }
+    @Test
+    fun `no route to host while the device is offline is mapped to DeviceIsOfflineError`() = runTest {
+        // The address can be known without a DNS lookup (cached, or an IP address), so the connect
+        // is the first thing to fail. With no network, that is the cause, not the site.
+        val reason = requestFailingWith(NoRouteToHostException("Host unreachable"), networkAvailable = false)
+
+        assertIs<RequestExecutionErrorReason.DeviceIsOfflineError>(reason)
+        assertTrue(reason.isDeviceOffline)
+        assertFalse(reason.isSiteUnreachable)
+    }
+
+    @Test
+    fun `refused connection while the device is offline is mapped to DeviceIsOfflineError`() = runTest {
+        // A real refused connection (nothing listening on the port), with the provider reporting
+        // no network. Android reports most failed connects this way, including no route to host
+        // when the client has a connect timeout.
+        val closedServer = MockWebServer()
+        closedServer.start()
+        val refusedUrl = closedServer.url("/wp-json")
+        closedServer.shutdown()
+
+        val reason = requestFailingWith(url = refusedUrl.toString(), networkAvailable = false)
+
+        assertIs<RequestExecutionErrorReason.DeviceIsOfflineError>(reason)
+        assertTrue(reason.isDeviceOffline)
+        assertFalse(reason.isSiteUnreachable)
+    }
+
+    @Test
+    fun `a connection the server drops mid-upload is mapped to ConnectionError`(@TempDir tempDir: Path) = runTest {
+        // The server closes the socket partway through the request body, so the next write fails
+        // with a `SocketException` ("Broken pipe" or "Connection reset").
+        mockWebServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY))
+
+        val reason = uploadFailing(largeFile(tempDir))
+
+        assertIs<RequestExecutionErrorReason.ConnectionError>(reason)
+    }
+
+    @Test
+    fun `a connection dropped mid-upload while the device is offline is mapped to DeviceIsOfflineError`(
+        @TempDir tempDir: Path
+    ) = runTest {
+        // Losing the network mid-upload ("Software caused connection abort" on Android) can't be
+        // reproduced here, so the server drops the connection and the provider reports no network.
+        mockWebServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY))
+
+        val reason = uploadFailing(largeFile(tempDir), networkAvailable = false)
+
+        assertIs<RequestExecutionErrorReason.DeviceIsOfflineError>(reason)
+    }
+
+    @Test
+    fun `cancelling an upload mid-transfer is mapped to CancellationError`(@TempDir tempDir: Path) = runTest {
+        // Cancelling closes the socket, so the next write throws `SocketException: Socket closed`.
+        // It must not be reported as a dropped connection.
+        mockWebServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val cancelOnFirstProgress = object : WpRequestExecutor.UploadListener {
+            private var upload: WpRequestExecutor.CancellableUpload? = null
+
+            override fun onUploadStarted(cancellableUpload: WpRequestExecutor.CancellableUpload) {
+                upload = cancellableUpload
+            }
+
+            override fun onProgressUpdate(uploadedBytes: Long, totalBytes: Long) {
+                upload?.cancel()
+                upload = null
+            }
+        }
+
+        val reason = uploadFailing(largeFile(tempDir), uploadListener = cancelOnFirstProgress)
+
+        assertIs<RequestExecutionErrorReason.CancellationError>(reason)
+    }
+
+    @Test
+    fun `an SSLException after the TLS handshake is mapped to ConnectionError`() = runTest {
+        // Android reports a connection reset on an HTTPS connection as a plain `SSLException`; the JVM
+        // reports it as a `SocketException`. A network interceptor runs once the handshake is done,
+        // so it throws Android's exception at the point a real one would occur.
+        val message = "Read error: ssl=0x7b: I/O error during system call, Connection reset by peer"
+        httpsServer().use { server ->
+            server.enqueue(MockResponse())
+
+            val client = trustingClient().newBuilder().addNetworkInterceptor { throw SSLException(message) }.build()
+            val reason = requestFailingWith(client = client, url = server.url("/wp-json").toString())
+
+            assertIs<RequestExecutionErrorReason.ConnectionError>(reason)
+            assertEquals(message, reason.reason)
+        }
+    }
+
+    @Test
+    fun `an SSLException during the TLS handshake stays GenericError`() = runTest {
+        // An HTTPS request to a server that only speaks plain HTTP. The JVM fails the handshake with a
+        // plain `SSLException`, not an `SSLHandshakeException`, so it must not be read as a dropped
+        // connection. Bound to 127.0.0.1 and addressed by IP, so a refused IPv6 attempt can't take
+        // the exception's place.
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val replyInPlainHttp = thread {
+                server.accept().use { socket ->
+                    socket.getInputStream().read(ByteArray(1024))
+                    val reply = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+                    socket.getOutputStream().write(reply.toByteArray())
+                    socket.getOutputStream().flush()
+                    Thread.sleep(500)
+                }
+            }
+
+            val reason = requestFailingWith(url = "https://127.0.0.1:${server.localPort}/wp-json")
+
+            assertIs<RequestExecutionErrorReason.GenericError>(reason)
+            replyInPlainHttp.join()
+        }
+    }
+
+    @Test
+    fun `a certificate the client doesn't trust stays GenericError`() = runTest {
+        // The handshake fails with an `SSLHandshakeException`, which must not be read as a dropped
+        // connection. Addressed by IP, so a refused IPv6 attempt can't take the exception's place.
+        httpsServer().use { server ->
+            val url = server.url("/wp-json").newBuilder().host("127.0.0.1").build()
+
+            val reason = requestFailingWith(url = url.toString())
+
+            assertIs<RequestExecutionErrorReason.GenericError>(reason)
+        }
+    }
+
+    private fun largeFile(directory: Path): File =
+        directory.resolve("large-upload.bin").toFile().apply { writeBytes(ByteArray(8 * 1024 * 1024)) }
+
+    private suspend fun uploadFailing(
+        file: File,
+        networkAvailable: Boolean = true,
+        uploadListener: WpRequestExecutor.UploadListener? = null
+    ): RequestExecutionErrorReason {
+        val executor = WpRequestExecutor(
+            httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient()),
+            networkAvailabilityProvider = NetworkAvailabilityProvider { networkAvailable },
+            uploadListener = uploadListener
+        )
+        val apiClient = WpApiClient(
+            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            authProvider = WpAuthenticationProvider.none(),
+            requestExecutor = executor
+        )
+
+        val result = apiClient.request { requestBuilder ->
+            requestBuilder.media().create(params = MediaCreateParams(title = "Upload", filePath = file.path))
+        }
+
+        assertIs<WpRequestResult.RequestExecutionFailed<*>>(result)
+        return result.reason
+    }
+
+    private val localhostCertificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+
+    private fun httpsServer(): MockWebServer = MockWebServer().apply {
+        val certificates = HandshakeCertificates.Builder().heldCertificate(localhostCertificate).build()
+        useHttps(certificates.sslSocketFactory(), false)
+        start()
+    }
+
+    private fun trustingClient(): OkHttpClient {
+        val certificates = HandshakeCertificates.Builder()
+            .addTrustedCertificate(localhostCertificate.certificate)
             .build()
+        return OkHttpClient.Builder()
+            .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
+            .build()
+    }
+
+    private suspend fun requestFailingWith(
+        exception: IOException? = null,
+        url: String = mockWebServer.url("/wp-json").toString(),
+        networkAvailable: Boolean = true,
+        client: OkHttpClient = OkHttpClient.Builder().apply {
+            if (exception != null) addInterceptor { throw exception }
+        }.build()
+    ): RequestExecutionErrorReason {
 
         val executor = WpRequestExecutor(
             httpClient = WpHttpClient.CustomOkHttpClient(client),
-            networkAvailabilityProvider = NetworkAvailabilityProvider { true }
+            networkAvailabilityProvider = NetworkAvailabilityProvider { networkAvailable }
         )
 
         val apiClient = WpApiClient(
-            wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
+            wpOrgSiteApiRootUrl = URI(url).toURL(),
             authProvider = WpAuthenticationProvider.none(),
             requestExecutor = executor
         )
@@ -564,7 +833,13 @@ class WpRequestExecutorTest {
             }
         }
 
-        val result = WpLoginClient(emptyList(), NetworkAvailabilityProvider { true })
+        // Discovery also tries `https://` on this port. MockWebServer only speaks plain HTTP, and a TLS
+        // handshake with it can stall until the read timeout, so refuse it, like a site without HTTPS.
+        val refuseHttps = Interceptor { chain ->
+            if (chain.request().url.isHttps) throw ConnectException("This test site has no HTTPS")
+            chain.proceed(chain.request())
+        }
+        val result = WpLoginClient(listOf(refuseHttps), NetworkAvailabilityProvider { true })
             .apiDiscovery(mockWebServer.url("/start").toString())
 
         assertIs<ApiDiscoveryResult.Success>(result)
@@ -578,6 +853,15 @@ class WpRequestExecutorTest {
     private class ClasspathFileResolver : FileResolver {
         override fun getFile(path: String): File? =
             this::class.java.classLoader?.getResource(path)?.file?.let { File(it) }
+    }
+
+    private class CallEventRecorder : EventListener() {
+        val canceled = CountDownLatch(1)
+        val failed = CountDownLatch(1)
+
+        override fun canceled(call: Call) = canceled.countDown()
+
+        override fun callFailed(call: Call, ioe: IOException) = failed.countDown()
     }
 
     private companion object {

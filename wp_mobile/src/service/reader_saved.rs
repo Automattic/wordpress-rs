@@ -1010,6 +1010,10 @@ fn complete(keys: &[ReaderSavedKey]) -> Result<Vec<ReaderSavedKey>, ReaderSavedE
 ///
 /// Errors from before the request was sent didn't reach it: no network, a host that doesn't
 /// resolve, a refused connection, TLS. Nor did an answer that says it wasn't applied.
+///
+/// Kotlin also reports a connection lost mid-request as `ConnectionError` or
+/// `DeviceIsOfflineError`, and Swift as `DeviceIsOfflineError`. Treating it as unsent only sends it
+/// again, which is safe because saving and unsaving are idempotent.
 fn may_have_been_applied(error: &WpApiError) -> bool {
     use RequestExecutionErrorReason as Reason;
     match error {
