@@ -700,14 +700,16 @@ pub enum RequestExecutionErrorReason {
     CancellationError,
     // The host resolved, but the connection failed: it could not be
     // established (refused, no route, or the host was unreachable), or, on
-    // Kotlin, it broke after it opened. On Kotlin, then, the request may
-    // already have reached the server.
+    // Kotlin and Swift, it broke after it opened while the device still had a
+    // network. On those platforms, then, the request may already have reached
+    // the server.
     ConnectionError {
         reason: String,
     },
-    // A connection was established, but the HTTP exchange failed: the server
-    // closed it mid-response, sent something that couldn't be parsed or decoded,
-    // or redirected in a loop.
+    // The connection worked, but the HTTP exchange failed: the server sent
+    // something that couldn't be parsed or decoded, or redirected in a loop.
+    // `reqwest` also reports the server closing the connection mid-response
+    // this way.
     HttpError {
         reason: String,
     },
@@ -745,10 +747,10 @@ impl RequestExecutionErrorReason {
     /// match `NonExistentSiteError` and `ConnectionError` directly.
     ///
     /// A connection that breaks after it opened, such as a reset mid-upload,
-    /// differs by platform. Kotlin reports it as `ConnectionError`, so this is
+    /// differs by platform. Kotlin and Swift (`networkConnectionLost`) report it
+    /// as `ConnectionError` while the device still has a network, so this is
     /// `true` for it, and the request may already have reached the server.
-    /// `reqwest` reports it as `HttpError` or `GenericError`, and Swift reports a
-    /// lost connection (`networkConnectionLost`) as `DeviceIsOfflineError`.
+    /// `reqwest` reports it as `HttpError` or `GenericError`.
     ///
     /// Distinct from [`RequestExecutionErrorReason::is_device_offline`]: this
     /// indicates a problem reaching *this particular site*, not a loss of device
@@ -782,9 +784,11 @@ impl RequestExecutionErrorReason {
     ///
     /// Offline detection depends on a platform signal, so it is not uniform.
     /// Swift derives it from the OS-reported `URLError` codes: the device has no
-    /// connection (`notConnectedToInternet`, `networkConnectionLost`) or is barred
-    /// from using one right now (`dataNotAllowed`, `internationalRoamingOff`,
-    /// `callIsActive`). Kotlin consults a caller-supplied
+    /// connection (`notConnectedToInternet`) or is barred from using one right now
+    /// (`dataNotAllowed`, `internationalRoamingOff`, `callIsActive`). A connection
+    /// severed mid-request (`networkConnectionLost`) counts only when the system's
+    /// network path is also unavailable; on a working network it's
+    /// `ConnectionError`. Kotlin consults a caller-supplied
     /// `NetworkAvailabilityProvider` when a DNS lookup fails, and before it
     /// reports a `ConnectionError`. The `reqwest` executor has neither and never
     /// constructs `DeviceIsOfflineError`, so this always returns `false` there —

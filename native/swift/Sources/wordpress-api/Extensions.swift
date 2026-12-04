@@ -53,14 +53,19 @@ extension WpApiError {
 }
 
 extension RequestExecutionErrorReason {
-    /// Whether the site could not be reached at all — either its host did not
-    /// resolve (`NonExistentSiteError`) or the host resolved but no connection
-    /// could be established (`ConnectionError`).
+    /// Whether the site couldn't be reached: its host did not resolve
+    /// (`NonExistentSiteError`), or the connection to it failed
+    /// (`ConnectionError`).
     ///
-    /// This is a portable signal: every executor classifies both failure modes
-    /// the same way. To tell them apart — a domain that doesn't resolve vs. a
-    /// server that's down — match `.nonExistentSiteError` and `.connectionError`
-    /// directly.
+    /// For a DNS failure, or a connection that couldn't be established, this is
+    /// portable: every executor classifies both the same way. To tell them apart
+    /// — a domain that doesn't resolve vs. a server that's down — match
+    /// `.nonExistentSiteError` and `.connectionError` directly.
+    ///
+    /// On Swift, `.connectionError` also covers a connection severed
+    /// mid-request on a working network (`networkConnectionLost`), so this is
+    /// `true` for that too. The request may then already have reached the
+    /// server.
     ///
     /// Distinct from ``isDeviceOffline``: this indicates a problem reaching
     /// *this particular site*, not a loss of device connectivity.
