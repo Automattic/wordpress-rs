@@ -2,31 +2,45 @@ import Foundation
 import WordPressAPIInternal
 
 extension ImageClient {
-    /// Downloads `imageURL`, resized to `options` where the server can resize it.
-    ///
-    /// Pass `site` when the caller knows which kind of site the image belongs to. When it's `nil`,
-    /// the client works it out and remembers the answer.
+    /// Downloads `imageURL`, resized to `options` where the server can resize it, for an image that
+    /// belongs to no site, such as an avatar. Use `forSite(site:kind:)` for a site's images.
     ///
     /// Cancelling the calling task cancels the download, unless another caller is waiting for it
-    /// too, and throws `CancellationError`. Use this instead of `fetch(imageUrl:options:site:)`,
-    /// which can't be cancelled.
-    public func fetch(_ imageURL: URL, options: PhotonOptions, site: ImageSite? = nil) async throws -> ImageData {
-        let cancellation = ImageFetchCancellation()
-        do {
-            return try await withTaskCancellationHandler {
-                try await fetchCancellable(
-                    imageUrl: imageURL.absoluteString,
-                    options: options,
-                    site: site,
-                    cancellation: cancellation
-                )
-            } onCancel: {
-                cancellation.cancel()
-            }
-        } catch ImageError.Cancelled {
-            // UniFFI's Swift bindings don't pass task cancellation to Rust, so the Rust error is
-            // turned into the one Swift callers expect.
-            throw CancellationError()
+    /// too, and throws `CancellationError`. Use this instead of `fetch(imageUrl:options:)`, which
+    /// can't be cancelled.
+    public func fetch(_ imageURL: URL, options: PhotonOptions) async throws -> ImageData {
+        try await cancellingWithTask { cancellation in
+            try await fetchCancellable(imageUrl: imageURL.absoluteString, options: options, cancellation: cancellation)
         }
+    }
+}
+
+extension SiteImageClient {
+    /// Downloads `imageURL`, resized to `options` where the server can resize it.
+    ///
+    /// Cancelling the calling task cancels the download, unless another caller is waiting for it
+    /// too, and throws `CancellationError`. Use this instead of `fetch(imageUrl:options:)`, which
+    /// can't be cancelled.
+    public func fetch(_ imageURL: URL, options: PhotonOptions) async throws -> ImageData {
+        try await cancellingWithTask { cancellation in
+            try await fetchCancellable(imageUrl: imageURL.absoluteString, options: options, cancellation: cancellation)
+        }
+    }
+}
+
+/// Runs `fetch`, cancelling it through an `ImageFetchCancellation` when the calling task is
+/// cancelled. UniFFI's Swift bindings don't pass task cancellation to Rust.
+private func cancellingWithTask(
+    _ fetch: (ImageFetchCancellation) async throws -> ImageData
+) async throws -> ImageData {
+    let cancellation = ImageFetchCancellation()
+    do {
+        return try await withTaskCancellationHandler {
+            try await fetch(cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    } catch ImageError.Cancelled {
+        throw CancellationError()
     }
 }

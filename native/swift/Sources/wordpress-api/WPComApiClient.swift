@@ -13,6 +13,14 @@ public final class WPComApiClient: Sendable {
 
     private let imageClient: ImageClient
 
+    /// The image cache clients use when the app doesn't pass one: up to 250 MB in the app's caches
+    /// folder, shared by every client.
+    public static let defaultImageCache = ImageDiskCache(
+        directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("wordpress-rs-images").path,
+        maxSize: .megabytes(250)
+    )
+
     public static func oauthConfiguration(
         clientId: UInt64,
         clientSecret: String,
@@ -27,22 +35,36 @@ public final class WPComApiClient: Sendable {
         )
     }
 
-    public init(delegate: WpApiClientDelegate) {
+    /// `imageCache` keeps the images `images(format:)` downloads. Share one cache between every client in
+    /// the app: each account's images are kept apart. Call its `clearSite(site:)` when a site is
+    /// removed, and `images().clearCache()` when the account signs out. When it's `nil`, the client
+    /// uses `defaultImageCache`.
+    public init(delegate: WpApiClientDelegate, imageCache: ImageDiskCache? = nil) {
         self.delegate = delegate // We need to retain this ourselves because it's passed to a Rust object
         self.internalClient = UniffiWpComApiClient(delegate: delegate)
-        self.imageClient = ImageClient(delegate: delegate)
+        self.imageClient = ImageClient(delegate: delegate, diskCache: imageCache ?? Self.defaultImageCache)
     }
 
-    /// Returns a client for remote images, resized where the server can resize them.
+    /// Returns a client for remote images that belong to no site, such as avatars, resized where
+    /// the server can resize them. Use `imagesFor(site:kind:format:)` for a site's images.
     ///
     /// Photon sends images in `format`. Ask for `.webp` only where the image view can animate
     /// WebP, because animated GIFs arrive as animated WebP.
     ///
     /// The client sends this client's token only to WordPress.com, and only when the token is a
-    /// WordPress.com account's. Every client returned here shares downloads and what it has
-    /// learned about sites, so getting one is cheap.
+    /// WordPress.com account's. It keeps downloaded images in the `imageCache` passed to the
+    /// initializer, or in `defaultImageCache`. Every client returned here shares downloads and
+    /// what it has learned about sites, so getting one is cheap.
     public func images(format: PhotonFormat = .jpeg) -> ImageClient {
         imageClient.withFormat(format: format)
+    }
+
+    /// Returns a client for the images shown for `site`, keeping them in the image cache under
+    /// that site so its `clearSite(site:)` deletes them. Pass `kind` when the app knows which kind
+    /// of site it is, such as a private Atomic site; otherwise the client works it out. `format`
+    /// is as for `images(format:)`.
+    public func imagesFor(site: SiteInfo, kind: ImageSite? = nil, format: PhotonFormat = .jpeg) -> SiteImageClient {
+        images(format: format).forSite(site: site, kind: kind)
     }
 
     public convenience init(
@@ -50,7 +72,8 @@ public final class WPComApiClient: Sendable {
         authenticationProvider: WpAuthenticationProvider,
         middlewarePipeline: WpApiMiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil,
-        notifyingDelegate: URLSessionTaskDelegate? = nil
+        notifyingDelegate: URLSessionTaskDelegate? = nil,
+        imageCache: ImageDiskCache? = nil
     ) {
 
         let delegate = WpApiClientDelegate(
@@ -60,7 +83,7 @@ public final class WPComApiClient: Sendable {
             appNotifier: appNotifier ?? EmptyAppNotifier()
         )
 
-        self.init(delegate: delegate)
+        self.init(delegate: delegate, imageCache: imageCache)
     }
 
     public convenience init(
@@ -68,14 +91,16 @@ public final class WPComApiClient: Sendable {
         authentication: WpAuthentication,
         middlewarePipeline: WpApiMiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil,
-        notifyingDelegate: URLSessionTaskDelegate? = nil
+        notifyingDelegate: URLSessionTaskDelegate? = nil,
+        imageCache: ImageDiskCache? = nil
     ) {
         self.init(
             urlSession: urlSession,
             authenticationProvider: .staticWithAuth(auth: authentication),
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier,
-            notifyingDelegate: notifyingDelegate
+            notifyingDelegate: notifyingDelegate,
+            imageCache: imageCache
         )
     }
 

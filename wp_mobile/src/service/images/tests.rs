@@ -199,22 +199,53 @@ impl RequestExecutor for TestExecutor {
     }
 }
 
-fn client_with(auth: WpAuthentication) -> (ImageClient, Arc<TestExecutor>) {
-    let executor = Arc::new(TestExecutor::default());
-    let client = ImageClient::new(WpApiClientDelegate {
+fn delegate(auth: WpAuthentication, executor: Arc<TestExecutor>) -> WpApiClientDelegate {
+    WpApiClientDelegate {
         auth_provider: Arc::new(WpAuthenticationProvider::static_with_auth(auth)),
-        request_executor: executor.clone(),
+        request_executor: executor,
         middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
         app_notifier: Arc::new(EmptyAppNotifier),
         language_provider: None,
-    });
+    }
+}
+
+fn client_with(auth: WpAuthentication) -> (Arc<ImageClient>, Arc<TestExecutor>) {
+    let executor = Arc::new(TestExecutor::default());
+    let client = Arc::new(ImageClient::uncached(delegate(auth, executor.clone())));
     (client, executor)
 }
 
-fn signed_in() -> (ImageClient, Arc<TestExecutor>) {
+/// A signed-in client that keeps images in a cache in `folder`.
+fn cached_in(
+    folder: &tempfile::TempDir,
+) -> (Arc<ImageClient>, Arc<TestExecutor>, Arc<ImageDiskCache>) {
+    let executor = Arc::new(TestExecutor::default());
+    let cache = Arc::new(ImageDiskCache::new(
+        folder.path().to_string_lossy().into_owned(),
+        disk_cache::ByteSize::Megabytes(1),
+    ));
+    let client = ImageClient::new(
+        delegate(
+            WpAuthentication::Bearer {
+                token: TOKEN.to_string(),
+            },
+            executor.clone(),
+        ),
+        cache.clone(),
+    );
+    (Arc::new(client), executor, cache)
+}
+
+fn signed_in() -> (Arc<ImageClient>, Arc<TestExecutor>) {
     client_with(WpAuthentication::Bearer {
         token: TOKEN.to_string(),
     })
+}
+
+fn example_site() -> SiteInfo {
+    SiteInfo::WordPressCom {
+        site_id: wp_api::wp_com::WpComSiteId(SITE_ID),
+    }
 }
 
 fn width(width: u32) -> PhotonOptions {
@@ -248,7 +279,7 @@ async fn public_images_load_through_photon_without_the_token() {
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
 
     let image = client
-        .fetch("https://example.com/a.jpg".to_string(), width(400), None)
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
         .await
         .unwrap();
 
@@ -273,7 +304,6 @@ async fn wordpress_com_images_send_the_token_without_being_told_the_site() {
         .fetch(
             "https://site.wordpress.com/wp-content/uploads/a.jpg".to_string(),
             width(400),
-            None,
         )
         .await
         .unwrap();
@@ -300,7 +330,6 @@ async fn only_a_bearer_token_is_ever_sent(#[case] auth: WpAuthentication) {
         .fetch(
             "https://site.wordpress.com/wp-content/uploads/a.jpg".to_string(),
             width(400),
-            None,
         )
         .await
         .unwrap();
@@ -320,9 +349,7 @@ async fn a_self_hosted_sites_password_is_never_sent() {
     executor.reply(SITE_LOOKUP, Reply::Json(200, site_json(true, true)));
     executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
 
-    let _ = client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
-        .await;
+    let _ = client.fetch(ATOMIC_IMAGE.to_string(), width(400)).await;
 
     assert!(
         executor
@@ -349,11 +376,11 @@ async fn a_private_atomic_image_is_found_through_a_site_lookup_and_remembered() 
     executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
 
     client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
     client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
 
@@ -383,11 +410,11 @@ async fn an_image_photon_refuses_otherwise_loads_as_it_is_and_is_remembered(#[ca
     executor.reply(ATOMIC_IMAGE, Reply::Image("image/jpeg"));
 
     client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
     client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
 
@@ -413,11 +440,11 @@ async fn a_failed_site_lookup_is_tried_again_next_time() {
     executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
 
     client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
     client
-        .fetch(ATOMIC_IMAGE.to_string(), width(400), None)
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
 
@@ -429,15 +456,13 @@ async fn a_caller_that_names_the_site_skips_the_lookup() {
     let (client, executor) = signed_in();
     executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
 
+    let kind = ImageSite::PrivateAtomic {
+        site_id: wp_api::wp_com::WpComSiteId(SITE_ID),
+        site_host: ATOMIC_HOST.to_string(),
+    };
     client
-        .fetch(
-            ATOMIC_IMAGE.to_string(),
-            width(400),
-            Some(ImageSite::PrivateAtomic {
-                site_id: wp_api::wp_com::WpComSiteId(SITE_ID),
-                site_host: ATOMIC_HOST.to_string(),
-            }),
-        )
+        .for_site(example_site(), Some(kind))
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await
         .unwrap();
 
@@ -450,11 +475,8 @@ async fn a_named_site_photon_refuses_is_not_looked_up() {
     executor.reply("https://i0.wp.com/", Reply::Status(403));
 
     let result = client
-        .fetch(
-            ATOMIC_IMAGE.to_string(),
-            width(400),
-            Some(ImageSite::Public),
-        )
+        .for_site(example_site(), Some(ImageSite::Public))
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
         .await;
 
     assert_eq!(
@@ -467,13 +489,8 @@ async fn a_named_site_photon_refuses_is_not_looked_up() {
 const PHOTON_IMAGE: &str = "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1";
 const DIRECT_IMAGE: &str = "https://example.com/a.jpg";
 
-async fn fetch_example(
-    client: &ImageClient,
-    site: Option<ImageSite>,
-) -> Result<ImageData, ImageError> {
-    client
-        .fetch(DIRECT_IMAGE.to_string(), width(400), site)
-        .await
+async fn fetch_example(client: &ImageClient) -> Result<ImageData, ImageError> {
+    client.fetch(DIRECT_IMAGE.to_string(), width(400)).await
 }
 
 #[rstest]
@@ -489,8 +506,8 @@ async fn an_image_photon_cant_load_loads_directly_and_the_next_tries_photon(#[ca
     executor.reply(DIRECT_IMAGE, Reply::Image("image/jpeg"));
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
 
-    fetch_example(&client, None).await.unwrap();
-    fetch_example(&client, None).await.unwrap();
+    fetch_example(&client).await.unwrap();
+    fetch_example(&client).await.unwrap();
 
     assert_eq!(
         executor.sent_urls(),
@@ -505,11 +522,11 @@ async fn images_are_asked_for_in_the_clients_format() {
     executor.reply("https://i0.wp.com/", Reply::Image("image/webp"));
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
 
-    fetch_example(&client, None).await.unwrap();
-    fetch_example(&client.with_format(PhotonFormat::Webp), None)
+    fetch_example(&client).await.unwrap();
+    fetch_example(&client.with_format(PhotonFormat::Webp))
         .await
         .unwrap();
-    fetch_example(&client, None).await.unwrap();
+    fetch_example(&client).await.unwrap();
 
     assert_eq!(
         *executor.accepts.lock().unwrap(),
@@ -522,28 +539,14 @@ async fn images_are_asked_for_in_the_clients_format() {
 }
 
 #[tokio::test]
-async fn an_answer_that_isnt_an_image_is_reported() {
-    let (client, executor) = signed_in();
-    // A private site's login page, answered with 200.
-    executor.reply(
-        "https://i0.wp.com/",
-        Reply::Json(200, serde_json::json!({ "page": "login" })),
-    );
-
-    let result = fetch_example(&client, None).await;
-
-    assert_eq!(result, Err(ImageError::NotAnImage));
-}
-
-#[tokio::test]
 async fn a_missing_image_is_reported_and_its_host_still_uses_photon() {
     let (client, executor) = signed_in();
     executor.reply("https://i0.wp.com/", Reply::Status(404));
     executor.reply(DIRECT_IMAGE, Reply::Status(404));
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
 
-    let result = fetch_example(&client, None).await;
-    fetch_example(&client, None).await.unwrap();
+    let result = fetch_example(&client).await;
+    fetch_example(&client).await.unwrap();
 
     assert_eq!(
         result,
@@ -576,7 +579,6 @@ async fn the_token_is_sent_again_when_a_redirect_dropped_it() {
         .fetch(
             "https://site.files.wordpress.com/a.jpg".to_string(),
             width(400),
-            None,
         )
         .await
         .unwrap();
@@ -605,7 +607,6 @@ async fn the_token_is_never_sent_again_to_a_redirect_that_isnt_a_file(#[case] to
         .fetch(
             "https://site.wordpress.com/wp-content/uploads/a.jpg".to_string(),
             width(400),
-            None,
         )
         .await;
 
@@ -622,7 +623,7 @@ async fn an_api_address_used_as_an_image_is_never_sent_the_token() {
     let api = "https://public-api.wordpress.com/wp/v2/sites/1/posts/2?_method=DELETE";
     executor.reply(api, Reply::Status(404));
 
-    let _ = client.fetch(api.to_string(), width(400), None).await;
+    let _ = client.fetch(api.to_string(), width(400)).await;
 
     assert_eq!(executor.sent(), [sent(api, false)]);
 }
@@ -648,7 +649,6 @@ async fn mshots_is_asked_again_until_the_screenshot_is_ready() {
         .fetch(
             "https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com?w=100".to_string(),
             width(400),
-            None,
         )
         .await
         .unwrap();
@@ -665,7 +665,7 @@ async fn mshots_gives_up_when_the_screenshot_never_arrives() {
         executor.reply(MSHOTS, placeholder());
     }
 
-    let result = client.fetch(MSHOTS.to_string(), width(400), None).await;
+    let result = client.fetch(MSHOTS.to_string(), width(400)).await;
 
     assert_eq!(result, Err(ImageError::ScreenshotNotReady));
     assert_eq!(executor.sent().len(), MSHOTS_RETRY_WAITS.len() + 1);
@@ -677,7 +677,7 @@ async fn an_mshots_gif_without_a_final_url_counts_as_the_placeholder() {
     executor.reply(MSHOTS, Reply::Image("image/gif"));
     executor.reply(MSHOTS, Reply::Image("image/jpeg"));
 
-    let image = client.fetch(MSHOTS.to_string(), width(400), None).await;
+    let image = client.fetch(MSHOTS.to_string(), width(400)).await;
 
     assert_eq!(image.unwrap().format, ImageFileFormat::Jpeg);
 }
@@ -688,8 +688,8 @@ async fn callers_asking_for_the_same_image_share_one_download() {
     let (release, held) = oneshot::channel();
     executor.reply("https://i0.wp.com/", Reply::Hold(held));
 
-    let first = client.fetch("https://example.com/a.jpg".to_string(), width(400), None);
-    let second = client.fetch("https://example.com/a.jpg".to_string(), width(400), None);
+    let first = client.fetch("https://example.com/a.jpg".to_string(), width(400));
+    let second = client.fetch("https://example.com/a.jpg".to_string(), width(400));
     let release = async {
         tokio::task::yield_now().await;
         release.send(()).unwrap();
@@ -707,12 +707,205 @@ async fn giving_up_on_a_download_cancels_its_request() {
     let (_release, held) = oneshot::channel::<()>();
     executor.reply("https://i0.wp.com/", Reply::Hold(held));
 
-    let mut fetch =
-        Box::pin(client.fetch("https://example.com/a.jpg".to_string(), width(400), None));
+    let mut fetch = Box::pin(client.fetch("https://example.com/a.jpg".to_string(), width(400)));
     assert!(futures::poll!(fetch.as_mut()).is_pending());
     drop(fetch);
 
     assert_eq!(executor.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_cached_image_is_loaded_without_a_request() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, _) = cached_in(&folder);
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    let downloaded = client
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
+        .await
+        .unwrap();
+    let cached = client
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
+        .await
+        .unwrap();
+
+    assert_eq!(cached, downloaded);
+    assert_eq!(executor.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn each_size_is_cached_separately() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, _) = cached_in(&folder);
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    for size in [400, 800] {
+        client
+            .fetch("https://example.com/a.jpg".to_string(), width(size))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(executor.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn a_private_atomic_image_in_the_cache_needs_no_lookup_after_a_relaunch() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    executor.reply("https://i0.wp.com/", Reply::Status(403));
+    executor.reply(SITE_LOOKUP, Reply::Json(200, site_json(true, true)));
+    executor.reply(ATOMIC_PROXY, Reply::Image("image/jpeg"));
+    let downloaded = client
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
+        .await
+        .unwrap();
+    // Wait for the cache to finish storing it.
+    cache.size_in_bytes().await.unwrap();
+
+    let (relaunched, executor, _) = cached_in(&folder);
+    let cached = relaunched
+        .fetch(ATOMIC_IMAGE.to_string(), width(400))
+        .await
+        .unwrap();
+
+    assert_eq!(cached, downloaded);
+    assert!(executor.sent().is_empty());
+}
+
+#[tokio::test]
+async fn clearing_a_site_deletes_the_images_fetched_for_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    for _ in 0..3 {
+        executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+    }
+    let site = example_site();
+    let site_images = client.clone().for_site(site.clone(), None);
+
+    site_images
+        .fetch(DIRECT_IMAGE.to_string(), width(400))
+        .await
+        .unwrap();
+    fetch_example(&client).await.unwrap();
+    cache.clear_site(site).await.unwrap();
+    fetch_example(&client).await.unwrap();
+    site_images
+        .fetch(DIRECT_IMAGE.to_string(), width(400))
+        .await
+        .unwrap();
+
+    // The image without a site stayed cached; the site's copy was downloaded again.
+    assert_eq!(executor.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn an_answer_that_isnt_an_image_is_reported_and_not_cached() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    // A private site's login page, answered with 200.
+    executor.reply(
+        "https://i0.wp.com/",
+        Reply::Json(200, serde_json::json!({ "page": "login" })),
+    );
+
+    let result = fetch_example(&client).await;
+
+    assert_eq!(result, Err(ImageError::NotAnImage));
+    assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_download_isnt_cached() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    executor.reply("https://i0.wp.com/", Reply::Status(404));
+    executor.reply("https://example.com/a.jpg", Reply::Status(404));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    let failed = client
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
+        .await;
+    assert_eq!(
+        failed,
+        Err(ImageError::UnexpectedStatus { status_code: 404 })
+    );
+    assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
+
+    client
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
+        .await
+        .unwrap();
+    assert_eq!(executor.sent().len(), 3);
+}
+
+#[rstest]
+#[case::rate_limited(429, false)]
+#[case::internal_error(500, false)]
+#[case::unavailable(503, false)]
+#[case::unusable_answer(400, true)]
+#[case::unreachable_host(404, true)]
+#[tokio::test]
+async fn an_image_loaded_directly_is_cached_unless_photon_failed_for_now(
+    #[case] status: u32,
+    #[case] cached: bool,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    executor.reply("https://i0.wp.com/", Reply::Status(status));
+    executor.reply(DIRECT_IMAGE, Reply::Image("image/jpeg"));
+
+    fetch_example(&client).await.unwrap();
+
+    assert_eq!(cache.size_in_bytes().await.unwrap() > 0, cached);
+}
+
+#[tokio::test]
+async fn accounts_sharing_a_cache_dont_see_each_others_images() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    let other_executor = Arc::new(TestExecutor::default());
+    let other = ImageClient::new(
+        delegate(
+            WpAuthentication::Bearer {
+                token: "another-account".to_string(),
+            },
+            other_executor.clone(),
+        ),
+        cache.clone(),
+    );
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+    other_executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
+
+    fetch_example(&client).await.unwrap();
+    fetch_example(&other).await.unwrap();
+    client.clear_cache().await.unwrap();
+    fetch_example(&other).await.unwrap();
+
+    assert_eq!(other_executor.sent().len(), 1);
+    assert_eq!(cache.size_in_bytes().await.unwrap(), disk_cache::BLOCK_SIZE);
+}
+
+#[tokio::test]
+async fn an_image_still_downloading_when_the_cache_is_cleared_isnt_stored() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    let (release, held) = oneshot::channel();
+    executor.reply("https://i0.wp.com/", Reply::Hold(held));
+
+    let fetch = client.fetch("https://example.com/a.jpg".to_string(), width(400));
+    let clear_then_release = async {
+        while executor.sent().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        cache.clear().await.unwrap();
+        release.send(()).unwrap();
+    };
+    let (result, ()) = futures::join!(fetch, clear_then_release);
+
+    assert!(result.is_ok());
+    assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -725,7 +918,6 @@ async fn cancelling_a_call_cancels_its_request() {
     let fetch = client.fetch_cancellable(
         "https://example.com/a.jpg".to_string(),
         width(400),
-        None,
         cancellation.clone(),
     );
     let cancel = async {
@@ -748,7 +940,6 @@ async fn a_call_cancelled_before_it_starts_sends_nothing() {
         .fetch_cancellable(
             "https://example.com/a.jpg".to_string(),
             width(400),
-            None,
             cancellation,
         )
         .await;
@@ -767,10 +958,9 @@ async fn cancelling_one_caller_keeps_a_shared_download_going() {
     let cancelled = client.fetch_cancellable(
         "https://example.com/a.jpg".to_string(),
         width(400),
-        None,
         cancellation.clone(),
     );
-    let kept = client.fetch("https://example.com/a.jpg".to_string(), width(400), None);
+    let kept = client.fetch("https://example.com/a.jpg".to_string(), width(400));
     let cancel_then_release = async {
         tokio::task::yield_now().await;
         cancellation.cancel();
@@ -790,7 +980,7 @@ async fn a_finished_download_cancels_nothing() {
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
 
     client
-        .fetch("https://example.com/a.jpg".to_string(), width(400), None)
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
         .await
         .unwrap();
 
@@ -814,7 +1004,7 @@ async fn failures_are_reported(
     executor.reply("https://i0.wp.com/", reply);
 
     let result = client
-        .fetch("https://example.com/a.jpg".to_string(), width(400), None)
+        .fetch("https://example.com/a.jpg".to_string(), width(400))
         .await;
 
     assert_eq!(result, expected);
