@@ -24,7 +24,7 @@ const WALKS: usize = 3;
 const LIKED_COMMENT: CommentId = CommentId(451572);
 
 /// A client with no token, for what the Reader shows signed out.
-fn signed_out_client(ctx: &TestContext) -> WpComApiClient {
+pub(crate) fn signed_out_client(ctx: &TestContext) -> WpComApiClient {
     WpComApiClient::new(WpApiClientDelegate {
         auth_provider: WpAuthenticationProvider::none().into(),
         ..ctx.delegate.clone()
@@ -32,7 +32,10 @@ fn signed_out_client(ctx: &TestContext) -> WpComApiClient {
 }
 
 /// Passes when the request failed with this WordPress.com error code.
-fn expect_error_code<T>(result: Result<T, WpApiError>, code: &str) -> Result<(), Failed> {
+pub(crate) fn expect_error_code<T>(
+    result: Result<T, WpApiError>,
+    code: &str,
+) -> Result<(), Failed> {
     match result {
         Err(WpApiError::WpError { error_code, .. })
             if error_code == WpErrorCode::CustomError(code.to_string()) =>
