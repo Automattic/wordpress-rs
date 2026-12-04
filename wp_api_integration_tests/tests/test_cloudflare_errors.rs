@@ -15,6 +15,7 @@ use wp_api::{
     middleware::{RetryAfterMiddleware, WpApiMiddleware},
     parsed_url::ParsedUrl,
     request::endpoint::WpEndpointUrl,
+    resolved_url::ResolvedUrl,
 };
 use wp_api_integration_tests::prelude::*;
 
@@ -450,8 +451,9 @@ async fn other_errors_from_the_site_are_unchanged(#[case] file_name: &str, #[cas
 struct FixedUrlResolver(Arc<ParsedUrl>);
 
 impl ApiUrlResolver for FixedUrlResolver {
-    fn resolve(&self, _: String, _: Vec<String>) -> Arc<ParsedUrl> {
-        self.0.clone()
+    fn resolve(&self, namespace: String, endpoint_segments: Vec<String>) -> Arc<ResolvedUrl> {
+        let route_path = self.route_path(namespace, endpoint_segments.join("/"));
+        ResolvedUrl::new(self.0.clone(), route_path)
     }
 
     fn route_path(&self, namespace: String, endpoint_path: String) -> String {

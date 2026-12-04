@@ -1,6 +1,7 @@
 use crate::{
     parsed_url::ParsedUrl,
     request::endpoint::{ApiUrlResolver, AsNamespace, WpNamespace},
+    resolved_url::ResolvedUrl,
     wp_com::WpComBaseUrl,
 };
 use std::sync::Arc;
@@ -71,7 +72,7 @@ impl WpComDotOrgApiUrlResolver {
 
 #[uniffi::export]
 impl ApiUrlResolver for WpComDotOrgApiUrlResolver {
-    fn resolve(&self, namespace: String, endpoint_segments: Vec<String>) -> Arc<ParsedUrl> {
+    fn resolve(&self, namespace: String, endpoint_segments: Vec<String>) -> Arc<ResolvedUrl> {
         {
             if !WpNamespace::iter().any(|n| n.namespace_value() == namespace) {
                 panic!(
@@ -82,6 +83,14 @@ impl ApiUrlResolver for WpComDotOrgApiUrlResolver {
             }
         }
 
+        // The editor preloads by the route without `sites/{id}`, which it only
+        // inserts after the preload lookup.
+        let preload_path = format!(
+            "{}/{}",
+            namespace.trim_end_matches('/'),
+            endpoint_segments.join("/")
+        );
+
         // The API root endpoint needs special handling for WordPress.com
         if namespace == WpNamespace::None.namespace_value() && endpoint_segments.is_empty() {
             let url_string = format!(
@@ -90,18 +99,15 @@ impl ApiUrlResolver for WpComDotOrgApiUrlResolver {
             );
             let parsed_url =
                 ParsedUrl::parse(&url_string).expect("WordPress.com API root URL is valid");
-            return Arc::new(parsed_url);
+            return ResolvedUrl::new(Arc::new(parsed_url), preload_path);
         }
 
-        Arc::new(
-            self.base_url
-                .by_extending_and_splitting_by_forward_slash(
-                    vec![namespace, "sites".to_string(), self.site_id.to_string()]
-                        .into_iter()
-                        .chain(endpoint_segments),
-                )
-                .into(),
-        )
+        let url = self.base_url.by_extending_and_splitting_by_forward_slash(
+            vec![namespace, "sites".to_string(), self.site_id.to_string()]
+                .into_iter()
+                .chain(endpoint_segments),
+        );
+        ResolvedUrl::new(Arc::new(ParsedUrl::new(url)), preload_path)
     }
 
     fn route_path(&self, namespace: String, endpoint_path: String) -> String {
@@ -134,7 +140,7 @@ impl Default for WpComApiClientInternalUrlResolver {
 }
 
 impl ApiUrlResolver for WpComApiClientInternalUrlResolver {
-    fn resolve(&self, namespace: String, endpoint_segments: Vec<String>) -> Arc<ParsedUrl> {
+    fn resolve(&self, namespace: String, endpoint_segments: Vec<String>) -> Arc<ResolvedUrl> {
         {
             if WpNamespace::iter().any(|n| n.namespace_value() == namespace) {
                 panic!(
@@ -142,13 +148,11 @@ impl ApiUrlResolver for WpComApiClientInternalUrlResolver {
                 );
             }
         }
-        Arc::new(
-            self.base_url
-                .by_extending_and_splitting_by_forward_slash(
-                    vec![namespace].into_iter().chain(endpoint_segments),
-                )
-                .into(),
-        )
+        let route_path = self.route_path(namespace.clone(), endpoint_segments.join("/"));
+        let url = self.base_url.by_extending_and_splitting_by_forward_slash(
+            vec![namespace].into_iter().chain(endpoint_segments),
+        );
+        ResolvedUrl::new(Arc::new(ParsedUrl::new(url)), route_path)
     }
 
     fn route_path(&self, namespace: String, endpoint_path: String) -> String {
@@ -164,6 +168,7 @@ impl ApiUrlResolver for WpComApiClientInternalUrlResolver {
 pub(crate) mod tests {
     use super::*;
     use crate::{
+        parsed_url::QueryPair,
         request::endpoint::ApiEndpointUrl,
         wp_com::{
             WpComNamespace,
@@ -237,5 +242,26 @@ pub(crate) mod tests {
                 .url(),
             expected_url
         );
+    }
+
+    /// The editor looks up preloads before it adds `sites/{id}/` to a path, so
+    /// the key leaves the site out.
+    #[rstest]
+    #[case::endpoint("/wp/v2", vec!["types".to_string()], "/wp/v2/types?context=view")]
+    #[case::api_root("", vec![], "/?context=view")]
+    fn wp_com_dot_org_canonical_route_key_has_no_site(
+        #[case] namespace: &str,
+        #[case] endpoint_segments: Vec<String>,
+        #[case] expected_key: &str,
+    ) {
+        let resolver = WpComDotOrgApiUrlResolver::new("123".to_string(), WpComBaseUrl::Production);
+        let resolved = resolver
+            .resolve(namespace.to_string(), endpoint_segments)
+            .by_appending_query_pairs(vec![QueryPair {
+                name: "context".to_string(),
+                value: "view".to_string(),
+            }])
+            .expect("no reserved names");
+        assert_eq!(resolved.canonical_route_key(), expected_key);
     }
 }

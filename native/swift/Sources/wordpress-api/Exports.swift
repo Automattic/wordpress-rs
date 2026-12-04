@@ -12,6 +12,7 @@ public typealias InvalidSslErrorReason = WordPressAPIInternal.InvalidSslErrorRea
 public typealias ParsedUrl = WordPressAPIInternal.ParsedUrl
 public typealias QueryPair = WordPressAPIInternal.QueryPair
 public typealias QueryPairError = WordPressAPIInternal.QueryPairError
+public typealias ResolvedUrl = WordPressAPIInternal.ResolvedUrl
 public typealias WpUuid = WordPressAPIInternal.WpUuid
 public typealias WpNetworkRequest = WordPressAPIInternal.WpNetworkRequest
 public typealias WpNetworkResponse = WordPressAPIInternal.WpNetworkResponse
