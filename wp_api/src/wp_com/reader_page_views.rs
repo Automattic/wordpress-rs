@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 /// The page a view in the Reader is counted as coming from. The pixel doesn't count a view sent
 /// without it as the `Referer`.
-pub const READER_PAGE_VIEW_REFERRER: &str = "https://wordpress.com/";
+const READER_PAGE_VIEW_REFERRER: &str = "https://wordpress.com/";
 
 const PIXEL_URL: &str = "https://pixel.wp.com/g.gif";
 
@@ -120,7 +120,7 @@ pub fn reader_page_view_request(view: ReaderPageView) -> Option<Arc<WpNetworkReq
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::request::NetworkRequestAccessor;
+    use crate::request::{NetworkRequestAccessor, user_agent::default_user_agent};
 
     const USER_AGENT_OF_AN_APP: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 wp-iphone/26.4";
 
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn test_a_view_isnt_sent_with_a_user_agent_stats_dont_count() {
-        let library = crate::request::user_agent::default_user_agent("URLSession");
+        let library = default_user_agent("URLSession");
         for user_agent in [
             "",
             "   ",

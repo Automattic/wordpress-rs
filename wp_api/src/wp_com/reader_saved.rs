@@ -397,8 +397,7 @@ impl ReaderPostSaveIdentity {
     /// Whether the post is a feed item rather than a post of a WordPress.com or Jetpack site: one
     /// the API says is external, or one with no post ID (`0`) and a feed item ID. The API sends the
     /// second kind for a feed whose site it no longer serves, with `is_external: false` and the
-    /// site's ID. Such a post is read, marked as seen and saved by its feed item, and can't be
-    /// liked or have its comments followed.
+    /// site's ID. Such a post is marked as seen by its feed and feed item IDs.
     pub fn is_feed_item(&self) -> bool {
         self.is_external || (self.id == 0 && self.nonzero_feed_item_id().is_some())
     }
