@@ -53,7 +53,7 @@ pub struct ReaderSeenFeedItemsParams {
 pub struct ReaderSeenResponse {
     /// Whether the posts were marked. Marking a post that's already in that state is `true` too.
     /// Marking as seen is `false` for posts of a site or feed the user neither follows nor
-    /// belongs to.
+    /// belongs to, unless it's a P2.
     pub status: bool,
 }
 
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn test_the_answer() {
-        // Marking as seen sends a message as well, and marking as unseen doesn't.
+        // Marking a site's posts as seen sends a message as well.
         let seen: ReaderSeenResponse = serde_json::from_value(
             json!({ "status": true, "message": "Feed items marked as seen." }),
         )

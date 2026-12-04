@@ -240,12 +240,15 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
 
                     // The site's own comments don't.
                     let from_site = page(None).await?;
-                    if from_site
-                        .comments
-                        .iter()
-                        .any(|comment| comment.like_count.is_some())
+                    if from_site.comments.is_empty()
+                        || from_site
+                            .comments
+                            .iter()
+                            .any(|comment| comment.like_count.is_some())
                     {
-                        return Err("Without `force=wpcom`, a comment had likes".into());
+                        return Err(
+                            "Without `force=wpcom`, the comments should have no likes".into()
+                        );
                     }
                     Ok(())
                 })

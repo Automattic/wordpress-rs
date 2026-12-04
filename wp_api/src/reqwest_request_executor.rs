@@ -520,16 +520,19 @@ mod tests {
         );
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("the request arrives");
-            let mut received = [0; 4096];
-            let read = socket
-                .read(&mut received)
-                .await
-                .expect("the request is read");
+            // Read until the end of the headers, which can arrive in more than one piece.
+            let mut received = Vec::new();
+            while !received.windows(4).any(|end| end == b"\r\n\r\n") {
+                let mut piece = [0; 4096];
+                let read = socket.read(&mut piece).await.expect("the request is read");
+                assert!(read > 0, "the connection closed before the headers ended");
+                received.extend_from_slice(&piece[..read]);
+            }
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .expect("the answer is sent");
-            String::from_utf8_lossy(&received[..read]).into_owned()
+            String::from_utf8_lossy(&received).into_owned()
         });
 
         let request = WpNetworkRequest {

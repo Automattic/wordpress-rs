@@ -226,7 +226,7 @@ pub struct ReaderUnreadableComment {
 
 /// A comment on a post.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(try_from = "RawReaderComment")]
+#[serde(from = "RawReaderComment")]
 pub struct ReaderComment {
     /// The comment's ID, which is only unique within its site.
     pub id: CommentId,
@@ -273,7 +273,7 @@ pub struct ReaderComment {
     pub can_moderate: Option<bool>,
 }
 
-/// Who wrote a [`ReaderComment`].
+/// Who wrote a [`ReaderComment`]. A text field the API sends empty is `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderCommentAuthor {
     /// The author's user ID on the comment's site. On a WordPress.com site it's their WordPress.com
@@ -318,13 +318,8 @@ pub struct ReaderCommentAuthor {
     #[uniffi(default = None)]
     pub avatar_url: Option<String>,
     /// The author's Gravatar profile.
-    #[serde(
-        rename = "profile_URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    #[uniffi(default = None)]
-    pub profile_url: Option<String>,
+    #[serde(rename = "profile_URL")]
+    pub profile_url: String,
     /// The author's main site. Only some authors with an account have one.
     #[serde(
         rename = "site_ID",
@@ -428,11 +423,9 @@ struct RawReference<T> {
     id: Option<T>,
 }
 
-impl TryFrom<RawReaderComment> for ReaderComment {
-    type Error = String;
-
-    fn try_from(raw: RawReaderComment) -> Result<Self, Self::Error> {
-        Ok(Self {
+impl From<RawReaderComment> for ReaderComment {
+    fn from(raw: RawReaderComment) -> Self {
+        Self {
             id: raw.id,
             post_id: raw.post.and_then(|post| post.id),
             parent_id: raw.parent.and_then(|parent| parent.id),
@@ -459,7 +452,7 @@ impl TryFrom<RawReaderComment> for ReaderComment {
             i_like: raw.i_like,
             i_replied: raw.i_replied,
             can_moderate: raw.can_moderate,
-        })
+        }
     }
 }
 
@@ -786,6 +779,7 @@ mod tests {
                 "name": "Example",
                 "URL": "",
                 "avatar_URL": "",
+                "profile_URL": "https://gravatar.com/example",
                 "ip_address": false,
                 "site_ID": -1,
                 "site_visible": 0,
