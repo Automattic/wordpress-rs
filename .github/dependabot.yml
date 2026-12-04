@@ -12,6 +12,11 @@ updates:
     ignore:
       # Keep compatibility with Apple's system SQLite on iOS 18.
       - dependency-name: "rusqlite"
+    # One pull request a week instead of one per crate: every pull request and
+    # every merge runs the full CI pipeline, including all the Apple builds.
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
 
   - package-ecosystem: "swift"
     directory: "/" # Location of package manifests
