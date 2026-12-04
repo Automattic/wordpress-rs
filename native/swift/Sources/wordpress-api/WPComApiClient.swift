@@ -98,9 +98,24 @@ public final class WPComApiClient: Sendable {
         internalClient.readerSaved()
     }
 
+    /// Marks posts as seen or unseen. Needs an account.
+    public var readerSeen: ReaderSeenRequestExecutor {
+        internalClient.readerSeen()
+    }
+
+    /// The sites the user blocked, and blocking and unblocking one. Needs an account.
+    public var readerBlocks: ReaderBlocksRequestExecutor {
+        internalClient.readerBlocks()
+    }
+
     /// The users who liked a post or a comment, and liking and unliking one.
     public var readerLikes: ReaderLikesRequestExecutor {
         internalClient.readerLikes()
+    }
+
+    /// A post's comments, writing one, and the user's subscription to them.
+    public var readerComments: ReaderCommentsRequestExecutor {
+        internalClient.readerComments()
     }
 
     /// Creates the account's saved Reader posts service. Prefer it over `readerSaved` for anything a
