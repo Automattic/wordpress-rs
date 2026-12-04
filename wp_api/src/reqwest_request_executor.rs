@@ -65,8 +65,8 @@ impl ReqwestRequestExecutor {
         wp_request: Arc<WpNetworkRequest>,
     ) -> Result<WpNetworkResponse, reqwest::Error> {
         let mut request_header_map = wp_request.header_map().to_header_map();
-        // A request that names its own `User-Agent` keeps it: a Reader page view is sent with the
-        // app's, and isn't counted with the library's.
+        // A request that sets its own `User-Agent` keeps it. A Reader page view is sent with the
+        // app's, because a site's stats don't count a view sent with the library's.
         request_header_map
             .entry(http::header::USER_AGENT)
             .or_insert_with(user_agent::reqwest::user_agent_for_reqwest_request_executor);
@@ -506,8 +506,7 @@ mod tests {
         assert!(error_message.contains("token=REDACTED"), "{error_message}");
     }
 
-    /// The `User-Agent` lines a request arrived with, read from the request as a loopback server
-    /// got it.
+    /// Sends `request` to a loopback server and returns the `User-Agent` values it arrived with.
     async fn user_agents_sent_with(request: WpNetworkRequest) -> Vec<String> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

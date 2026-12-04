@@ -98,12 +98,12 @@ public final class WPComApiClient: Sendable {
         internalClient.readerSaved()
     }
 
-    /// Marks posts as seen or unseen. Needs an account.
+    /// Marks posts as seen or unseen. Needs a signed-in user.
     public var readerSeen: ReaderSeenRequestExecutor {
         internalClient.readerSeen()
     }
 
-    /// The sites the user blocked, and blocking and unblocking one. Needs an account.
+    /// The sites the user blocked, and blocking or unblocking one. Needs a signed-in user.
     public var readerBlocks: ReaderBlocksRequestExecutor {
         internalClient.readerBlocks()
     }
@@ -113,7 +113,7 @@ public final class WPComApiClient: Sendable {
         internalClient.readerLikes()
     }
 
-    /// A post's comments, writing one, and the user's subscription to them.
+    /// A post's comments, writing a comment, and the user's subscription to a post's comments.
     public var readerComments: ReaderCommentsRequestExecutor {
         internalClient.readerComments()
     }

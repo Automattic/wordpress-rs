@@ -7,7 +7,7 @@ use crate::{
 };
 use wp_derive_request_builder::WpDerivedRequest;
 
-// Every request here needs an account.
+// Every request here needs a signed-in user.
 #[derive(WpDerivedRequest)]
 enum ReaderSeenRequest {
     // Marks posts of a WordPress.com or Jetpack site as seen.

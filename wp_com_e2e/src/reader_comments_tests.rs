@@ -72,7 +72,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // Signed out, a flat list by offset, oldest first, until a page is empty.
+                    // Signed out: page through a flat list by offset, oldest first, until a page is
+                    // empty.
                     let client = signed_out_client(&ctx);
                     let mut ids = Vec::new();
                     let mut found = 0;
@@ -258,7 +259,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // Either answer is fine for a post the account may or may not follow.
+                    // Either answer is fine: the account may or may not be subscribed to this post's
+                    // comments.
                     ctx.client
                         .reader_comments()
                         .subscription(&SITE, &POST)

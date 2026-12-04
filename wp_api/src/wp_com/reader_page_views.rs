@@ -1,9 +1,9 @@
 //! Counting a view of a post read in the Reader.
 //!
-//! Fetching a post through the API counts nothing. A site's stats count a view in the Reader only
-//! when the app asks for WordPress.com's tracking pixel, which is what [`ReaderPageView::request`]
-//! builds. It isn't an API request: it goes to another host, carries no authentication, and is
-//! sent with the app's `User-Agent` in place of the library's.
+//! Fetching a post through the API doesn't count as a view. A site's stats count a Reader view
+//! only when the app requests WordPress.com's tracking pixel, which [`ReaderPageView::request`]
+//! builds. That's not an API request: it goes to a different host, carries no authentication, and
+//! is sent with the app's `User-Agent` instead of the library's.
 
 use crate::{
     posts::PostId,
@@ -18,39 +18,40 @@ use std::sync::Arc;
 use url::Url;
 use uuid::Uuid;
 
-/// The page a view in the Reader is counted as coming from. The pixel doesn't count a view sent
-/// without it as the `Referer`.
+/// The page a Reader view is counted as coming from. The pixel doesn't count a view without it as
+/// the `Referer`.
 const READER_PAGE_VIEW_REFERRER: &str = "https://wordpress.com/";
 
 const PIXEL_URL: &str = "https://pixel.wp.com/g.gif";
 
 /// A view of a post in the Reader, to count in its site's stats.
 ///
-/// Only a post of a WordPress.com or Jetpack site has stats to count it in. An RSS post has none.
+/// Only posts from WordPress.com or Jetpack sites have stats to count views in; RSS posts don't.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ReaderPageView {
     pub site_id: WpComSiteId,
     pub post_id: PostId,
     /// The site's URL. Its host is sent with the view.
     pub site_url: String,
-    /// Whether the site is private. The view is then marked as one by a reader allowed to see it.
+    /// Whether the site is private. If so, the view is marked as coming from a reader allowed to
+    /// see it.
     pub site_is_private: bool,
-    /// The `User-Agent` the view is sent with: the one the app's web view sends, which the
-    /// WordPress apps follow with their own name, as in `… Mobile/15E148 wp-iphone/26.4`.
+    /// The `User-Agent` to send the view with: the one the app's web view sends, followed by the
+    /// app's name, as the WordPress apps do (`… Mobile/15E148 wp-iphone/26.4`).
     ///
-    /// It can't be the library's own, or blank: see [`reader_page_view_user_agent_counts`].
+    /// It can't be blank or the library's own: see [`reader_page_view_user_agent_counts`].
     pub user_agent: String,
 }
 
-/// Whether a site's stats count a view sent with this `User-Agent`: it isn't blank, it can be
-/// sent as a header, and it doesn't have `wordpress` in it.
+/// Whether a site's stats count a view sent with this `User-Agent`: it isn't blank, it's a valid
+/// header value, and it doesn't contain `wordpress`.
 ///
-/// Stats drop a view whose `User-Agent` has `wordpress` in it, which is how a WordPress site's
-/// own requests name themselves, and how this library names itself in every API request. The
-/// pixel answers such a view with 200 all the same, so nothing but the site's stats shows that it
-/// wasn't counted. Seen on 2026-11-19: views sent with `wordpress-rs/…` at the start or the end
-/// of the `User-Agent` never showed in the site's stats, and the same views sent as `wp-rs/…`,
-/// or with the `User-Agent` of a web view or of `URLSession`, showed within a minute.
+/// Stats drop views whose `User-Agent` contains `wordpress`, which is how WordPress sites identify
+/// their own requests, and how this library identifies itself in every API request. The pixel
+/// still answers 200, so only the site's stats show that the view wasn't counted. Tested on
+/// 2026-11-19: views sent with `wordpress-rs/…` at the start or end of the `User-Agent` never
+/// showed up in the site's stats, while the same views sent with `wp-rs/…`, or with a web view's
+/// or `URLSession`'s `User-Agent`, showed up within a minute.
 #[uniffi::export]
 pub fn reader_page_view_user_agent_counts(user_agent: &str) -> bool {
     user_agent_header(user_agent).is_some()
@@ -66,7 +67,7 @@ fn user_agent_header(user_agent: &str) -> Option<HeaderValue> {
 
 impl ReaderPageView {
     /// The request that counts the view, or `None` if [`Self::site_url`] has no host or
-    /// [`Self::user_agent`] is one a view isn't counted with.
+    /// [`Self::user_agent`] is one that isn't counted.
     pub fn request(&self) -> Option<WpNetworkRequest> {
         // A number that differs each time, so the request is never answered from a cache.
         let nonce = Uuid::new_v4().as_u128() as u32;
@@ -96,7 +97,7 @@ impl ReaderPageView {
         }
         let mut headers = HeaderMap::new();
         headers.insert(REFERER, HeaderValue::from_static(READER_PAGE_VIEW_REFERRER));
-        // The executor sends this in place of the library's own `User-Agent`.
+        // The executor sends this instead of the library's own `User-Agent`.
         headers.insert(USER_AGENT, user_agent);
         Some(WpNetworkRequest {
             uuid: Uuid::new_v4().into(),
@@ -110,8 +111,8 @@ impl ReaderPageView {
 }
 
 /// The request that counts a view of a post in the Reader, or `None` if the site's URL has no
-/// host or the view's `User-Agent` is one a view isn't counted with. Send it with the app's
-/// request executor.
+/// host or the view's `User-Agent` isn't one that's counted. Send it with the app's request
+/// executor.
 #[uniffi::export]
 pub fn reader_page_view_request(view: ReaderPageView) -> Option<Arc<WpNetworkRequest>> {
     view.request().map(Arc::new)

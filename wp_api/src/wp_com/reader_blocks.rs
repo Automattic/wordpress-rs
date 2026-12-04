@@ -1,6 +1,6 @@
-//! Blocked sites: sites whose posts the user doesn't want the Reader to show.
+//! Blocked sites: sites whose posts the user doesn't want to see in the Reader.
 //!
-//! A block belongs to the account. The Reader's streams leave out a blocked site's posts.
+//! Blocks belong to the account. The Reader's streams leave out a blocked site's posts.
 
 use crate::{
     url_query::{
@@ -11,15 +11,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use wp_derive::WpDeriveParamsField;
 
-/// The answer to blocking or unblocking a site.
+/// The response to blocking or unblocking a site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderBlockSiteResponse {
-    /// Whether the block changed. `false`, still with a 200, when the site was already in the
-    /// state asked for, when the server can't find the site, and for a site that can't be
-    /// blocked.
+    /// Whether anything changed. `false` (still with a 200) when the site was already blocked or
+    /// unblocked, when the server can't find the site, and for a site that can't be blocked.
     pub success: bool,
-    /// Whether the change followed or unfollowed the site: blocking a followed site unfollows it,
-    /// and unblocking a site the user followed when they blocked it follows it again.
+    /// Whether this followed or unfollowed the site: blocking a site the user follows unfollows
+    /// it, and unblocking a site the user followed before blocking it follows it again.
     #[serde(rename = "modified_sub")]
     pub follow_changed: bool,
 }
@@ -31,21 +30,21 @@ pub struct ReaderBlockedSitesParams {
     /// The page to return, from 1.
     #[uniffi(default = None)]
     pub page: Option<u32>,
-    /// How many sites a page has. The API's default is 100.
+    /// How many sites per page. The API's default is 100.
     #[uniffi(default = None)]
     pub per_page: Option<u32>,
 }
 
 /// A page of the sites the user blocked.
 ///
-/// A page can have fewer sites than `per_page` without being the last: a blocked site the server
-/// can no longer find is left out of its page.
+/// A page can have fewer than `per_page` sites without being the last: blocked sites the server
+/// can no longer find are left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderBlockedSitesResponse {
     pub sites: Vec<ReaderBlockedSite>,
-    /// The page this is, from 1.
+    /// This page's number, from 1.
     pub page: u64,
-    /// How many sites this page has.
+    /// How many sites are on this page.
     pub count: u64,
 }
 
@@ -54,7 +53,7 @@ pub struct ReaderBlockedSitesResponse {
 pub struct ReaderBlockedSite {
     #[serde(rename = "ID")]
     pub id: WpComSiteId,
-    /// Can be empty.
+    /// The site's name. Can be empty.
     pub name: String,
     #[serde(rename = "URL")]
     pub url: String,

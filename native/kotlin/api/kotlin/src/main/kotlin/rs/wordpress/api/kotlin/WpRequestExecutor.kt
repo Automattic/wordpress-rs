@@ -214,8 +214,8 @@ class WpRequestExecutor @JvmOverloads constructor(
             }
         }
         requestBuilder.headers(headers.build())
-        // A request that names its own User-Agent keeps it. A Reader page view is sent with the
-        // app's, and a site's stats don't count one sent with the library's.
+        // A request that sets its own User-Agent keeps it. A Reader page view is sent with the
+        // app's, because a site's stats don't count a view sent with the library's.
         val namesItsOwn = headerMap.toMap().keys.any { it.equals(USER_AGENT_HEADER_NAME, ignoreCase = true) }
         if (!namesItsOwn) {
             // header(), not addHeader(), so that there is only ever one User-Agent.

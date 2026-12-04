@@ -1,4 +1,4 @@
-//! The Reader's write endpoints against the live API. Each trial puts back what it changed.
+//! The Reader's write endpoints, against the live API. Each trial restores what it changed.
 
 use libtest_mimic::{Failed, Trial};
 use std::sync::Arc;
@@ -35,7 +35,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .map_err(|e| e.to_string());
                     settle_after_a_block().await;
                     let listed = read_back(async || is_blocked(&ctx).await, |listed| *listed).await;
-                    // Whatever happened, the site ends unblocked.
+                    // Whatever happened, unblock the site.
                     let unblocked = ctx
                         .client
                         .reader_blocks()
@@ -53,7 +53,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     {
                         return Err("Unblocking the site should take it off the list".into());
                     }
-                    // Unblocking a site that isn't blocked changes nothing, and says so.
+                    // Unblocking a site that isn't blocked changes nothing, and reports that.
                     let again = ctx
                         .client
                         .reader_blocks()
@@ -74,8 +74,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 let _follows = reading(&ctx.locks.follows);
                 let _seen = alone(&ctx.locks.seen);
                 ctx.runtime.block_on(async {
-                    // The newest followed post that has a seen state. An account that follows
-                    // nothing has none, and then there's nothing to try.
+                    // The newest followed post with a seen state. If the account follows nothing,
+                    // there's none, and nothing to test.
                     let Some(post) = seen_posts(&ctx).await?.into_iter().next() else {
                         return Ok(());
                     };
@@ -83,7 +83,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
 
                     let flipped = mark(&ctx, &post, !was).await;
                     let after = seen_state(&ctx, &post, Some(!was)).await;
-                    // Whatever happened, the post ends as it was.
+                    // Whatever happened, put the post back as it was.
                     mark(&ctx, &post, was).await?;
 
                     flipped?;
@@ -100,13 +100,13 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
     ]
 }
 
-/// How long a trial waits after a block or an unblock before it reads the list of blocked sites.
+/// How long a trial waits after a block or unblock before reading the list of blocked sites.
 ///
-/// The server keeps its answer to the list, for each page and page size, until the next block or
-/// unblock clears it. Once, in a parallel run, the list still had a site 14 minutes after it was
-/// unblocked, and another unblock cleared it. Measured since, a read on its way while the server
-/// takes an unblock leaves it stale like that, and a read that starts after the unblock is
-/// answered doesn't; what overlapped the unblock in that run wasn't found, so the wait stays.
+/// The server caches the list, per page and page size, until the next block or unblock clears it.
+/// Once, in a parallel run, the list still had a site 14 minutes after it was unblocked, until
+/// another unblock cleared it. Measured since: a read in flight while the server processes an
+/// unblock leaves the list stale like that, and a read that starts after the unblock is answered
+/// doesn't. What overlapped the unblock in that run wasn't found, so the wait stays.
 async fn settle_after_a_block() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 }
@@ -146,8 +146,7 @@ async fn seen_posts(ctx: &TestContext) -> Result<Vec<ReaderPost>, Failed> {
         .collect())
 }
 
-/// A post's seen state, as the server answers, read back until it's `expected` (see
-/// [`read_back`]).
+/// A post's seen state on the server, read back until it's `expected` (see [`read_back`]).
 async fn seen_state(
     ctx: &TestContext,
     post: &ReaderPost,
@@ -166,12 +165,12 @@ async fn seen_state(
     .await
 }
 
-/// Marks a post as seen or unseen, by its site and post IDs, or by its feed's for an RSS post.
+/// Marks a post as seen or unseen: by its site and post IDs, or by its feed IDs for an RSS post.
 async fn mark(ctx: &TestContext, post: &ReaderPost, seen: bool) -> Result<(), Failed> {
     let source = ReaderSeenSource::Ios;
     let seen_api = ctx.client.reader_seen();
     let identity = &post.identity;
-    // Each request has its own response type around the same answer.
+    // Each request has its own response type wrapping the same answer.
     let marked = if identity.is_feed_item() {
         let params = ReaderSeenFeedItemsParams {
             feed_id: identity.feed_id.ok_or("An RSS post has no feed ID")?,

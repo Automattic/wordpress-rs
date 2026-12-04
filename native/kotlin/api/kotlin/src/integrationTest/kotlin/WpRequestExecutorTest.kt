@@ -851,8 +851,8 @@ class WpRequestExecutorTest {
     }
 
     /**
-     * A Reader page view is sent with the app's `User-Agent`: a site's stats don't count a view sent
-     * with the library's.
+     * A Reader page view is sent with the app's `User-Agent`, because a site's stats don't count a
+     * view sent with the library's.
      */
     @Test
     fun `a request that names its own User-Agent is sent with only that one`() = runTest {
@@ -869,8 +869,8 @@ class WpRequestExecutorTest {
                 )
             )
         )
-        // Header names reach the executor in lower case, so this also covers a name in another case
-        // than `User-Agent`.
+        // Header names reach the executor in lower case, so this also checks that the name is matched
+        // regardless of case.
         assertEquals(listOf(appUserAgent), pageView.headerMap().toMap()["user-agent"])
 
         // The view goes to WordPress.com's pixel; send it to the mock server instead.
