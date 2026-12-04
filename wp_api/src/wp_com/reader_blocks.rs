@@ -6,18 +6,22 @@ use crate::{
     url_query::{
         AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
     },
-    wp_com::{WpComSiteId, reader_saved::deserialize_optional_text},
+    wp_com::WpComSiteId,
 };
 use serde::{Deserialize, Serialize};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::deserialize_u64_or_string_or_none;
 
 /// The answer to blocking or unblocking a site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderBlockSiteResponse {
-    /// Whether the block changed. `false` when the site was already in the state asked for, such
-    /// as unblocking a site that isn't blocked, which is still a 200.
+    /// Whether the block changed. `false`, still with a 200, when the site was already in the
+    /// state asked for, when the server can't find the site, and for a site that can't be
+    /// blocked.
     pub success: bool,
+    /// Whether the change followed or unfollowed the site: blocking a followed site unfollows it,
+    /// and unblocking a site the user followed when they blocked it follows it again.
+    #[serde(rename = "modified_sub")]
+    pub follow_changed: bool,
 }
 
 /// Query parameters for the list of blocked sites.
@@ -33,17 +37,16 @@ pub struct ReaderBlockedSitesParams {
 }
 
 /// A page of the sites the user blocked.
+///
+/// A page can have fewer sites than `per_page` without being the last: a blocked site the server
+/// can no longer find is left out of its page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderBlockedSitesResponse {
     pub sites: Vec<ReaderBlockedSite>,
     /// The page this is, from 1.
-    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
-    #[uniffi(default = None)]
-    pub page: Option<u64>,
+    pub page: u64,
     /// How many sites this page has.
-    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
-    #[uniffi(default = None)]
-    pub count: Option<u64>,
+    pub count: u64,
 }
 
 /// A site the user blocked.
@@ -51,16 +54,10 @@ pub struct ReaderBlockedSitesResponse {
 pub struct ReaderBlockedSite {
     #[serde(rename = "ID")]
     pub id: WpComSiteId,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    #[uniffi(default = None)]
-    pub name: Option<String>,
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    #[uniffi(default = None)]
-    pub url: Option<String>,
+    /// Can be empty.
+    pub name: String,
+    #[serde(rename = "URL")]
+    pub url: String,
 }
 
 #[cfg(test)]
@@ -71,11 +68,13 @@ mod tests {
     #[test]
     fn test_the_answer_to_a_block() {
         let changed: ReaderBlockSiteResponse =
-            serde_json::from_value(json!({ "success": true, "modified_sub": true })).unwrap();
+            serde_json::from_value(json!({ "success": true, "modified_sub": true }))
+                .expect("a block that unfollowed the site");
         let unchanged: ReaderBlockSiteResponse =
-            serde_json::from_value(json!({ "success": false, "modified_sub": false })).unwrap();
-        assert!(changed.success);
-        assert!(!unchanged.success);
+            serde_json::from_value(json!({ "success": false, "modified_sub": false }))
+                .expect("a block that changed nothing");
+        assert!(changed.success && changed.follow_changed);
+        assert!(!unchanged.success && !unchanged.follow_changed);
     }
 
     #[test]
@@ -85,13 +84,14 @@ mod tests {
             "page": 1,
             "count": 1,
         }))
-        .unwrap();
+        .expect("a page with a site");
         assert_eq!(page.sites[0].id, WpComSiteId(123));
-        assert_eq!(page.sites[0].name.as_deref(), Some("A site"));
-        assert_eq!(page.count, Some(1));
+        assert_eq!(page.sites[0].name, "A site");
+        assert_eq!(page.count, 1);
 
         let none: ReaderBlockedSitesResponse =
-            serde_json::from_value(json!({ "sites": [], "page": 1, "count": 0 })).unwrap();
+            serde_json::from_value(json!({ "sites": [], "page": 1, "count": 0 }))
+                .expect("an empty page");
         assert!(none.sites.is_empty());
     }
 }
