@@ -92,4 +92,17 @@ struct SupportTicketAttachmentTests {
 
         #expect(params.attachments.isEmpty)
     }
+
+    /// Feedback is a third params type with the same attachment paths.
+    @Test func feedbackDecodesPercentEncodingInAttachmentPaths() {
+        let params = SendFeedbackParams(
+            message: "Message",
+            application: .jetpack,
+            attachmentURLs: [URL(fileURLWithPath: "/tmp/attachments/Screen Shot 1.png")]
+        )
+
+        #expect(params.message == "Message")
+        #expect(params.application == .jetpack)
+        #expect(params.attachments == ["/tmp/attachments/Screen Shot 1.png"])
+    }
 }
