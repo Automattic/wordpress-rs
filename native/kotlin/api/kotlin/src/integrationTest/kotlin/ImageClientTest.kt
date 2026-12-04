@@ -1,6 +1,11 @@
 package rs.wordpress.api.kotlin
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.mockwebserver.Dispatcher
@@ -34,11 +39,13 @@ import java.net.Socket
 import java.net.SocketAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Runs `ImageClient` through the real OkHttp request executor. A local HTTPS server answers for
@@ -64,7 +71,9 @@ class ImageClientTest {
 
         val downloaded = client.fetch("https://example.com/a.jpg", WIDTH_400)
         val cached = client.fetch("https://example.com/a.jpg", WIDTH_400)
-        assertContentEquals(downloaded.bytes, cached.bytes)
+        assertEquals(downloaded, cached)
+        assertTrue(cached.path.startsWith(folder.path))
+        assertContentEquals(JPEG, File(cached.path).readBytes())
         assertEquals(1, hosts.requests.size)
 
         cache.clear()
@@ -106,7 +115,7 @@ class ImageClientTest {
 
         val image = images().fetch("https://example.com/a.jpg", WIDTH_400)
 
-        assertContentEquals(JPEG, image.bytes)
+        assertContentEquals(JPEG, File(image.path).readBytes())
         assertEquals(ImageFileFormat.JPEG, image.format)
         val request = hosts.requests.single()
         assertEquals("i0.wp.com", request.host)
@@ -140,7 +149,7 @@ class ImageClientTest {
 
         val image = images().fetch("https://site.wordpress.com/wp-content/uploads/a.jpg", WIDTH_400)
 
-        assertContentEquals(JPEG, image.bytes)
+        assertContentEquals(JPEG, File(image.path).readBytes())
         assertEquals(
             listOf(
                 "site.wordpress.com" to "Bearer $TOKEN",
@@ -169,7 +178,7 @@ class ImageClientTest {
 
         val image = images().fetch("https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com", WIDTH_400)
 
-        assertContentEquals(JPEG, image.bytes)
+        assertContentEquals(JPEG, File(image.path).readBytes())
         assertEquals(2, screenshotRequests)
     }
 
@@ -203,6 +212,51 @@ class ImageClientTest {
         Unit
     }
 
+    @Test
+    fun `a cache folder that can't be written fails the fetch`() = runBlocking {
+        hosts.respond { jpeg() }
+        // A folder can't be made inside a file, even by root, which CI's tests run as.
+        val notAFolder = File.createTempFile("not-a-folder", null).apply { deleteOnExit() }
+        val folder = "${notAFolder.path}/images"
+        val client = WpComApiClient(
+            WpAuthenticationProvider.staticWithAuth(WpAuthentication.Bearer(TOKEN)),
+            WpRequestExecutor(WpHttpClient.CustomOkHttpClient(hosts.client), { true }),
+            imageCache = ImageDiskCache(folder, ByteSize.Megabytes(1u)),
+        )
+
+        val error = runCatching { client.images().fetch("https://example.com/a.jpg", WIDTH_400) }
+            .exceptionOrNull()
+
+        assertIs<ImageException.RequestFailed>(error)
+        val failure = assertIs<RequestExecutionException.DownloadFileUnwritable>(error.v1)
+        assertTrue(failure.filePath.startsWith("$folder/partial/"))
+    }
+
+    @Test
+    fun `cancelling the caller stops the download`() = runBlocking {
+        // About 20 seconds of body, so the download is still writing when it's cancelled.
+        hosts.respond {
+            MockResponse()
+                .setHeader("Content-Type", "image/jpeg")
+                .setBody(Buffer().write(JPEG).write(ByteArray(SLOW_BODY_BYTES)))
+                .throttleBody(SLOW_BODY_BYTES_PER_PERIOD, SLOW_BODY_PERIOD_MS, TimeUnit.MILLISECONDS)
+        }
+        val images = images()
+        val partial = File(folder, "partial")
+        fun partialFiles() = partial.listFiles().orEmpty().toList()
+
+        val fetch = launch(Dispatchers.IO) { images.fetch("https://example.com/a.jpg", WIDTH_400) }
+        withTimeout(WAIT_MS) { while (partialFiles().isEmpty()) delay(POLL_MS) }
+        assertTrue(fetch.isActive)
+        fetch.cancelAndJoin()
+
+        // Without a cancel, OkHttp would keep the connection open to read the rest of the body.
+        withTimeout(WAIT_MS) {
+            while (hosts.openConnections() > 0 || partialFiles().isNotEmpty()) delay(POLL_MS)
+        }
+        assertEquals(1, hosts.requests.size)
+    }
+
     private fun images(): ImageClient = imageClient(hosts.client, isNetworkAvailable = true)
 
     private fun imageClient(client: OkHttpClient, isNetworkAvailable: Boolean): ImageClient =
@@ -223,6 +277,11 @@ class ImageClientTest {
         val WIDTH_400 = PhotonOptions(PhotonSize.Width(400u), null)
         val JPEG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 1, 2, 3)
         val GIF = "GIF89a".toByteArray()
+        const val SLOW_BODY_BYTES = 200_000
+        const val SLOW_BODY_BYTES_PER_PERIOD = 1_000L
+        const val SLOW_BODY_PERIOD_MS = 100L
+        const val WAIT_MS = 5_000L
+        const val POLL_MS = 20L
     }
 }
 
@@ -237,6 +296,7 @@ private val RecordedRequest.host: String?
  */
 private class FakeHosts : AutoCloseable {
     val requests = ConcurrentLinkedQueue<RecordedRequest>()
+    private val sockets = ConcurrentLinkedQueue<Socket>()
     private var responder: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(500) }
 
     private val certificate = HeldCertificate.Builder()
@@ -265,11 +325,14 @@ private class FakeHosts : AutoCloseable {
             OkHttpClient.Builder()
                 .proxy(Proxy.NO_PROXY)
                 .dns { listOf(LOOPBACK) }
-                .socketFactory(LoopbackSocketFactory(LOOPBACK, server.port))
+                .socketFactory(LoopbackSocketFactory(LOOPBACK, server.port, sockets))
                 .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
                 .protocols(listOf(Protocol.HTTP_1_1))
                 .build()
         }
+
+    /** Returns how many connections [client] has open to the server. */
+    fun openConnections(): Int = sockets.count { !it.isClosed }
 
     fun respond(responder: (RecordedRequest) -> MockResponse) {
         this.responder = responder
@@ -284,12 +347,13 @@ private class FakeHosts : AutoCloseable {
 private class LoopbackSocketFactory(
     private val serverAddress: InetAddress,
     private val serverPort: Int,
+    private val created: MutableCollection<Socket>,
 ) : SocketFactory() {
     override fun createSocket(): Socket = object : Socket() {
         override fun connect(endpoint: SocketAddress, timeout: Int) {
             super.connect(InetSocketAddress(serverAddress, serverPort), timeout)
         }
-    }
+    }.also { created.add(it) }
 
     override fun createSocket(host: String, port: Int): Socket = unsupported()
     override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =

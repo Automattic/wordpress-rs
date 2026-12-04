@@ -28,6 +28,13 @@ extension SiteImageClient {
     }
 }
 
+extension ImageData {
+    /// The image file. See `path` for how long it stays there.
+    public var fileURL: URL {
+        URL(fileURLWithPath: path)
+    }
+}
+
 /// Runs `fetch`, cancelling it through an `ImageFetchCancellation` when the calling task is
 /// cancelled. UniFFI's Swift bindings don't pass task cancellation to Rust.
 private func cancellingWithTask(

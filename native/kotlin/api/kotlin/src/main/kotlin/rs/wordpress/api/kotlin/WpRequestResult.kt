@@ -38,6 +38,10 @@ sealed class WpRequestResult<T> {
         val filePath: String
     ) : WpRequestResult<T>()
 
+    data class DownloadFileUnwritable<T>(
+        val filePath: String
+    ) : WpRequestResult<T>()
+
     data class SiteUrlParsingError<T>(
         val reason: String,
     ) : WpRequestResult<T>()

@@ -64,22 +64,7 @@ impl ReqwestRequestExecutor {
         &self,
         wp_request: Arc<WpNetworkRequest>,
     ) -> Result<WpNetworkResponse, reqwest::Error> {
-        let mut request_header_map = wp_request.header_map().to_header_map();
-        request_header_map.insert(
-            http::header::USER_AGENT,
-            user_agent::reqwest::user_agent_for_reqwest_request_executor(),
-        );
-        let mut request = self
-            .client
-            .request(
-                Self::request_method(wp_request.method()),
-                wp_request.url().0.as_str(),
-            )
-            .headers(request_header_map);
-        if let Some(body) = wp_request.body() {
-            request = request.body(body.contents());
-        }
-        let mut response = request.send().await?;
+        let mut response = self.request_builder(&wp_request).send().await?;
         let response_url = response.url().to_string();
         let response_header_map = std::mem::take(response.headers_mut());
 
@@ -95,6 +80,25 @@ impl ReqwestRequestExecutor {
             request_header_map: wp_request.header_map(),
             response_url: Some(WpEndpointUrl(response_url)),
         })
+    }
+
+    fn request_builder(&self, wp_request: &WpNetworkRequest) -> reqwest::RequestBuilder {
+        let mut request_header_map = wp_request.header_map().to_header_map();
+        request_header_map.insert(
+            http::header::USER_AGENT,
+            user_agent::reqwest::user_agent_for_reqwest_request_executor(),
+        );
+        let mut request = self
+            .client
+            .request(
+                Self::request_method(wp_request.method()),
+                wp_request.url().0.as_str(),
+            )
+            .headers(request_header_map);
+        if let Some(body) = wp_request.body() {
+            request = request.body(body.contents());
+        }
+        request
     }
 
     pub fn request_method(method: RequestMethod) -> http::Method {
@@ -174,6 +178,48 @@ impl RequestExecutor for ReqwestRequestExecutor {
             request_url: upload_request.url(),
             request_method: upload_request.method(),
             request_header_map: upload_request.header_map(),
+            response_url: Some(WpEndpointUrl(response_url)),
+        })
+    }
+
+    async fn download(
+        &self,
+        request: Arc<WpNetworkRequest>,
+        destination_path: String,
+    ) -> Result<WpNetworkResponse, RequestExecutionError> {
+        use tokio::io::AsyncWriteExt;
+
+        let url = request.url().0.clone();
+        let method = request.method();
+        let failed =
+            |error| request_execution_error_from_reqwest(error, url.clone(), method.clone());
+        let unwritable = |_| RequestExecutionError::DownloadFileUnwritable {
+            file_path: destination_path.clone(),
+        };
+        let mut response = self
+            .request_builder(&request)
+            .send()
+            .await
+            .map_err(&failed)?;
+        let response_url = response.url().to_string();
+        let response_header_map = std::mem::take(response.headers_mut());
+        let status = response.status();
+
+        let mut file = tokio::fs::File::create(&destination_path)
+            .await
+            .map_err(&unwritable)?;
+        while let Some(chunk) = response.chunk().await.map_err(&failed)? {
+            file.write_all(&chunk).await.map_err(&unwritable)?;
+        }
+        file.flush().await.map_err(&unwritable)?;
+
+        Ok(WpNetworkResponse {
+            status_code: status.as_u16() as u32,
+            body: Vec::new(),
+            response_header_map: Arc::new(WpNetworkHeaderMap::new(response_header_map)),
+            request_url: request.url(),
+            request_method: request.method(),
+            request_header_map: request.header_map(),
             response_url: Some(WpEndpointUrl(response_url)),
         })
     }
@@ -421,6 +467,83 @@ mod tests {
         assert_eq!(response.status_code, 200);
         assert_eq!(response.request_url.0, format!("{origin}/start"));
         assert_eq!(response.final_url().0, format!("{origin}/end/"));
+    }
+
+    /// Serves one response made of `head` and `body` on a local port, and returns its origin.
+    async fn serve_once(head: String, body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        (origin, server)
+    }
+
+    #[tokio::test]
+    async fn a_download_writes_the_body_to_the_file() {
+        // Bigger than one chunk, so the body arrives in several.
+        let body: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let (origin, server) = serve_once(
+            format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            body.clone(),
+        )
+        .await;
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("download");
+        std::fs::write(&destination, b"an earlier download").unwrap();
+
+        let request = WpNetworkRequest::get(WpEndpointUrl(format!("{origin}/a.png")));
+        let response = ReqwestRequestExecutor::new_with_default_timeout(false)
+            .download(request.into(), destination.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        // Written whatever the status, replacing what was there.
+        assert_eq!(response.status_code, 404);
+        assert!(response.body.is_empty());
+        assert_eq!(
+            response
+                .response_header_map
+                .to_header_map()
+                .get(http::header::CONTENT_TYPE)
+                .unwrap(),
+            "image/png"
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn a_download_to_a_missing_folder_is_unwritable() {
+        let (origin, server) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n".to_string(),
+            vec![0],
+        )
+        .await;
+        let destination = "/nonexistent-folder/download".to_string();
+
+        let request = WpNetworkRequest::get(WpEndpointUrl(format!("{origin}/a.png")));
+        let error = ReqwestRequestExecutor::new_with_default_timeout(false)
+            .download(request.into(), destination.clone())
+            .await
+            .unwrap_err();
+        server.abort();
+
+        assert_eq!(
+            error,
+            RequestExecutionError::DownloadFileUnwritable {
+                file_path: destination
+            }
+        );
     }
 
     // A refused connection — the host resolves (here, loopback), but nothing is

@@ -6,11 +6,13 @@ use crate::service::sites::SiteInfo;
 use disk_cache::{CacheKey, ImageCacheError, ImageDiskCache, account_folder};
 use futures::future::{AbortHandle, BoxFuture, FutureExt, Shared, WeakShared, abortable};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use url::Url;
 use wp_api::api_client::WpApiClientDelegate;
 use wp_api::auth::WpAuthenticationProvider;
-use wp_api::image_format::{ImageFileFormat, read_image_file_info};
+use wp_api::image_format::{ImageFileFormat, ImageFileInfo, read_image_file_info_at};
 use wp_api::image_request::{
     ImageRequest, ImageSite, PhotonFormat, image_request, wpcom_token_url,
 };
@@ -30,24 +32,26 @@ const MSHOTS_RETRY_WAITS: &[u64] = &[1_000, 2_000, 3_000, 5_000, 8_000, 13_000];
 /// The path mShots redirects to while a screenshot is being made. It serves a placeholder GIF.
 const MSHOTS_PLACEHOLDER_PATH: &str = "/mshots/v1/default";
 
-/// An image's bytes, as the server sent them, and what they say about the image.
+/// A downloaded image: the file holding it, as the server sent it, and what its bytes say about
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImageData {
-    pub bytes: Vec<u8>,
+    /// The image file, in the disk cache's folder. It isn't evicted for at least a minute, so
+    /// open it straight away. Don't move, change or delete it: it may be the cached copy.
+    /// [`ImageDiskCache::clear`] and [`ImageDiskCache::clear_site`] delete it whenever they run.
+    pub path: String,
     pub format: ImageFileFormat,
     /// Whether the image has more than one frame, so the view should animate it.
     pub is_animated: bool,
 }
 
 impl ImageData {
-    /// Returns `None` when `bytes` aren't an image in a format the apps can show.
-    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
-        let info = read_image_file_info(&bytes)?;
-        Some(Self {
-            bytes,
+    fn new(path: &Path, info: ImageFileInfo) -> Self {
+        Self {
+            path: path.to_string_lossy().into_owned(),
             format: info.format,
             is_animated: info.is_animated,
-        })
+        }
     }
 }
 
@@ -66,6 +70,10 @@ pub enum ImageError {
     /// login page or an SVG.
     #[error("The server's answer to the image request wasn't an image.")]
     NotAnImage,
+
+    /// The downloaded file couldn't be read back to check it's an image.
+    #[error("The downloaded image couldn't be read: {reason}")]
+    FileUnreadable { reason: String },
 
     /// mShots was still making the site screenshot after every retry.
     #[error("The site screenshot wasn't ready after waiting for it.")]
@@ -116,10 +124,11 @@ impl ImageFetchCancellation {
     }
 }
 
-type DownloadResult = Result<Arc<ImageData>, ImageError>;
+type DownloadResult = Result<Arc<DownloadedFile>, ImageError>;
 type Download = Shared<BoxFuture<'static, DownloadResult>>;
 
-/// Downloads remote images. Callers decode the bytes and keep their own memory cache.
+/// Downloads remote images into the disk cache's folder. Callers decode the files and keep their
+/// own memory cache.
 ///
 /// Create one per WordPress.com account, or one with no authentication when signed out, and
 /// share it: it remembers what it learns about each site, and callers that ask for the same image
@@ -133,7 +142,7 @@ pub struct ImageClient {
 /// The state every client made from one [`ImageClient::new`] shares.
 struct Loader {
     executor: Arc<dyn RequestExecutor>,
-    disk_cache: Option<Arc<ImageDiskCache>>,
+    disk_cache: Arc<ImageDiskCache>,
     auth: Arc<WpAuthenticationProvider>,
     wpcom: WpComApiClient,
     /// What each host turned out to be, by lowercase host.
@@ -141,6 +150,9 @@ struct Loader {
     /// Downloads in progress, so callers asking for the same request share one. Weak, so a
     /// download every caller has given up on is dropped and cancelled.
     downloads: Mutex<HashMap<ImageRequestKey, WeakShared<BoxFuture<'static, DownloadResult>>>>,
+    /// Holds the cache folder of a client made by `uncached`.
+    #[cfg(test)]
+    _folder: Option<tempfile::TempDir>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -162,11 +174,31 @@ impl From<&ImageRequest> for ImageRequestKey {
 
 #[uniffi::export]
 impl ImageClient {
-    /// Keeps downloaded images in `disk_cache`. `delegate`'s authentication is only sent to
-    /// WordPress.com, and only when it's a bearer token.
+    /// Downloads images into `disk_cache`'s folder and keeps them there. `delegate`'s
+    /// authentication is only sent to WordPress.com, and only when it's a bearer token.
     #[uniffi::constructor]
     pub fn new(delegate: WpApiClientDelegate, disk_cache: Arc<ImageDiskCache>) -> Self {
-        Self::build(delegate, Some(disk_cache))
+        let loader = Loader {
+            executor: delegate.request_executor.clone(),
+            disk_cache,
+            auth: delegate.auth_provider.clone(),
+            // Site lookups go to WordPress.com, so they must never carry a self-hosted site's
+            // password or nonce.
+            wpcom: WpComApiClient::new(WpApiClientDelegate {
+                auth_provider: Arc::new(WpAuthenticationProvider::bearer_only(
+                    delegate.auth_provider.clone(),
+                )),
+                ..delegate
+            }),
+            sites: Mutex::default(),
+            downloads: Mutex::default(),
+            #[cfg(test)]
+            _folder: None,
+        };
+        Self {
+            loader: Arc::new(loader),
+            format: PhotonFormat::default(),
+        }
     }
 
     /// Returns a client that asks Photon for images in `format`. A new client asks for
@@ -215,13 +247,8 @@ impl ImageClient {
     /// every client made from it. Call it when the account signs out. Images still downloading
     /// aren't stored. Other accounts' images are kept.
     pub async fn clear_cache(&self) -> Result<(), ImageCacheError> {
-        match &self.loader.disk_cache {
-            Some(disk_cache) => {
-                let account = account_folder(&self.loader.auth.current_auth());
-                disk_cache.clear_account(account).await
-            }
-            None => Ok(()),
-        }
+        let account = account_folder(&self.loader.auth.current_auth());
+        self.loader.disk_cache.clear_account(account).await
     }
 
     /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
@@ -285,32 +312,20 @@ async fn cancellable(
 }
 
 impl ImageClient {
-    /// A client that caches nothing, for tests that send the same request twice.
+    /// A client whose cache keeps nothing, in a folder of its own, for tests that send the same
+    /// request twice.
     #[cfg(test)]
     fn uncached(delegate: WpApiClientDelegate) -> Self {
-        Self::build(delegate, None)
-    }
-
-    fn build(delegate: WpApiClientDelegate, disk_cache: Option<Arc<ImageDiskCache>>) -> Self {
-        let loader = Loader {
-            executor: delegate.request_executor.clone(),
-            disk_cache,
-            auth: delegate.auth_provider.clone(),
-            // Site lookups go to WordPress.com, so they must never carry a self-hosted site's
-            // password or nonce.
-            wpcom: WpComApiClient::new(WpApiClientDelegate {
-                auth_provider: Arc::new(WpAuthenticationProvider::bearer_only(
-                    delegate.auth_provider.clone(),
-                )),
-                ..delegate
-            }),
-            sites: Mutex::default(),
-            downloads: Mutex::default(),
-        };
-        Self {
-            loader: Arc::new(loader),
-            format: PhotonFormat::default(),
-        }
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let cache = ImageDiskCache::new(
+            folder.path().to_string_lossy().into_owned(),
+            disk_cache::ByteSize::Bytes(0),
+        );
+        let mut client = Self::new(delegate, Arc::new(cache));
+        Arc::get_mut(&mut client.loader)
+            .expect("a new client's loader isn't shared")
+            ._folder = Some(folder);
+        client
     }
 
     async fn fetch_for(
@@ -321,53 +336,42 @@ impl ImageClient {
         kind: Option<ImageSite>,
     ) -> Result<ImageData, ImageError> {
         let (loader, format) = (&self.loader, self.format);
-        let Some(disk_cache) = &loader.disk_cache else {
-            return loader
-                .download_image(image_url, options, kind, format)
-                .await
-                .map(|downloaded| downloaded.image);
-        };
         let account = account_folder(&loader.auth.current_auth());
         let key = CacheKey::new(&image_url, &options, format, belongs_to, &account);
-        let (cached, clears) = disk_cache.lookup(&key).await;
+        let (cached, clears) = loader.disk_cache.lookup(&key).await;
         if let Some(image) = cached {
             return Ok(image);
         }
-        let Downloaded { image, cacheable } = loader
+        let (file, cacheable) = loader
             .download_image(image_url, options, kind, format)
             .await?;
-        if let Some(clears) = clears
-            && cacheable
+        if cacheable
+            && let Some(clears) = clears
+            && let Some(image) = loader
+                .disk_cache
+                .store(&key, &file.path, file.info, clears)
+                .await
         {
-            disk_cache.put(&key, image.clone(), clears);
+            return Ok(image);
         }
-        Ok(image)
+        // The cache didn't keep it, for example because it was cleared during the download, or
+        // because it's the original loaded while Photon was failing. The
+        // downloaded file is the caller's, and is deleted the next time the cache starts.
+        file.keep();
+        Ok(ImageData::new(&file.path, file.info))
     }
 }
 
-/// A downloaded image, and whether the disk cache may keep it.
-struct Downloaded {
-    image: ImageData,
-    /// False for an image loaded directly because Photon failed for a while, such as when rate
-    /// limited. It's the full-size original, and Photon may resize it next time.
-    cacheable: bool,
-}
-
 impl Loader {
-    /// Downloads an image without the disk cache.
+    /// Downloads an image, and returns the file and whether the disk cache may keep it.
     async fn download_image(
         &self,
         image_url: String,
         options: PhotonOptions,
         site: Option<ImageSite>,
         format: PhotonFormat,
-    ) -> Result<Downloaded, ImageError> {
-        let cacheable = |result: DownloadResult| {
-            result.map(|image| Downloaded {
-                image: unwrap_shared(image),
-                cacheable: true,
-            })
-        };
+    ) -> Result<(Arc<DownloadedFile>, bool), ImageError> {
+        let cacheable = |result: DownloadResult| result.map(|file| (file, true));
         let host = Url::parse(&image_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned));
@@ -400,15 +404,12 @@ impl Loader {
             // its answer (a TLS error, a timeout, a server error, a file it can't read or a rate
             // limit on Photon's servers), or failed. Only this image skips Photon.
             (400 | 404, _) => cacheable(self.load_directly(image_url, options, format).await),
-            // Photon is rate limited or failing for now, so the original isn't cached.
-            (429 | 500..=599, _) => {
-                self.load_directly(image_url, options, format)
-                    .await
-                    .map(|image| Downloaded {
-                        image: unwrap_shared(image),
-                        cacheable: false,
-                    })
-            }
+            // Photon is rate limited or failing for now, so the original isn't cached: Photon may
+            // resize it next time.
+            (429 | 500..=599, _) => self
+                .load_directly(image_url, options, format)
+                .await
+                .map(|file| (file, false)),
             _ => cacheable(result),
         }
     }
@@ -483,10 +484,14 @@ impl Loader {
             match downloads.get(&key).and_then(WeakShared::upgrade) {
                 Some(download) => download,
                 None => {
-                    let download =
-                        run_download(self.executor.clone(), self.auth.clone(), request.clone())
-                            .boxed()
-                            .shared();
+                    let download = run_download(
+                        self.executor.clone(),
+                        self.auth.clone(),
+                        request.clone(),
+                        self.disk_cache.download_path(),
+                    )
+                    .boxed()
+                    .shared();
                     if let Some(weak) = download.downgrade() {
                         downloads.insert(key.clone(), weak);
                     }
@@ -506,8 +511,49 @@ impl Loader {
     }
 }
 
-fn unwrap_shared(data: Arc<ImageData>) -> ImageData {
-    Arc::unwrap_or_clone(data)
+/// A downloaded image file in the cache's `partial` folder, deleted when the last caller is done
+/// with it unless a caller was handed it.
+#[derive(Debug)]
+struct DownloadedFile {
+    path: PathBuf,
+    info: ImageFileInfo,
+    kept: AtomicBool,
+}
+
+impl DownloadedFile {
+    fn keep(&self) {
+        self.kept.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for DownloadedFile {
+    fn drop(&mut self) {
+        if !self.kept.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Deletes a download's file if the download ends without producing a [`DownloadedFile`]: it
+/// failed, it wasn't an image, or every caller gave up on it.
+struct PartialFile(Option<PathBuf>);
+
+impl PartialFile {
+    fn into_downloaded(mut self, info: ImageFileInfo) -> DownloadedFile {
+        DownloadedFile {
+            path: self.0.take().expect("taken once"),
+            info,
+            kept: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// The site to assume for a host nothing is known about. `*.wordpress.com` images load from their
@@ -525,8 +571,10 @@ async fn run_download(
     executor: Arc<dyn RequestExecutor>,
     auth: Arc<WpAuthenticationProvider>,
     request: ImageRequest,
+    destination: PathBuf,
 ) -> DownloadResult {
-    let sender = Sender::new(executor, auth, &request.accept);
+    let partial = PartialFile(Some(destination.clone()));
+    let sender = Sender::new(executor, auth, &request.accept, destination);
     let response = if is_mshots_url(request.url.clone()) {
         sender.wait_for_screenshot(&request.url).await?
     } else {
@@ -534,7 +582,7 @@ async fn run_download(
     };
     let response = sender.resend_after_redirect(&request, response).await?;
     sender.finish();
-    image_data(response).map(Arc::new)
+    check_image(&response, partial).map(Arc::new)
 }
 
 /// Sends a download's requests, and cancels the one in flight if the download is dropped.
@@ -542,6 +590,8 @@ struct Sender {
     executor: Arc<dyn RequestExecutor>,
     auth: Arc<WpAuthenticationProvider>,
     accept: Option<http::HeaderValue>,
+    /// Where each response's body is written, replacing the last one's.
+    destination: PathBuf,
     context: Arc<RequestContext>,
     finished: bool,
 }
@@ -551,11 +601,13 @@ impl Sender {
         executor: Arc<dyn RequestExecutor>,
         auth: Arc<WpAuthenticationProvider>,
         accept: &str,
+        destination: PathBuf,
     ) -> Self {
         Self {
             executor,
             auth,
             accept: http::HeaderValue::from_str(accept).ok(),
+            destination,
             context: Arc::new(RequestContext::new()),
             finished: false,
         }
@@ -577,7 +629,10 @@ impl Sender {
         let request = WpNetworkRequest::get_with_headers(WpEndpointUrl(url.to_owned()), headers);
         self.context.add_request_id(request.request_id());
         self.executor
-            .execute(Arc::new(request))
+            .download(
+                Arc::new(request),
+                self.destination.to_string_lossy().into_owned(),
+            )
             .await
             .map_err(ImageError::RequestFailed)
     }
@@ -650,13 +705,23 @@ fn content_type(response: &WpNetworkResponse) -> Option<String> {
         .map(|value| value.split(';').next().unwrap_or(value).trim().to_owned())
 }
 
-fn image_data(response: WpNetworkResponse) -> Result<ImageData, ImageError> {
+fn check_image(
+    response: &WpNetworkResponse,
+    partial: PartialFile,
+) -> Result<DownloadedFile, ImageError> {
     if !(200..300).contains(&response.status_code) {
         return Err(ImageError::UnexpectedStatus {
             status_code: response.status_code,
         });
     }
-    ImageData::from_bytes(response.body).ok_or(ImageError::NotAnImage)
+    let path = partial.0.as_deref().expect("not taken yet");
+    match read_image_file_info_at(path) {
+        Ok(Some(info)) => Ok(partial.into_downloaded(info)),
+        Ok(None) => Err(ImageError::NotAnImage),
+        Err(error) => Err(ImageError::FileUnreadable {
+            reason: error.to_string(),
+        }),
+    }
 }
 
 pub mod disk_cache;

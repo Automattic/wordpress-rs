@@ -440,5 +440,6 @@ private fun RequestExecutionException.reason(): RequestExecutionErrorReason? {
         is RequestExecutionException.RequestExecutionFailed -> this.reason
         is RequestExecutionException.MediaFileNotFound -> null
         is RequestExecutionException.MediaFileUnreadable -> null
+        is RequestExecutionException.DownloadFileUnwritable -> null
     }
 }

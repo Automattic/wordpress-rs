@@ -64,6 +64,13 @@ final class HTTPStubs: SafeRequestExecutor {
         preconditionFailure("This method is not yet implemented")
     }
 
+    func download(
+        request: WpNetworkRequest,
+        destinationPath: String
+    ) async -> Result<WpNetworkResponse, RequestExecutionError> {
+        preconditionFailure("This method is not yet implemented")
+    }
+
     #if PROGRESS_REPORTING_ENABLED
     func progresses(for context: RequestContext) -> AnyPublisher<Progress, Never> {
         Record(output: [], completion: .finished).eraseToAnyPublisher()

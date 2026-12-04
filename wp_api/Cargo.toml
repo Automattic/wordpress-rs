@@ -55,6 +55,7 @@ x509-cert = { workspace = true }
 iri-string = { workspace = true }
 rstest = { workspace = true }
 rstest_reuse = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = [ "full" ] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]

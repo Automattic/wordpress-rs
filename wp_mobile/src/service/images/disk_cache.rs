@@ -1,11 +1,12 @@
 //! Downloaded images kept in a folder the app passes in, with a size limit.
 //!
-//! Each account has a folder, named by a hash of its token, so one account never sees images
-//! fetched with another's token. In it, each site's images are in a folder of their own, named by
-//! a hash of the site, so one site's images can be deleted together. Images with no site share a
-//! folder. Each image is a file named by its [`CacheKey`], holding the image's bytes as they were
-//! downloaded. A SQLite database records each file's folder, size and when it was last used, so
-//! the folders aren't listed on each lookup. The database is the cache's own, separate from `wp_mobile_cache`, because it lives and
+//! Downloads are written to the `partial` folder, then linked into place. Each account has a
+//! folder, named by a hash of its token, so one account never sees images fetched with another's
+//! token. In it, each site's images are in a folder of their own, named by a hash of the site, so
+//! one site's images can be deleted together. Images with no site share a folder. Each image is a
+//! file named by its [`CacheKey`], holding the image's bytes as they were downloaded. A SQLite
+//! database records each file's folder, size and when it was last used, so the folders aren't
+//! listed on each lookup. The database is the cache's own, separate from `wp_mobile_cache`, because it lives and
 //! is deleted with the folder it describes.
 //!
 //! A file is deleted before its row. A missing file, left by a crash or deleted by the system,
@@ -19,8 +20,11 @@
 //! The database also counts calls to `clear()`, `clear_site()` and `clear_account()`, so a clear from any cache on
 //! the folder stops downloads that started before it from being stored after it.
 //!
+//! An image is never evicted within [`RECENTLY_USED`] of being returned, so a caller has time to
+//! open the file.
+//!
 //! All file and database work runs on a thread the cache starts on first use, so no caller's
-//! thread ever waits on the disk.
+//! thread ever waits on the disk. Downloads themselves are written by the request executor.
 
 use super::ImageData;
 use crate::service::sites::SiteInfo;
@@ -31,9 +35,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wp_api::auth::WpAuthentication;
+use wp_api::image_format::{ImageFileInfo, read_image_file_info_at};
 use wp_api::image_request::PhotonFormat;
 use wp_api::photon::{PhotonOptions, PhotonSize};
 
@@ -43,8 +49,16 @@ const DATABASE: &str = "index.sqlite";
 /// rebuilt from the image files.
 const SCHEMA_VERSION: i64 = 2;
 
-/// Holds files while they're written. Emptied when the cache starts.
+/// Holds files while they're written, and downloads the cache didn't keep. Files older than
+/// [`PARTIAL_FILE_LIFETIME`] are deleted when the cache starts.
 const PARTIAL_FOLDER: &str = "partial";
+
+/// Younger partial files may be downloads still being written by another cache on the folder, or
+/// files a caller was handed.
+const PARTIAL_FILE_LIFETIME: Duration = Duration::from_secs(60 * 60);
+
+/// How long a returned image is protected from eviction.
+const RECENTLY_USED: Duration = Duration::from_secs(60);
 
 /// Sizes are counted in whole blocks of this many bytes, as the disk stores them.
 pub(super) const BLOCK_SIZE: u64 = 4096;
@@ -119,6 +133,10 @@ pub struct ImageDiskCache {
     max_bytes: u64,
     /// Started on first use.
     worker: Mutex<Option<mpsc::Sender<Job>>>,
+    /// Makes each download's file name unique within the process.
+    downloads: AtomicU64,
+    /// How long a returned image is protected from eviction: [`RECENTLY_USED`], or zero in tests.
+    protect_for: Duration,
 }
 
 #[uniffi::export]
@@ -126,14 +144,18 @@ impl ImageDiskCache {
     /// Creates a cache in `directory`, which is created on first use if needed. `max_size` is
     /// the most disk space the images may take up.
     ///
-    /// This never fails. A folder the cache can't use is logged, and every lookup then misses, so
-    /// images still load. Call [`ImageDiskCache::size_in_bytes`] to check that the cache works.
+    /// This never fails. Images are downloaded into the folder, so a folder the cache can't
+    /// write to makes every fetch fail with
+    /// [`RequestExecutionError::DownloadFileUnwritable`](wp_api::prelude::RequestExecutionError).
+    /// Call [`ImageDiskCache::size_in_bytes`] to check that the cache works.
     #[uniffi::constructor]
     pub fn new(directory: String, max_size: ByteSize) -> Self {
         Self {
             directory: PathBuf::from(directory),
             max_bytes: max_size.bytes(),
             worker: Mutex::new(None),
+            downloads: AtomicU64::new(0),
+            protect_for: RECENTLY_USED,
         }
     }
 
@@ -165,7 +187,8 @@ impl ImageDiskCache {
     }
 
     /// Returns the cached image for `key`, marking it as just used, and how many times the cache
-    /// has been cleared. Pass that count to `put` if the image is downloaded instead.
+    /// has been cleared. Pass that count to `store` if the image is downloaded instead. The first
+    /// lookup sets up the folder that `download_path` points into.
     ///
     /// Failures are logged and read as a miss, so they never stop an image from loading. The count
     /// is `None` when it couldn't be read, and then the download isn't stored.
@@ -180,18 +203,40 @@ impl ImageDiskCache {
         }
     }
 
-    /// Queues `image` to be stored for `key`, and returns without waiting. It isn't stored if the
-    /// cache was cleared since `lookup` returned `clears`, or if it's bigger than the whole cache.
-    /// Failures are logged, because the image itself was downloaded.
-    pub(super) fn put(&self, key: &CacheKey, image: ImageData, clears: u64) {
-        let key = key.clone();
-        let queued = self.send(Box::new(move |store| {
-            if let Err(error) = store.put(&key, &image, clears) {
+    /// Returns a new path in the `partial` folder to download an image to. No other cache on the
+    /// folder, in this process or another, returns the same path.
+    pub(super) fn download_path(&self) -> PathBuf {
+        let count = self.downloads.fetch_add(1, Ordering::Relaxed);
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        self.directory
+            .join(PARTIAL_FOLDER)
+            .join(format!("download-{}-{started}-{count}", std::process::id()))
+    }
+
+    /// Stores the image downloaded to `downloaded` for `key`, leaving `downloaded` in place, and
+    /// returns the stored copy. Returns `None` when the cache was cleared since `lookup` returned
+    /// `clears`, when the image is bigger than the whole cache, or when storing failed, which is
+    /// logged.
+    pub(super) async fn store(
+        &self,
+        key: &CacheKey,
+        downloaded: &Path,
+        info: ImageFileInfo,
+        clears: u64,
+    ) -> Option<ImageData> {
+        let (key, downloaded) = (key.clone(), downloaded.to_owned());
+        match self
+            .run(move |store| store.store(&key, &downloaded, info, clears))
+            .await
+        {
+            Ok(Ok(image)) => image,
+            Ok(Err(error)) | Err(error) => {
                 log::warn!("Couldn't store a downloaded image: {error}");
+                None
             }
-        }));
-        if let Err(error) = queued {
-            log::warn!("Couldn't store a downloaded image: {error}");
         }
     }
 
@@ -226,6 +271,8 @@ impl ImageDiskCache {
             max_bytes: self.max_bytes,
             database: None,
             partial_files: 0,
+            recently_used: HashMap::new(),
+            protect_for: self.protect_for,
         };
         std::thread::Builder::new()
             .name("image-disk-cache".to_string())
@@ -253,6 +300,9 @@ struct Store {
     database: Option<Connection>,
     /// Makes each partial file's name unique.
     partial_files: u64,
+    /// When each image was last returned, so it isn't evicted while a caller opens it.
+    recently_used: HashMap<(String, String), Instant>,
+    protect_for: Duration,
 }
 
 impl Store {
@@ -265,11 +315,8 @@ impl Store {
         }
         if self.database.is_none() {
             let partial = self.directory.join(PARTIAL_FOLDER);
-            // Anything here was left by a write that didn't finish.
-            if partial.exists() {
-                fs::remove_dir_all(&partial)?;
-            }
             fs::create_dir_all(&partial)?;
+            remove_old_partial_files(&partial)?;
             let path = self.directory.join(DATABASE);
             if !path.exists() {
                 // A log left by a deleted database must not be applied to a new one.
@@ -289,7 +336,13 @@ impl Store {
                 result => result?,
             };
             reconcile(&self.directory, &mut database)?;
-            evict(&self.directory, &database, self.max_bytes)?;
+            evict(
+                &self.directory,
+                &database,
+                self.max_bytes,
+                &mut self.recently_used,
+                self.protect_for,
+            )?;
             self.database = Some(database);
         }
         Ok(self.database.as_ref().expect("opened above"))
@@ -316,23 +369,24 @@ impl Store {
         if !known {
             return Ok((None, clears));
         }
-        let image = match fs::read(key.path(&directory)) {
-            Ok(contents) => {
-                ImageData::from_bytes(contents).ok_or_else(|| "the file isn't an image".to_string())
-            }
+        let path = key.path(&directory);
+        let info = match read_image_file_info_at(&path) {
+            Ok(info) => info.ok_or_else(|| "the file isn't an image".to_string()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Err("the file is missing".to_string())
             }
             Err(error) => return Err(error.into()),
         };
-        match image {
-            Ok(image) => {
+        match info {
+            Ok(info) => {
                 database.execute(
                     "UPDATE images SET last_used = (SELECT MAX(last_used) + 1 FROM images)
                      WHERE folder = ?1 AND name = ?2",
                     [&key.folder, &key.name],
                 )?;
-                Ok((Some(image), clears))
+                self.recently_used
+                    .insert((key.folder.clone(), key.name.clone()), Instant::now());
+                Ok((Some(ImageData::new(&path, info)), clears))
             }
             Err(reason) => {
                 log::warn!("Removing a cached image that can't be read: {reason}");
@@ -342,16 +396,16 @@ impl Store {
         }
     }
 
-    fn put(
+    fn store(
         &mut self,
         key: &CacheKey,
-        image: &ImageData,
+        downloaded: &Path,
+        info: ImageFileInfo,
         clears: u64,
-    ) -> Result<(), ImageCacheError> {
-        let contents = &image.bytes;
-        let bytes = (contents.len() as u64).div_ceil(BLOCK_SIZE) * BLOCK_SIZE;
+    ) -> Result<Option<ImageData>, ImageCacheError> {
+        let bytes = fs::metadata(downloaded)?.len().div_ceil(BLOCK_SIZE) * BLOCK_SIZE;
         if bytes > self.max_bytes {
-            return Ok(());
+            return Ok(None);
         }
         self.partial_files += 1;
         let partial = self
@@ -361,13 +415,18 @@ impl Store {
         let (directory, max_bytes) = (self.directory.clone(), self.max_bytes);
         self.database()?;
         let database = self.database.as_mut().expect("opened above");
-        fs::write(&partial, contents)?;
+        // A second name for the download, so callers sharing it can each store it. Copied where
+        // the file system has no hard links.
+        if fs::hard_link(downloaded, &partial).is_err() {
+            fs::copy(downloaded, &partial)?;
+        }
         // Held from the check to the move, so a clear from another cache can't happen between.
         let transaction =
             database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if clear_count(&transaction)? != clears {
             drop(transaction);
-            return Ok(fs::remove_file(&partial)?);
+            fs::remove_file(&partial)?;
+            return Ok(None);
         }
         // Inside the transaction, so a clear can't delete the folder before the file is moved in.
         if let Err(error) = fs::create_dir_all(directory.join(&key.folder)) {
@@ -380,13 +439,26 @@ impl Store {
              VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(last_used), 0) + 1 FROM images))",
             params![key.folder, key.name, bytes],
         )?;
-        if let Err(error) = fs::rename(&partial, key.path(&directory)) {
+        let path = key.path(&directory);
+        if let Err(error) = fs::rename(&partial, &path) {
             let _ = fs::remove_file(&partial);
             // Dropping the transaction rolls the row back.
             return Err(error.into());
         }
+        // Renaming a link onto another link to the same file does nothing, so when two callers
+        // store one download for the same key, the second link is still here.
+        remove_if_present(&partial)?;
         transaction.commit()?;
-        evict(&directory, database, max_bytes)
+        self.recently_used
+            .insert((key.folder.clone(), key.name.clone()), Instant::now());
+        evict(
+            &directory,
+            database,
+            max_bytes,
+            &mut self.recently_used,
+            self.protect_for,
+        )?;
+        Ok(Some(ImageData::new(&path, info)))
     }
 
     fn clear(&mut self) -> Result<(), ImageCacheError> {
@@ -396,13 +468,11 @@ impl Store {
         let transaction =
             database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute("UPDATE clears SET count = count + 1", [])?;
-        // Every account folder goes, including files the database doesn't list, such as one another
-        // cache on the folder stored after this one last checked. The files go before their rows.
-        for folder in fs::read_dir(&directory)? {
-            let folder = folder?;
-            if folder.file_type()?.is_dir() && is_hash(&folder.file_name().to_string_lossy()) {
-                remove_dir_if_present(&folder.path())?;
-            }
+        // Every account folder goes, including files the database doesn't list, such as one
+        // another cache on the folder stored after this one last checked. The files go before
+        // their rows.
+        for (_, path) in hash_folders(&directory)? {
+            remove_dir_if_present(&path)?;
         }
         transaction.execute("DELETE FROM images", [])?;
         transaction.commit()?;
@@ -418,11 +488,8 @@ impl Store {
         transaction.execute("UPDATE clears SET count = count + 1", [])?;
         // The files go before their rows, so a crash can't leave files the database doesn't know
         // about. Each account has its own folder for the site.
-        for account in fs::read_dir(&directory)? {
-            let account = account?;
-            if account.file_type()?.is_dir() && is_hash(&account.file_name().to_string_lossy()) {
-                remove_dir_if_present(&account.path().join(site))?;
-            }
+        for (_, account) in hash_folders(&directory)? {
+            remove_dir_if_present(&account.join(site))?;
         }
         transaction.execute("DELETE FROM images WHERE folder LIKE '%/' || ?1", [site])?;
         transaction.commit()?;
@@ -561,8 +628,16 @@ fn is_hash(name: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Deletes the least recently used images until the cache fits `max_bytes`.
-fn evict(directory: &Path, database: &Connection, max_bytes: u64) -> Result<(), ImageCacheError> {
+/// Deletes the least recently used images until the cache fits `max_bytes`, skipping images
+/// returned within `protect_for`. The cache can stay over the limit until they're older.
+fn evict(
+    directory: &Path,
+    database: &Connection,
+    max_bytes: u64,
+    recently_used: &mut HashMap<(String, String), Instant>,
+    protect_for: Duration,
+) -> Result<(), ImageCacheError> {
+    recently_used.retain(|_, used| used.elapsed() < protect_for);
     let mut total = total_bytes(database)?;
     if total <= max_bytes {
         return Ok(());
@@ -574,6 +649,9 @@ fn evict(directory: &Path, database: &Connection, max_bytes: u64) -> Result<(), 
     for (folder, name, bytes) in oldest_first {
         if total <= max_bytes {
             break;
+        }
+        if recently_used.contains_key(&(folder.clone(), name.clone())) {
+            continue;
         }
         remove(directory, database, &folder, &name)?;
         total -= bytes;
@@ -594,6 +672,24 @@ fn remove(
         "DELETE FROM images WHERE folder = ?1 AND name = ?2",
         [folder, name],
     )?;
+    Ok(())
+}
+
+/// Deletes the files in `partial` older than [`PARTIAL_FILE_LIFETIME`]: writes that didn't finish,
+/// and downloads the cache didn't keep.
+fn remove_old_partial_files(partial: &Path) -> io::Result<()> {
+    for file in fs::read_dir(partial)? {
+        let file = file?;
+        let age = file
+            .metadata()?
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok());
+        // A file whose age can't be read is treated as old, so it can't stay forever.
+        if age.is_none_or(|age| age >= PARTIAL_FILE_LIFETIME) {
+            remove_if_present(&file.path())?;
+        }
+    }
     Ok(())
 }
 
@@ -694,8 +790,30 @@ mod tests {
     use wp_api::wp_com::WpComSiteId;
 
     /// A JPEG whose bytes end with `bytes`.
-    fn image(bytes: &[u8]) -> ImageData {
-        ImageData::from_bytes([&[0xFF, 0xD8, 0xFF, 0xE0][..], bytes].concat()).unwrap()
+    fn image(bytes: &[u8]) -> Vec<u8> {
+        [&[0xFF, 0xD8, 0xFF, 0xE0][..], bytes].concat()
+    }
+
+    /// The contents of the cached image for `key`, if there is one.
+    async fn cached(cache: &ImageDiskCache, key: &CacheKey) -> Option<Vec<u8>> {
+        let image = cache.lookup(key).await.0?;
+        Some(fs::read(image.path).unwrap())
+    }
+
+    /// Downloads `contents` to a file the way the client does, stores it for `key`, and deletes
+    /// the download as the client does once every caller is done with it.
+    async fn store_download(
+        cache: &ImageDiskCache,
+        key: &CacheKey,
+        contents: Vec<u8>,
+        clears: u64,
+    ) -> Option<ImageData> {
+        let downloaded = cache.download_path();
+        fs::write(&downloaded, &contents).unwrap();
+        let info = read_image_file_info_at(&downloaded).unwrap().unwrap();
+        let stored = cache.store(key, &downloaded, info, clears).await;
+        fs::remove_file(downloaded).unwrap();
+        stored
     }
 
     fn key(name: &str) -> CacheKey {
@@ -743,11 +861,16 @@ mod tests {
         }
     }
 
+    /// A cache that doesn't protect returned images from eviction, so eviction order can be
+    /// tested.
     fn open(directory: &Path, max_bytes: u64) -> ImageDiskCache {
-        ImageDiskCache::new(
-            directory.to_string_lossy().into_owned(),
-            ByteSize::Bytes(max_bytes),
-        )
+        ImageDiskCache {
+            protect_for: Duration::ZERO,
+            ..ImageDiskCache::new(
+                directory.to_string_lossy().into_owned(),
+                ByteSize::Bytes(max_bytes),
+            )
+        }
     }
 
     /// How many times the cache has been cleared, as a download starting now would record it.
@@ -755,14 +878,13 @@ mod tests {
         cache.lookup(&key("unused")).await.1.unwrap()
     }
 
-    /// Stores `image` and waits until the cache's thread has done it.
-    async fn put(cache: &ImageDiskCache, name: &str, image: ImageData) {
-        put_key(cache, &key(name), image).await;
+    async fn put(cache: &ImageDiskCache, name: &str, contents: Vec<u8>) {
+        put_key(cache, &key(name), contents).await;
     }
 
-    async fn put_key(cache: &ImageDiskCache, key: &CacheKey, image: ImageData) {
-        cache.put(key, image, clears(cache).await);
-        cache.size_in_bytes().await.unwrap();
+    async fn put_key(cache: &ImageDiskCache, key: &CacheKey, contents: Vec<u8>) {
+        let clears = clears(cache).await;
+        store_download(cache, key, contents, clears).await;
     }
 
     /// The image files in the site folders, leaving out the database and the partial folder.
@@ -804,8 +926,8 @@ mod tests {
 
         put(&cache, "a", image(b"jpeg")).await;
 
-        assert_eq!(cache.lookup(&key("a")).await.0, Some(image(b"jpeg")));
-        assert_eq!(cache.lookup(&key("b")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, Some(image(b"jpeg")));
+        assert_eq!(cached(&cache, &key("b")).await, None);
     }
 
     #[tokio::test]
@@ -828,7 +950,7 @@ mod tests {
 
         let reopened = open(folder.path(), 1_000_000);
 
-        assert_eq!(reopened.lookup(&key("a")).await.0, Some(image(b"jpeg")));
+        assert_eq!(cached(&reopened, &key("a")).await, Some(image(b"jpeg")));
         assert_eq!(reopened.size_in_bytes().await.unwrap(), BLOCK_SIZE);
     }
 
@@ -842,9 +964,9 @@ mod tests {
 
         put(&cache, "c", image(b"c")).await;
 
-        assert!(cache.lookup(&key("a")).await.0.is_some());
-        assert_eq!(cache.lookup(&key("b")).await.0, None);
-        assert!(cache.lookup(&key("c")).await.0.is_some());
+        assert!(cached(&cache, &key("a")).await.is_some());
+        assert_eq!(cached(&cache, &key("b")).await, None);
+        assert!(cached(&cache, &key("c")).await.is_some());
         assert_eq!(cache.size_in_bytes().await.unwrap(), BLOCK_SIZE * 2);
         assert_eq!(image_files(folder.path()), 2);
     }
@@ -859,8 +981,8 @@ mod tests {
 
         let reopened = open(folder.path(), BLOCK_SIZE);
 
-        assert_eq!(reopened.lookup(&key("a")).await.0, None);
-        assert!(reopened.lookup(&key("b")).await.0.is_some());
+        assert_eq!(cached(&reopened, &key("a")).await, None);
+        assert!(cached(&reopened, &key("b")).await.is_some());
         assert_eq!(image_files(folder.path()), 1);
     }
 
@@ -871,7 +993,7 @@ mod tests {
 
         put(&cache, "a", image(&[0; 5_000])).await;
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, None);
         assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
         assert_eq!(image_files(folder.path()), 0);
     }
@@ -884,7 +1006,7 @@ mod tests {
         put(&cache, "a", image(b"old")).await;
         put(&cache, "a", image(b"newer")).await;
 
-        assert_eq!(cache.lookup(&key("a")).await.0, Some(image(b"newer")));
+        assert_eq!(cached(&cache, &key("a")).await, Some(image(b"newer")));
         assert_eq!(cache.size_in_bytes().await.unwrap(), BLOCK_SIZE);
     }
 
@@ -896,7 +1018,7 @@ mod tests {
 
         cache.clear().await.unwrap();
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, None);
         assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
         assert_eq!(image_files(folder.path()), 0);
     }
@@ -908,9 +1030,9 @@ mod tests {
         let clears = clears(&cache).await;
 
         cache.clear().await.unwrap();
-        cache.put(&key("a"), image(b"jpeg"), clears);
+        store_download(&cache, &key("a"), image(b"jpeg"), clears).await;
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, None);
         assert_eq!(image_files(folder.path()), 0);
         assert_eq!(
             fs::read_dir(folder.path().join(PARTIAL_FOLDER))
@@ -927,7 +1049,7 @@ mod tests {
         put(&cache, "a", image(b"jpeg")).await;
         fs::write(key("a").path(folder.path()), [200]).unwrap();
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, None);
         assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
         assert_eq!(image_files(folder.path()), 0);
     }
@@ -939,7 +1061,7 @@ mod tests {
         put(&cache, "a", image(b"jpeg")).await;
         fs::remove_file(key("a").path(folder.path())).unwrap();
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, None);
         assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
     }
 
@@ -953,7 +1075,7 @@ mod tests {
 
         let reopened = open(folder.path(), 1_000_000);
 
-        assert_eq!(reopened.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&reopened, &key("a")).await, None);
         assert_eq!(reopened.size_in_bytes().await.unwrap(), 0);
     }
 
@@ -973,8 +1095,8 @@ mod tests {
 
         put(&cache, "b", image(b"b")).await;
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
-        assert_eq!(cache.lookup(&key("b")).await.0, Some(image(b"b")));
+        assert_eq!(cached(&cache, &key("a")).await, None);
+        assert_eq!(cached(&cache, &key("b")).await, Some(image(b"b")));
         assert_eq!(cache.size_in_bytes().await.unwrap(), BLOCK_SIZE);
     }
 
@@ -990,8 +1112,8 @@ mod tests {
         let reopened = open(folder.path(), 1_000_000);
         put(&reopened, "b", image(b"b")).await;
 
-        assert_eq!(reopened.lookup(&key("a")).await.0, Some(image(b"a")));
-        assert_eq!(reopened.lookup(&key("b")).await.0, Some(image(b"b")));
+        assert_eq!(cached(&reopened, &key("a")).await, Some(image(b"a")));
+        assert_eq!(cached(&reopened, &key("b")).await, Some(image(b"b")));
     }
 
     #[tokio::test]
@@ -1000,7 +1122,7 @@ mod tests {
         let cache = open(folder.path(), 1_000_000);
         put(&cache, "a", image(b"a")).await;
         let unlisted = key("b").path(folder.path());
-        fs::write(&unlisted, image(b"b").bytes).unwrap();
+        fs::write(&unlisted, image(b"b")).unwrap();
         fs::write(folder.path().join("not-a-cached-image.txt"), b"keep").unwrap();
 
         cache.clear().await.unwrap();
@@ -1008,6 +1130,32 @@ mod tests {
         assert_eq!(image_files(folder.path()), 0);
         assert!(!unlisted.exists());
         assert!(folder.path().join("not-a-cached-image.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn storing_one_download_twice_for_the_same_image_leaves_nothing_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = open(folder.path(), 1_000_000);
+        let started = clears(&cache).await;
+        let downloaded = cache.download_path();
+        fs::write(&downloaded, image(b"a")).unwrap();
+        let info = read_image_file_info_at(&downloaded).unwrap().unwrap();
+
+        for _ in 0..2 {
+            cache
+                .store(&key("a"), &downloaded, info, started)
+                .await
+                .unwrap();
+        }
+        fs::remove_file(&downloaded).unwrap();
+
+        assert_eq!(
+            fs::read_dir(folder.path().join(PARTIAL_FOLDER))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(cached(&cache, &key("a")).await, Some(image(b"a")));
     }
 
     fn delete_database(directory: &Path) {
@@ -1029,7 +1177,7 @@ mod tests {
         let reopened = open(folder.path(), 1_000_000);
 
         assert_eq!(reopened.size_in_bytes().await.unwrap(), BLOCK_SIZE * 3);
-        assert_eq!(reopened.lookup(&key("a")).await.0, Some(image(b"a")));
+        assert_eq!(cached(&reopened, &key("a")).await, Some(image(b"a")));
         assert!(folder.path().join("not-a-cached-image.txt").exists());
     }
 
@@ -1045,8 +1193,8 @@ mod tests {
 
         let reopened = open(folder.path(), BLOCK_SIZE);
 
-        assert_eq!(reopened.lookup(&key("a")).await.0, None);
-        assert!(reopened.lookup(&key("b")).await.0.is_some());
+        assert_eq!(cached(&reopened, &key("a")).await, None);
+        assert!(cached(&reopened, &key("b")).await.is_some());
         assert_eq!(image_files(folder.path()), 1);
     }
 
@@ -1057,9 +1205,9 @@ mod tests {
         let clears = clears(&cache).await;
 
         open(folder.path(), 1_000_000).clear().await.unwrap();
-        cache.put(&key("a"), image(b"jpeg"), clears);
+        store_download(&cache, &key("a"), image(b"jpeg"), clears).await;
 
-        assert_eq!(cache.lookup(&key("a")).await.0, None);
+        assert_eq!(cached(&cache, &key("a")).await, None);
         assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
         assert_eq!(image_files(folder.path()), 0);
     }
@@ -1093,22 +1241,80 @@ mod tests {
         let reopened = open(folder.path(), 1_000_000);
 
         assert_eq!(reopened.size_in_bytes().await.unwrap(), BLOCK_SIZE * 2);
-        assert_eq!(reopened.lookup(&key("b")).await.0, Some(image(b"b")));
+        assert_eq!(cached(&reopened, &key("b")).await, Some(image(b"b")));
     }
 
     #[tokio::test]
-    async fn partial_files_left_by_an_interrupted_write_are_deleted_on_first_use() {
+    async fn old_partial_files_are_deleted_on_first_use_and_recent_ones_kept() {
         let folder = tempfile::tempdir().unwrap();
         let partial = folder.path().join(PARTIAL_FOLDER);
         fs::create_dir_all(&partial).unwrap();
-        fs::write(partial.join("abc.0"), b"half").unwrap();
+        fs::write(partial.join("old"), b"half").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(partial.join("old"))
+            .unwrap()
+            .set_modified(SystemTime::now() - PARTIAL_FILE_LIFETIME)
+            .unwrap();
+        // Possibly another cache's download, still being written.
+        fs::write(partial.join("recent"), b"half").unwrap();
 
         open(folder.path(), 1_000_000)
             .size_in_bytes()
             .await
             .unwrap();
 
-        assert_eq!(fs::read_dir(&partial).unwrap().count(), 0);
+        let left: Vec<_> = fs::read_dir(&partial)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["recent"]);
+    }
+
+    #[tokio::test]
+    async fn an_image_returned_in_the_last_minute_isnt_evicted() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = ImageDiskCache::new(
+            folder.path().to_string_lossy().into_owned(),
+            ByteSize::Bytes(BLOCK_SIZE),
+        );
+        put(&cache, "a", image(b"a")).await;
+
+        put(&cache, "b", image(b"b")).await;
+
+        // Over the limit until "a" is a minute old.
+        assert!(cached(&cache, &key("a")).await.is_some());
+        assert!(cached(&cache, &key("b")).await.is_some());
+        assert_eq!(cache.size_in_bytes().await.unwrap(), BLOCK_SIZE * 2);
+    }
+
+    #[tokio::test]
+    async fn a_stored_download_stays_where_it_was_downloaded_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = open(folder.path(), 1_000_000);
+        let clears = clears(&cache).await;
+        let downloaded = cache.download_path();
+        fs::write(&downloaded, image(b"a")).unwrap();
+        let info = read_image_file_info_at(&downloaded).unwrap().unwrap();
+
+        let stored = cache
+            .store(&key("a"), &downloaded, info, clears)
+            .await
+            .unwrap();
+
+        // Another caller sharing the download can still store it under its own key.
+        assert_eq!(fs::read(&downloaded).unwrap(), image(b"a"));
+        assert_eq!(fs::read(stored.path).unwrap(), image(b"a"));
+        assert!(
+            store_download(
+                &cache,
+                &site_key("a", Some(&wpcom_site(1))),
+                image(b"a"),
+                clears
+            )
+            .await
+            .is_some()
+        );
     }
 
     #[test]
@@ -1187,10 +1393,10 @@ mod tests {
 
         cache.clear_site(one.clone()).await.unwrap();
 
-        assert_eq!(cache.lookup(&site_key("a", Some(&one))).await.0, None);
-        assert_eq!(cache.lookup(&site_key("b", Some(&one))).await.0, None);
-        assert!(cache.lookup(&site_key("a", Some(&two))).await.0.is_some());
-        assert!(cache.lookup(&key("a")).await.0.is_some());
+        assert_eq!(cached(&cache, &site_key("a", Some(&one))).await, None);
+        assert_eq!(cached(&cache, &site_key("b", Some(&one))).await, None);
+        assert!(cached(&cache, &site_key("a", Some(&two))).await.is_some());
+        assert!(cached(&cache, &key("a")).await.is_some());
         assert_eq!(cache.size_in_bytes().await.unwrap(), BLOCK_SIZE * 2);
         assert!(
             !site_key("a", Some(&one))
@@ -1219,36 +1425,21 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let cache = open(folder.path(), 1_000_000);
         let site = Some(wpcom_site(1));
-        put_key(
-            &cache,
-            &account_key("a", site.as_ref(), &bearer("one")),
-            image(b"a"),
-        )
-        .await;
-        put_key(&cache, &account_key("b", None, &bearer("one")), image(b"b")).await;
-        put_key(
-            &cache,
-            &account_key("a", site.as_ref(), &bearer("two")),
-            image(b"a"),
-        )
-        .await;
+        let key = |name, site: Option<&SiteInfo>, token| account_key(name, site, &bearer(token));
+        put_key(&cache, &key("a", site.as_ref(), "one"), image(b"a")).await;
+        put_key(&cache, &key("b", None, "one"), image(b"b")).await;
+        put_key(&cache, &key("a", site.as_ref(), "two"), image(b"a")).await;
 
         cache
             .clear_account(account_folder(&bearer("one")))
             .await
             .unwrap();
 
-        let cached = |name, site: Option<&SiteInfo>, token| account_key(name, site, &bearer(token));
-        assert_eq!(
-            cache.lookup(&cached("a", site.as_ref(), "one")).await.0,
-            None
-        );
-        assert_eq!(cache.lookup(&cached("b", None, "one")).await.0, None);
+        assert_eq!(cached(&cache, &key("a", site.as_ref(), "one")).await, None);
+        assert_eq!(cached(&cache, &key("b", None, "one")).await, None);
         assert!(
-            cache
-                .lookup(&cached("a", site.as_ref(), "two"))
+            cached(&cache, &key("a", site.as_ref(), "two"))
                 .await
-                .0
                 .is_some()
         );
         assert_eq!(image_files(folder.path()), 1);
@@ -1259,19 +1450,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let cache = open(folder.path(), 1_000_000);
         let site = wpcom_site(1);
-        put_key(
-            &cache,
-            &account_key("a", Some(&site), &bearer("one")),
-            image(b"a"),
-        )
-        .await;
-        put_key(
-            &cache,
-            &account_key("a", Some(&site), &bearer("two")),
-            image(b"a"),
-        )
-        .await;
-        put_key(&cache, &account_key("a", None, &bearer("two")), image(b"a")).await;
+        let key = |site: Option<&SiteInfo>, token| account_key("a", site, &bearer(token));
+        put_key(&cache, &key(Some(&site), "one"), image(b"a")).await;
+        put_key(&cache, &key(Some(&site), "two"), image(b"a")).await;
+        put_key(&cache, &key(None, "two"), image(b"a")).await;
 
         cache.clear_site(site.clone()).await.unwrap();
 
@@ -1287,9 +1469,9 @@ mod tests {
         let started = clears(&cache).await;
 
         cache.clear_site(site.clone()).await.unwrap();
-        cache.put(&site_key("a", Some(&site)), image(b"a"), started);
+        store_download(&cache, &site_key("a", Some(&site)), image(b"a"), started).await;
 
-        assert_eq!(cache.lookup(&site_key("a", Some(&site))).await.0, None);
+        assert_eq!(cached(&cache, &site_key("a", Some(&site))).await, None);
         assert_eq!(image_files(folder.path()), 0);
     }
 
@@ -1322,8 +1504,8 @@ mod tests {
         let reopened = open(folder.path(), 1_000_000);
         reopened.clear_site(site.clone()).await.unwrap();
 
-        assert_eq!(reopened.lookup(&site_key("a", Some(&site))).await.0, None);
-        assert_eq!(reopened.lookup(&key("b")).await.0, Some(image(b"b")));
+        assert_eq!(cached(&reopened, &site_key("a", Some(&site))).await, None);
+        assert_eq!(cached(&reopened, &key("b")).await, Some(image(b"b")));
         assert_eq!(reopened.size_in_bytes().await.unwrap(), BLOCK_SIZE);
     }
 
@@ -1343,7 +1525,7 @@ mod tests {
 
         let reopened = open(folder.path(), 1_000_000);
 
-        assert_eq!(reopened.lookup(&key("a")).await.0, Some(image(b"a")));
+        assert_eq!(cached(&reopened, &key("a")).await, Some(image(b"a")));
         assert_eq!(reopened.size_in_bytes().await.unwrap(), BLOCK_SIZE);
     }
 }

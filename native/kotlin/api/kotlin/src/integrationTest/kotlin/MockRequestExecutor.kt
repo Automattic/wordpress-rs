@@ -46,6 +46,10 @@ class MockRequestExecutor(private var stubs: List<Stub> = listOf()) : RequestExe
         TODO("Not yet implemented")
     }
 
+    override suspend fun download(request: WpNetworkRequest, destinationPath: String): WpNetworkResponse {
+        TODO("Not yet implemented")
+    }
+
     override suspend fun sleep(millis: ULong) {
         delay(millis.toLong())
     }

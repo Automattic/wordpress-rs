@@ -5455,6 +5455,7 @@ dependencies = [
  "serde_urlencoded",
  "strum",
  "strum_macros",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "uniffi",

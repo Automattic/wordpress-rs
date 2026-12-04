@@ -70,6 +70,8 @@ dependencies {
         }
     }
     androidTestImplementation(libs.kotlinx.coroutines.test)
+    androidTestImplementation(libs.okhttp.mockwebserver)
+    androidTestImplementation(libs.okhttp.tls)
 
     testImplementation(libs.junit)
     testImplementation(libs.jna)

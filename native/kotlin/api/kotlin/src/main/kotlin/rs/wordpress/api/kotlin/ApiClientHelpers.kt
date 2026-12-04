@@ -26,6 +26,10 @@ fun <T> mapWpApiExceptionToWpRequestResult(apiException: WpApiException): WpRequ
             filePath = apiException.filePath
         )
 
+        is WpApiException.DownloadFileUnwritable -> WpRequestResult.DownloadFileUnwritable<T>(
+            filePath = apiException.filePath
+        )
+
         is WpApiException.ResponseParsingException -> WpRequestResult.ResponseParsingError<T>(
             reason = apiException.reason,
             response = apiException.response,

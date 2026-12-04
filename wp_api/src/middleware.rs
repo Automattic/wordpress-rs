@@ -315,6 +315,15 @@ mod tests {
                 unimplemented!()
             }
 
+            async fn download(
+                &self,
+                request: std::sync::Arc<crate::request::WpNetworkRequest>,
+                destination_path: String,
+            ) -> Result<crate::request::WpNetworkResponse, crate::prelude::RequestExecutionError>
+            {
+                crate::request::download_through_execute(self, request, destination_path).await
+            }
+
             async fn sleep(&self, _: u64) {}
 
             fn cancel(&self, _: Arc<RequestContext>) {}
@@ -468,6 +477,15 @@ mod tests {
                     request_url: request.url().0,
                     request_method: request.method(),
                 })
+            }
+
+            async fn download(
+                &self,
+                request: std::sync::Arc<crate::request::WpNetworkRequest>,
+                destination_path: String,
+            ) -> Result<crate::request::WpNetworkResponse, crate::prelude::RequestExecutionError>
+            {
+                crate::request::download_through_execute(self, request, destination_path).await
             }
 
             async fn sleep(&self, _: u64) {}

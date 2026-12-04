@@ -48,6 +48,7 @@ final class ImageClientTests {
         let downloaded = try await client.fetch(url, options: Self.width400)
         let cached = try await client.fetch(url, options: Self.width400)
         #expect(cached == downloaded)
+        #expect(cached.fileURL.path.hasPrefix(folder.path))
         #expect(StubImageServer.requests.count == 1)
 
         try await cache.clear()
@@ -90,7 +91,7 @@ final class ImageClientTests {
             options: Self.width400
         )
 
-        #expect(image.bytes == Self.jpeg)
+        #expect(try Data(contentsOf: image.fileURL) == Self.jpeg)
         #expect(image.format == .jpeg)
         let requests = StubImageServer.requests
         #expect(requests.count == 1)
@@ -133,7 +134,7 @@ final class ImageClientTests {
             options: Self.width400
         )
 
-        #expect(image.bytes == Self.jpeg)
+        #expect(try Data(contentsOf: image.fileURL) == Self.jpeg)
         let requests = StubImageServer.requests.map {
             HostAndToken(host: $0.url?.host, authorization: $0.value(forHTTPHeaderField: "Authorization"))
         }
@@ -164,7 +165,7 @@ final class ImageClientTests {
             options: Self.width400
         )
 
-        #expect(image.bytes == Self.jpeg)
+        #expect(try Data(contentsOf: image.fileURL) == Self.jpeg)
         #expect(screenshotRequests.value == 2)
     }
 
@@ -199,6 +200,28 @@ final class ImageClientTests {
                 case .deviceIsOfflineError = reason
             else { return false }
             return true
+        }
+    }
+
+    @Test
+    func aCacheFolderThatCantBeWrittenFailsTheFetch() async throws {
+        StubImageServer.reset { _ in .image(Self.jpeg, contentType: "image/jpeg") }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubImageServer.self]
+        let client = WPComApiClient(
+            urlSession: URLSession(configuration: configuration),
+            authentication: .bearer(token: Self.token),
+            imageCache: ImageDiskCache(directory: "/nonexistent-wordpress-rs-test/images", maxSize: .megabytes(1))
+        )
+
+        await #expect {
+            _ = try await client.images().fetch(URL(string: "https://example.com/a.jpg")!, options: Self.width400)
+        } throws: { error in
+            guard
+                case .RequestFailed(let failure) = error as? ImageError,
+                case .DownloadFileUnwritable(let filePath) = failure
+            else { return false }
+            return filePath.hasPrefix("/nonexistent-wordpress-rs-test/images/partial/")
         }
     }
 

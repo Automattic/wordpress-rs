@@ -255,6 +255,11 @@ impl From<RequestExecutionError> for WordPressOrgApiClientError {
                     reason: "file could not be read".to_string(),
                 }
             }
+            RequestExecutionError::DownloadFileUnwritable { .. } => {
+                WordPressOrgApiClientError::RequestEncodingError {
+                    reason: "the download could not be saved".to_string(),
+                }
+            }
         }
     }
 }

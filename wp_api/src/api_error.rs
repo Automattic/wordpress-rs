@@ -48,6 +48,11 @@ pub enum WpApiError {
     MediaFileUnreadable {
         file_path: String,
     },
+    /// A download couldn't be written to its file. See
+    /// [`RequestExecutionError::DownloadFileUnwritable`].
+    DownloadFileUnwritable {
+        file_path: String,
+    },
     ResponseParsingError {
         reason: String,
         response: String,
@@ -82,6 +87,7 @@ impl WpApiError {
             WpApiError::RequestExecutionFailed { status_code, .. } => *status_code,
             WpApiError::MediaFileNotFound { .. }
             | WpApiError::MediaFileUnreadable { .. }
+            | WpApiError::DownloadFileUnwritable { .. }
             | WpApiError::ResponseParsingError { .. }
             | WpApiError::SiteUrlParsingError { .. } => None,
         }
@@ -131,6 +137,7 @@ impl WpSupportsLocalization for WpApiError {
             WpApiError::MediaFileUnreadable { file_path } => {
                 WpMessages::media_file_unreadable(file_path)
             }
+            WpApiError::DownloadFileUnwritable { .. } => WpMessages::download_file_unwritable(),
             WpApiError::ResponseParsingError { reason, .. } => {
                 WpMessages::response_parsing_error(reason)
             }
@@ -632,6 +639,11 @@ pub enum RequestExecutionError {
     MediaFileUnreadable {
         file_path: String,
     },
+    /// The file a download was being written to couldn't be created or written, for example
+    /// because the disk is full.
+    DownloadFileUnwritable {
+        file_path: String,
+    },
 }
 
 impl WpSupportsLocalization for RequestExecutionError {
@@ -643,6 +655,9 @@ impl WpSupportsLocalization for RequestExecutionError {
             }
             RequestExecutionError::MediaFileUnreadable { file_path } => {
                 WpMessages::media_file_unreadable(file_path)
+            }
+            RequestExecutionError::DownloadFileUnwritable { .. } => {
+                WpMessages::download_file_unwritable()
             }
         }
     }
@@ -988,6 +1003,9 @@ impl From<RequestExecutionError> for WpApiError {
             }
             RequestExecutionError::MediaFileUnreadable { file_path } => {
                 Self::MediaFileUnreadable { file_path }
+            }
+            RequestExecutionError::DownloadFileUnwritable { file_path } => {
+                Self::DownloadFileUnwritable { file_path }
             }
         }
     }

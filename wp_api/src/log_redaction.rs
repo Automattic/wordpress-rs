@@ -509,6 +509,9 @@ pub fn wp_api_error_log_description(error: &WpApiError, policy: WpRequestErrorLo
         WpApiError::MediaFileUnreadable { file_path } => {
             format!("MediaFileUnreadable(path={file_path})")
         }
+        WpApiError::DownloadFileUnwritable { file_path } => {
+            format!("DownloadFileUnwritable(path={file_path})")
+        }
         WpApiError::SiteUrlParsingError { reason } => {
             format!("SiteUrlParsingError(reason={reason})")
         }
@@ -643,6 +646,9 @@ fn request_execution_error_description(
         }
         RequestExecutionError::MediaFileUnreadable { file_path } => {
             format!("MediaFileUnreadable(path={file_path})")
+        }
+        RequestExecutionError::DownloadFileUnwritable { file_path } => {
+            format!("DownloadFileUnwritable(path={file_path})")
         }
     }
 }

@@ -190,6 +190,14 @@ impl RequestExecutor for TestExecutor {
         unreachable!("The image client doesn't upload")
     }
 
+    async fn download(
+        &self,
+        request: std::sync::Arc<wp_api::request::WpNetworkRequest>,
+        destination_path: String,
+    ) -> Result<wp_api::request::WpNetworkResponse, wp_api::prelude::RequestExecutionError> {
+        wp_api::request::download_through_execute(self, request, destination_path).await
+    }
+
     async fn sleep(&self, millis: u64) {
         self.sleeps.lock().unwrap().push(millis);
     }
@@ -234,6 +242,37 @@ fn cached_in(
         cache.clone(),
     );
     (Arc::new(client), executor, cache)
+}
+
+/// Waits until `callers` fetches are waiting on one download. Each fetch looks in the cache first,
+/// on the cache's thread, so its download starts a moment after it's first polled.
+async fn until_sharing(client: &ImageClient, callers: usize) {
+    for _ in 0..5_000 {
+        let sharing = client
+            .loader
+            .downloads
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(WeakShared::upgrade)
+            // Counting the one just upgraded.
+            .any(|download| download.strong_count() == Some(callers + 1));
+        if sharing {
+            return;
+        }
+        // The cache's thread works meanwhile; the yield lets the fetches move on.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+    panic!("{callers} fetches never shared a download");
+}
+
+/// The files left in the cache's `partial` folder.
+fn partial_files(folder: &tempfile::TempDir) -> Vec<PathBuf> {
+    std::fs::read_dir(folder.path().join("partial"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect()
 }
 
 fn signed_in() -> (Arc<ImageClient>, Arc<TestExecutor>) {
@@ -285,13 +324,11 @@ async fn public_images_load_through_photon_without_the_token() {
 
     let url = "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1";
     assert_eq!(
-        image,
-        ImageData {
-            bytes: fake_image("image/jpeg", url),
-            format: ImageFileFormat::Jpeg,
-            is_animated: false,
-        }
+        std::fs::read(&image.path).unwrap(),
+        fake_image("image/jpeg", url)
     );
+    assert_eq!(image.format, ImageFileFormat::Jpeg);
+    assert!(!image.is_animated);
     assert_eq!(executor.sent(), [sent(url, false)]);
 }
 
@@ -691,7 +728,7 @@ async fn callers_asking_for_the_same_image_share_one_download() {
     let first = client.fetch("https://example.com/a.jpg".to_string(), width(400));
     let second = client.fetch("https://example.com/a.jpg".to_string(), width(400));
     let release = async {
-        tokio::task::yield_now().await;
+        until_sharing(&client, 2).await;
         release.send(()).unwrap();
     };
     let (first, second, ()) = futures::join!(first, second, release);
@@ -708,7 +745,11 @@ async fn giving_up_on_a_download_cancels_its_request() {
     executor.reply("https://i0.wp.com/", Reply::Hold(held));
 
     let mut fetch = Box::pin(client.fetch("https://example.com/a.jpg".to_string(), width(400)));
-    assert!(futures::poll!(fetch.as_mut()).is_pending());
+    let waiting = Box::pin(until_sharing(&client, 1));
+    assert!(matches!(
+        futures::future::select(fetch.as_mut(), waiting).await,
+        futures::future::Either::Right(_)
+    ));
     drop(fetch);
 
     assert_eq!(executor.cancelled.lock().unwrap().len(), 1);
@@ -731,6 +772,45 @@ async fn a_cached_image_is_loaded_without_a_request() {
 
     assert_eq!(cached, downloaded);
     assert_eq!(executor.sent().len(), 1);
+    assert!(Path::new(&cached.path).starts_with(folder.path()));
+    assert_eq!(
+        std::fs::read(&cached.path).unwrap(),
+        fake_image(
+            "image/jpeg",
+            "https://i0.wp.com/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1"
+        )
+    );
+    // The download itself was deleted once it was stored.
+    assert!(partial_files(&folder).is_empty());
+}
+
+#[tokio::test]
+async fn callers_sharing_a_download_for_different_sites_each_get_a_cached_copy() {
+    let folder = tempfile::tempdir().unwrap();
+    let (client, executor, cache) = cached_in(&folder);
+    let (release, held) = oneshot::channel();
+    executor.reply("https://i0.wp.com/", Reply::Hold(held));
+    let site_images = client.clone().for_site(example_site(), None);
+
+    let for_site = site_images.fetch("https://example.com/a.jpg".to_string(), width(400));
+    let for_no_site = client.fetch("https://example.com/a.jpg".to_string(), width(400));
+    let release = async {
+        until_sharing(&client, 2).await;
+        release.send(()).unwrap();
+    };
+    let (for_site, for_no_site, ()) = futures::join!(for_site, for_no_site, release);
+
+    let (for_site, for_no_site) = (for_site.unwrap(), for_no_site.unwrap());
+    assert_eq!(executor.sent().len(), 1);
+    assert_ne!(for_site.path, for_no_site.path);
+    assert_eq!(
+        std::fs::read(&for_site.path).unwrap(),
+        std::fs::read(&for_no_site.path).unwrap()
+    );
+    assert!(partial_files(&folder).is_empty());
+    cache.clear_site(example_site()).await.unwrap();
+    assert!(!Path::new(&for_site.path).exists());
+    assert!(Path::new(&for_no_site.path).exists());
 }
 
 #[tokio::test]
@@ -814,6 +894,7 @@ async fn an_answer_that_isnt_an_image_is_reported_and_not_cached() {
 
     assert_eq!(result, Err(ImageError::NotAnImage));
     assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
+    assert!(partial_files(&folder).is_empty());
 }
 
 #[tokio::test]
@@ -832,6 +913,7 @@ async fn a_failed_download_isnt_cached() {
         Err(ImageError::UnexpectedStatus { status_code: 404 })
     );
     assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
+    assert!(partial_files(&folder).is_empty());
 
     client
         .fetch("https://example.com/a.jpg".to_string(), width(400))
@@ -904,8 +986,10 @@ async fn an_image_still_downloading_when_the_cache_is_cleared_isnt_stored() {
     };
     let (result, ()) = futures::join!(fetch, clear_then_release);
 
-    assert!(result.is_ok());
+    // The caller still gets the image, as the downloaded file the cache didn't keep.
+    let image = result.unwrap();
     assert_eq!(cache.size_in_bytes().await.unwrap(), 0);
+    assert_eq!(partial_files(&folder), [PathBuf::from(&image.path)]);
 }
 
 #[tokio::test]
@@ -921,7 +1005,7 @@ async fn cancelling_a_call_cancels_its_request() {
         cancellation.clone(),
     );
     let cancel = async {
-        tokio::task::yield_now().await;
+        until_sharing(&client, 1).await;
         cancellation.cancel();
     };
     let (result, ()) = futures::join!(fetch, cancel);
@@ -962,9 +1046,9 @@ async fn cancelling_one_caller_keeps_a_shared_download_going() {
     );
     let kept = client.fetch("https://example.com/a.jpg".to_string(), width(400));
     let cancel_then_release = async {
-        tokio::task::yield_now().await;
+        until_sharing(&client, 2).await;
         cancellation.cancel();
-        tokio::task::yield_now().await;
+        until_sharing(&client, 1).await;
         release.send(()).unwrap();
     };
     let (cancelled, kept, ()) = futures::join!(cancelled, kept, cancel_then_release);
