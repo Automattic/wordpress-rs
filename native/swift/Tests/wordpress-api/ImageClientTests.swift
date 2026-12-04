@@ -14,7 +14,10 @@ struct ImageClientTests {
     private static let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0, 1, 2, 3])
     private static let width400 = PhotonOptions(size: .width(width: 400), quality: nil)
 
-    private func images(answering respond: @escaping @Sendable (URLRequest) -> StubbedResponse) -> ImageClient {
+    private func images(
+        format: PhotonFormat = .jpeg,
+        answering respond: @escaping @Sendable (URLRequest) -> StubbedResponse
+    ) -> ImageClient {
         StubImageServer.reset(respond)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubImageServer.self]
@@ -22,7 +25,16 @@ struct ImageClientTests {
             urlSession: URLSession(configuration: configuration),
             authentication: .bearer(token: Self.token)
         )
-        .images
+        .images(format: format)
+    }
+
+    @Test
+    func webPIsAskedForWhenTheClientIsForWebP() async throws {
+        let client = images(format: .webp) { _ in .image(Self.jpeg, contentType: "image/webp") }
+
+        _ = try await client.fetch(URL(string: "https://example.com/a.jpg")!, options: Self.width400)
+
+        #expect(StubImageServer.requests.first?.value(forHTTPHeaderField: "Accept") == "image/webp,image/*")
     }
 
     @Test
@@ -32,7 +44,7 @@ struct ImageClientTests {
         let image = try await client.fetch(URL(string: "https://example.com/a.jpg")!, options: Self.width400)
 
         #expect(image.bytes == Self.jpeg)
-        #expect(image.contentType == "image/jpeg")
+        #expect(image.format == .jpeg)
         let requests = StubImageServer.requests
         #expect(requests.count == 1)
         #expect(
@@ -148,8 +160,8 @@ struct ImageClientTests {
         fetch.cancel()
 
         try await waitUntil { StubImageServer.stoppedHeldRequests == 1 }
-        guard case .failure(ImageError.Cancelled) = await fetch.result else {
-            Issue.record("Expected the call to end as cancelled")
+        guard case .failure(let error) = await fetch.result, error is CancellationError else {
+            Issue.record("Expected the call to throw CancellationError")
             return
         }
     }

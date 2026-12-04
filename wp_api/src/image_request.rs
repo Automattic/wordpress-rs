@@ -2,6 +2,7 @@
 //! account's token, or through the authenticated proxy for private Atomic sites.
 
 use crate::photon::{PhotonOptions, is_mshots, is_photon, parse_web_url, photon_url};
+use crate::wp_com::WpComSiteId;
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -19,16 +20,22 @@ pub enum ImageSite {
     /// A private Atomic site. Its images load through a WordPress.com proxy with the account's
     /// token. `site_host` is the site's own host, such as `example.wpcomstaging.com`. Images on
     /// other hosts are treated as public.
-    PrivateAtomic { site_id: u64, site_host: String },
+    PrivateAtomic {
+        site_id: WpComSiteId,
+        site_host: String,
+    },
     /// A private self-hosted site. Its images load as they are: Photon can't read them, and no
     /// WordPress.com proxy serves them.
+    ///
+    /// The image client also uses this case for images on any site, public ones included, that can
+    /// only load from their own URL, such as one Photon failed to fetch. No token is sent.
     PrivateSelfHosted,
 }
 
 /// The format Photon sends resized images in. Photon picks it from the request's `Accept` header,
 /// not from the URL.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum ImageFormat {
+pub enum PhotonFormat {
     /// JPEG for photos and GIF for animated images, which every image view can show.
     #[default]
     Jpeg,
@@ -37,11 +44,11 @@ pub enum ImageFormat {
     Webp,
 }
 
-impl ImageFormat {
+impl PhotonFormat {
     fn accept_header(self) -> &'static str {
         match self {
-            ImageFormat::Jpeg => "image/*",
-            ImageFormat::Webp => "image/webp,image/*",
+            PhotonFormat::Jpeg => "image/*",
+            PhotonFormat::Webp => "image/webp,image/*",
         }
     }
 }
@@ -71,7 +78,7 @@ pub fn image_request(
     image_url: String,
     options: PhotonOptions,
     site: ImageSite,
-    format: ImageFormat,
+    format: PhotonFormat,
 ) -> ImageRequest {
     let accept = format.accept_header().to_owned();
     let (url, sends_wpcom_token) = image_url_and_token(image_url, options, site);
@@ -187,7 +194,8 @@ fn atomic_proxy_token_url(url: &Url) -> Option<Url> {
         .strip_prefix("/wpcom/v2/sites/")?
         .strip_suffix("/atomic-auth-proxy/file")?
         .parse()
-        .ok()?;
+        .ok()
+        .map(WpComSiteId)?;
     let mut pairs = url.query_pairs();
     let (name, path) = pairs.next()?;
     if name != "path" || pairs.next().is_some() {
@@ -205,7 +213,7 @@ fn atomic_proxy_token_url(url: &Url) -> Option<Url> {
 /// The proxy URL for a file on a private Atomic site, or `None` when `url` isn't one of the
 /// site's uploaded files. A Photon URL for one of the site's files counts, because Photon can't
 /// read private files.
-fn atomic_proxy_url(url: &Url, site_id: u64, site_host: &str) -> Option<Url> {
+fn atomic_proxy_url(url: &Url, site_id: WpComSiteId, site_host: &str) -> Option<Url> {
     let site_host = site_host.to_ascii_lowercase();
     let path = if is_photon(url) {
         url.path()
@@ -224,7 +232,7 @@ fn atomic_proxy_url(url: &Url, site_id: u64, site_host: &str) -> Option<Url> {
     Some(atomic_proxy(site_id, &file_segments(file)?))
 }
 
-fn atomic_proxy(site_id: u64, segments: &[String]) -> Url {
+fn atomic_proxy(site_id: WpComSiteId, segments: &[String]) -> Url {
     let mut proxy = Url::parse(&format!("{ATOMIC_PROXY}/{site_id}/atomic-auth-proxy/file"))
         .expect("the proxy URL is valid");
     proxy
@@ -289,13 +297,13 @@ mod tests {
                 quality: None,
             },
             site,
-            ImageFormat::Jpeg,
+            PhotonFormat::Jpeg,
         )
     }
 
     fn atomic() -> ImageSite {
         ImageSite::PrivateAtomic {
-            site_id: SITE_ID,
+            site_id: WpComSiteId(SITE_ID),
             site_host: SITE_HOST.to_string(),
         }
     }
@@ -367,7 +375,7 @@ mod tests {
     #[test]
     fn private_atomic_site_host_is_compared_case_insensitively() {
         let site = ImageSite::PrivateAtomic {
-            site_id: SITE_ID,
+            site_id: WpComSiteId(SITE_ID),
             site_host: "Example.WPComStaging.com".to_string(),
         };
         assert_eq!(
@@ -585,9 +593,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::jpeg(ImageFormat::Jpeg, "image/*")]
-    #[case::webp(ImageFormat::Webp, "image/webp,image/*")]
-    fn the_format_picks_the_accept_header(#[case] format: ImageFormat, #[case] accept: &str) {
+    #[case::jpeg(PhotonFormat::Jpeg, "image/*")]
+    #[case::webp(PhotonFormat::Webp, "image/webp,image/*")]
+    fn the_format_picks_the_accept_header(#[case] format: PhotonFormat, #[case] accept: &str) {
         let options = PhotonOptions {
             size: PhotonSize::Width { width: 400 },
             quality: None,

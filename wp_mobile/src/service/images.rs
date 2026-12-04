@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex};
 use url::Url;
 use wp_api::api_client::WpApiClientDelegate;
 use wp_api::auth::WpAuthenticationProvider;
-use wp_api::image_request::{ImageFormat, ImageRequest, ImageSite, image_request, wpcom_token_url};
+use wp_api::image_format::{ImageFileFormat, read_image_file_info};
+use wp_api::image_request::{
+    ImageRequest, ImageSite, PhotonFormat, image_request, wpcom_token_url,
+};
 use wp_api::photon::{PhotonOptions, is_mshots_url, is_photon_url};
 use wp_api::prelude::{RequestExecutionError, WpApiError};
 use wp_api::request::endpoint::WpEndpointUrl;
@@ -25,12 +28,25 @@ const MSHOTS_RETRY_WAITS: &[u64] = &[1_000, 2_000, 3_000, 5_000, 8_000, 13_000];
 /// The path mShots redirects to while a screenshot is being made. It serves a placeholder GIF.
 const MSHOTS_PLACEHOLDER_PATH: &str = "/mshots/v1/default";
 
-/// An image's bytes, as the server sent them.
+/// An image's bytes, as the server sent them, and what they say about the image.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImageData {
     pub bytes: Vec<u8>,
-    /// The `Content-Type` the server sent, such as `image/jpeg`.
-    pub content_type: Option<String>,
+    pub format: ImageFileFormat,
+    /// Whether the image has more than one frame, so the view should animate it.
+    pub is_animated: bool,
+}
+
+impl ImageData {
+    /// Returns `None` when `bytes` aren't an image in a format the apps can show.
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        let info = read_image_file_info(&bytes)?;
+        Some(Self {
+            bytes,
+            format: info.format,
+            is_animated: info.is_animated,
+        })
+    }
 }
 
 #[allow(clippy::large_enum_variant)] // Boxing doesn't cross the FFI boundary.
@@ -43,6 +59,11 @@ pub enum ImageError {
     /// The server answered with a status other than 2xx.
     #[error("The server answered the image request with status {status_code}.")]
     UnexpectedStatus { status_code: u32 },
+
+    /// The server answered with something other than an image the apps can show, such as a
+    /// login page or an SVG.
+    #[error("The server's answer to the image request wasn't an image.")]
+    NotAnImage,
 
     /// mShots was still making the site screenshot after every retry.
     #[error("The site screenshot wasn't ready after waiting for it.")]
@@ -103,12 +124,17 @@ type Download = Shared<BoxFuture<'static, DownloadResult>>;
 /// at the same time share one download.
 #[derive(uniffi::Object)]
 pub struct ImageClient {
+    loader: Arc<Loader>,
+    format: PhotonFormat,
+}
+
+/// The state every client made from one [`ImageClient::new`] shares.
+struct Loader {
     executor: Arc<dyn RequestExecutor>,
     auth: Arc<WpAuthenticationProvider>,
     wpcom: WpComApiClient,
     /// What each host turned out to be, by lowercase host.
     sites: Mutex<HashMap<String, ImageSite>>,
-    format: Mutex<ImageFormat>,
     /// Downloads in progress, so callers asking for the same request share one. Weak, so a
     /// download every caller has given up on is dropped and cancelled.
     downloads: Mutex<HashMap<ImageRequestKey, WeakShared<BoxFuture<'static, DownloadResult>>>>,
@@ -137,7 +163,7 @@ impl ImageClient {
     /// token.
     #[uniffi::constructor]
     pub fn new(delegate: WpApiClientDelegate) -> Self {
-        Self {
+        let loader = Loader {
             executor: delegate.request_executor.clone(),
             auth: delegate.auth_provider.clone(),
             // Site lookups go to WordPress.com, so they must never carry a self-hosted site's
@@ -149,15 +175,22 @@ impl ImageClient {
                 ..delegate
             }),
             sites: Mutex::default(),
-            format: Mutex::default(),
             downloads: Mutex::default(),
+        };
+        Self {
+            loader: Arc::new(loader),
+            format: PhotonFormat::default(),
         }
     }
 
-    /// Sets the format Photon sends images in. The default is [`ImageFormat::Jpeg`]. Images already
-    /// downloading keep the format they were asked for in.
-    pub fn set_format(&self, format: ImageFormat) {
-        *self.format.lock().expect("format lock poisoned") = format;
+    /// Returns a client that asks Photon for images in `format`. A new client asks for
+    /// [`PhotonFormat::Jpeg`]. The returned client shares this one's downloads and what it has
+    /// learned about sites, so making one is cheap.
+    pub fn with_format(&self, format: PhotonFormat) -> Self {
+        Self {
+            loader: self.loader.clone(),
+            format,
+        }
     }
 
     /// Downloads `image_url`, resized to `options` where the server can resize it.
@@ -167,11 +200,49 @@ impl ImageClient {
     /// and the answer is remembered.
     ///
     /// Cancelling the call cancels the download, unless another caller is waiting for it too.
+    /// Swift's async calls can't be cancelled this way: use the Swift wrapper, which calls
+    /// [`ImageClient::fetch_cancellable`].
     pub async fn fetch(
         &self,
         image_url: String,
         options: PhotonOptions,
         site: Option<ImageSite>,
+    ) -> Result<ImageData, ImageError> {
+        self.loader
+            .download_image(image_url, options, site, self.format)
+            .await
+    }
+
+    /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
+    /// dropping them. Calling `cancellation.cancel()` ends the call with
+    /// [`ImageError::Cancelled`].
+    pub async fn fetch_cancellable(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        site: Option<ImageSite>,
+        cancellation: Arc<ImageFetchCancellation>,
+    ) -> Result<ImageData, ImageError> {
+        cancellable(self.fetch(image_url, options, site), &cancellation).await
+    }
+}
+
+async fn cancellable(
+    fetch: impl std::future::Future<Output = Result<ImageData, ImageError>>,
+    cancellation: &ImageFetchCancellation,
+) -> Result<ImageData, ImageError> {
+    let (fetch, handle) = abortable(fetch);
+    cancellation.register(handle);
+    fetch.await.unwrap_or(Err(ImageError::Cancelled))
+}
+
+impl Loader {
+    async fn download_image(
+        &self,
+        image_url: String,
+        options: PhotonOptions,
+        site: Option<ImageSite>,
+        format: PhotonFormat,
     ) -> Result<ImageData, ImageError> {
         let host = Url::parse(&image_url)
             .ok()
@@ -181,7 +252,6 @@ impl ImageClient {
             .or_else(|| host.as_ref().and_then(|host| self.remembered_site(host)))
             .unwrap_or_else(|| default_site(host.as_deref()));
 
-        let format = *self.format.lock().expect("format lock poisoned");
         let request = image_request(image_url.clone(), options.clone(), site.clone(), format);
         let result = self.download(&request).await;
 
@@ -213,29 +283,14 @@ impl ImageClient {
         }
     }
 
-    /// The same as [`ImageClient::fetch`], for platforms whose async calls can't be cancelled by
-    /// dropping them. Calling `cancellation.cancel()` ends the call with
-    /// [`ImageError::Cancelled`].
-    pub async fn fetch_cancellable(
-        &self,
-        image_url: String,
-        options: PhotonOptions,
-        site: Option<ImageSite>,
-        cancellation: Arc<ImageFetchCancellation>,
-    ) -> Result<ImageData, ImageError> {
-        let (fetch, handle) = abortable(self.fetch(image_url, options, site));
-        cancellation.register(handle);
-        fetch.await.unwrap_or(Err(ImageError::Cancelled))
-    }
-}
-
-impl ImageClient {
-    /// Downloads `image_url` itself, without Photon or the token.
+    /// Downloads `image_url` itself, without Photon or the token. Uses
+    /// [`ImageSite::PrivateSelfHosted`] whatever the site is, because that's the case that loads an
+    /// image from its own URL.
     async fn load_directly(
         &self,
         image_url: String,
         options: PhotonOptions,
-        format: ImageFormat,
+        format: PhotonFormat,
     ) -> DownloadResult {
         let request = image_request(image_url, options, ImageSite::PrivateSelfHosted, format);
         self.download(&request).await
@@ -251,6 +306,9 @@ impl ImageClient {
 
     /// Looks up the site at `host` on WordPress.com. Remembers the answer unless the lookup itself
     /// failed, so a dropped connection is retried next time.
+    ///
+    /// Only called after Photon refused the image. A site with no proxy for its images is then
+    /// [`ImageSite::PrivateSelfHosted`], public or not, so its images load from their own URL.
     async fn look_up_site(&self, host: &str) -> ImageSite {
         let identifier = WpComSiteIdentifier::Slug {
             value: host.to_owned(),
@@ -260,7 +318,7 @@ impl ImageClient {
                 let site = response.data;
                 let kind = if site.is_private && site.is_wpcom_atomic {
                     ImageSite::PrivateAtomic {
-                        site_id: site.id.0,
+                        site_id: site.id,
                         site_host: host.to_owned(),
                     }
                 } else {
@@ -468,10 +526,7 @@ fn image_data(response: WpNetworkResponse) -> Result<ImageData, ImageError> {
             status_code: response.status_code,
         });
     }
-    Ok(ImageData {
-        content_type: content_type(&response),
-        bytes: response.body,
-    })
+    ImageData::from_bytes(response.body).ok_or(ImageError::NotAnImage)
 }
 
 #[cfg(test)]

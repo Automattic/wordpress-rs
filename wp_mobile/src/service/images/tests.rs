@@ -70,6 +70,18 @@ impl TestExecutor {
     }
 }
 
+/// The start of an image in the format `content_type` names, followed by `url`, so a test can
+/// tell which request an image came from.
+fn fake_image(content_type: &str, url: &str) -> Vec<u8> {
+    let magic: &[u8] = match content_type {
+        "image/gif" => b"GIF89a",
+        "image/png" => b"\x89PNG\r\n\x1a\n",
+        "image/webp" => b"RIFF\0\0\0\0WEBPVP8 ",
+        _ => &[0xFF, 0xD8, 0xFF, 0xE0],
+    };
+    [magic, url.as_bytes()].concat()
+}
+
 fn response(
     request: &WpNetworkRequest,
     status_code: u32,
@@ -132,7 +144,7 @@ impl RequestExecutor for TestExecutor {
             Reply::Image(content_type) => Ok(response(
                 &request,
                 200,
-                url.into_bytes(),
+                fake_image(content_type, &url),
                 content_type,
                 None,
             )),
@@ -154,7 +166,7 @@ impl RequestExecutor for TestExecutor {
                 Ok(response(
                     &request,
                     200,
-                    url.into_bytes(),
+                    fake_image("image/jpeg", &url),
                     "image/jpeg",
                     None,
                 ))
@@ -244,8 +256,9 @@ async fn public_images_load_through_photon_without_the_token() {
     assert_eq!(
         image,
         ImageData {
-            bytes: url.as_bytes().to_vec(),
-            content_type: Some("image/jpeg".to_string()),
+            bytes: fake_image("image/jpeg", url),
+            format: ImageFileFormat::Jpeg,
+            is_animated: false,
         }
     );
     assert_eq!(executor.sent(), [sent(url, false)]);
@@ -421,7 +434,7 @@ async fn a_caller_that_names_the_site_skips_the_lookup() {
             ATOMIC_IMAGE.to_string(),
             width(400),
             Some(ImageSite::PrivateAtomic {
-                site_id: SITE_ID,
+                site_id: wp_api::wp_com::WpComSiteId(SITE_ID),
                 site_host: ATOMIC_HOST.to_string(),
             }),
         )
@@ -486,22 +499,40 @@ async fn an_image_photon_cant_load_loads_directly_and_the_next_tries_photon(#[ca
 }
 
 #[tokio::test]
-async fn images_are_asked_for_in_the_format_set() {
+async fn images_are_asked_for_in_the_clients_format() {
     let (client, executor) = signed_in();
     executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
     executor.reply("https://i0.wp.com/", Reply::Image("image/webp"));
+    executor.reply("https://i0.wp.com/", Reply::Image("image/jpeg"));
 
     fetch_example(&client, None).await.unwrap();
-    client.set_format(ImageFormat::Webp);
+    fetch_example(&client.with_format(PhotonFormat::Webp), None)
+        .await
+        .unwrap();
     fetch_example(&client, None).await.unwrap();
 
     assert_eq!(
         *executor.accepts.lock().unwrap(),
         [
             Some("image/*".to_string()),
-            Some("image/webp,image/*".to_string())
+            Some("image/webp,image/*".to_string()),
+            Some("image/*".to_string())
         ]
     );
+}
+
+#[tokio::test]
+async fn an_answer_that_isnt_an_image_is_reported() {
+    let (client, executor) = signed_in();
+    // A private site's login page, answered with 200.
+    executor.reply(
+        "https://i0.wp.com/",
+        Reply::Json(200, serde_json::json!({ "page": "login" })),
+    );
+
+    let result = fetch_example(&client, None).await;
+
+    assert_eq!(result, Err(ImageError::NotAnImage));
 }
 
 #[tokio::test]
@@ -622,7 +653,7 @@ async fn mshots_is_asked_again_until_the_screenshot_is_ready() {
         .await
         .unwrap();
 
-    assert_eq!(image.content_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(image.format, ImageFileFormat::Jpeg);
     assert_eq!(executor.sent(), vec![sent(MSHOTS, false); 3]);
     assert_eq!(*executor.sleeps.lock().unwrap(), [1_000, 2_000]);
 }
@@ -648,7 +679,7 @@ async fn an_mshots_gif_without_a_final_url_counts_as_the_placeholder() {
 
     let image = client.fetch(MSHOTS.to_string(), width(400), None).await;
 
-    assert_eq!(image.unwrap().content_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(image.unwrap().format, ImageFileFormat::Jpeg);
 }
 
 #[tokio::test]
@@ -667,7 +698,7 @@ async fn callers_asking_for_the_same_image_share_one_download() {
 
     assert_eq!(first.unwrap(), second.unwrap());
     assert_eq!(executor.sent().len(), 1);
-    assert!(client.downloads.lock().unwrap().is_empty());
+    assert!(client.loader.downloads.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

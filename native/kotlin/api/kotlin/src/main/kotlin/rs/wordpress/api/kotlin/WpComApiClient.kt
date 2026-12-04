@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
+import uniffi.wp_api.PhotonFormat
 import uniffi.wp_api.RequestExecutor
 import uniffi.wp_api.UniffiWpComApiClient
 import uniffi.wp_api.WpApiClientDelegate
@@ -63,11 +64,19 @@ class WpComApiClient(
     // Don't expose `WpRequestBuilder` directly so we can control how it's used
     private val requestBuilder by lazy { UniffiWpComApiClient(delegate) }
 
+    private val imageClient by lazy { ImageClient(delegate) }
+
     /**
-     * Downloads remote images, resized where the server can resize them. It sends this client's
-     * token only to WordPress.com, and only when the token is a WordPress.com account's.
+     * Returns a client for remote images, resized where the server can resize them.
+     *
+     * Photon sends images in [format]. Ask for [PhotonFormat.WEBP] only where the image view can
+     * animate WebP, because animated GIFs arrive as animated WebP.
+     *
+     * The client sends this client's token only to WordPress.com, and only when the token is a
+     * WordPress.com account's. Every client returned here shares downloads and what it has
+     * learned about sites, so getting one is cheap.
      */
-    val images by lazy { ImageClient(delegate) }
+    fun images(format: PhotonFormat = PhotonFormat.JPEG): ImageClient = imageClient.withFormat(format)
 
     // Provides the _only_ way to execute authenticated requests using our Kotlin wrapper.
     //

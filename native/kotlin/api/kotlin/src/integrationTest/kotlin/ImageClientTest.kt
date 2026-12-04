@@ -12,7 +12,9 @@ import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import uniffi.wp_api.ImageFileFormat
 import uniffi.wp_api.ImageSite
+import uniffi.wp_api.PhotonFormat
 import uniffi.wp_api.PhotonOptions
 import uniffi.wp_api.PhotonSize
 import uniffi.wp_api.RequestExecutionErrorReason
@@ -47,13 +49,24 @@ class ImageClientTest {
     }
 
     @Test
+    fun `WebP is asked for when the client is for WebP`() = runBlocking {
+        hosts.respond { jpeg() }
+
+        apiClient(hosts.client, isNetworkAvailable = true)
+            .images(PhotonFormat.WEBP)
+            .fetch("https://example.com/a.jpg", WIDTH_400, null)
+
+        assertEquals("image/webp,image/*", hosts.requests.single().getHeader("Accept"))
+    }
+
+    @Test
     fun `a public image loads through Photon without the token`() = runBlocking {
         hosts.respond { jpeg() }
 
         val image = images().fetch("https://example.com/a.jpg", WIDTH_400, null)
 
         assertContentEquals(JPEG, image.bytes)
-        assertEquals("image/jpeg", image.contentType)
+        assertEquals(ImageFileFormat.JPEG, image.format)
         val request = hosts.requests.single()
         assertEquals("i0.wp.com", request.host)
         assertEquals("/example.com/a.jpg?quality=80&strip=info&w=400&ssl=1", request.path)
@@ -151,13 +164,13 @@ class ImageClientTest {
 
     private fun images(): ImageClient = imageClient(hosts.client, isNetworkAvailable = true)
 
-    private fun imageClient(
-        client: OkHttpClient,
-        isNetworkAvailable: Boolean,
-    ): ImageClient = WpComApiClient(
+    private fun imageClient(client: OkHttpClient, isNetworkAvailable: Boolean): ImageClient =
+        apiClient(client, isNetworkAvailable).images()
+
+    private fun apiClient(client: OkHttpClient, isNetworkAvailable: Boolean) = WpComApiClient(
         WpAuthenticationProvider.staticWithAuth(WpAuthentication.Bearer(TOKEN)),
         WpRequestExecutor(WpHttpClient.CustomOkHttpClient(client), { isNetworkAvailable }),
-    ).images
+    )
 
     private fun jpeg() = MockResponse()
         .setHeader("Content-Type", "image/jpeg")
