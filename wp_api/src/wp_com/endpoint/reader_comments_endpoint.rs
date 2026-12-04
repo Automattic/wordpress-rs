@@ -15,36 +15,36 @@ use wp_derive_request_builder::WpDerivedRequest;
 
 #[derive(WpDerivedRequest)]
 enum ReaderCommentsRequest {
-    // A post's comments, by offset, page number or date. Answers signed out for a public site; a
-    // private site's is then a 403 `unauthorized`. A post that doesn't exist is a 404
+    // A post's comments, paged by offset, page number or date. Works signed out for a public site;
+    // for a private site, signed out is a 403 `unauthorized`. A post that doesn't exist is a 404
     // `unknown_post`.
     #[get(url = "/sites/<wp_com_site_id>/posts/<post_id>/replies", params = &ReaderCommentsParams, output = ReaderCommentsResponse)]
     List,
-    // Whether the user is subscribed to a post's comments. Needs a token: signed out it's a 403
+    // Whether the user is subscribed to a post's comments. Signed out, it's a 403
     // `authorization_required`.
     #[get(url = "/sites/<wp_com_site_id>/posts/<post_id>/subscribers/mine", output = ReaderPostCommentsSubscription)]
     Subscription,
-    // Adds a top-level comment to a post, and answers with it. A comment with nothing in it is a
-    // 400 `invalid_input`. A post with comments closed is a 403 `unauthorized`, unless the user
-    // can edit it.
+    // Adds a top-level comment to a post and returns it. Empty text is a 400 `invalid_input`. If
+    // the post's comments are closed, it's a 403 `unauthorized`, unless the user can edit the
+    // post.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/replies/new", params = &ReaderNewCommentParams, output = ReaderComment)]
     NewComment,
-    // Adds a reply to a comment, and answers with it. A comment that doesn't exist is a 404
-    // `unknown_comment`; otherwise it fails as a new comment does.
+    // Adds a reply to a comment and returns it. A comment that doesn't exist is a 404
+    // `unknown_comment`; otherwise it fails the same ways as a new comment.
     #[post(url = "/sites/<wp_com_site_id>/comments/<comment_id>/replies/new", params = &ReaderNewCommentParams, output = ReaderComment)]
     NewReply,
-    // Subscribes the user to a post's comments, and answers with the subscription as it now is.
+    // Subscribes the user to a post's comments and returns the subscription as it is now.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/subscribers/new", params = &ReaderSubscribeToCommentsParams, output = ReaderPostCommentsSubscriptionResponse)]
     Subscribe,
-    // Unsubscribes the user from a post's comments, and answers with the subscription as it now
-    // is. It takes no parameters. With nothing to remove it's still a 200 with `success: true`.
-    // While the site's comments are emailed to the user, it's a 200 with `success: true` and
+    // Unsubscribes the user from a post's comments and returns the subscription as it is now. It
+    // takes no parameters. With nothing to remove, it still returns 200 with `success: true`. If
+    // the user gets the site's comments by email, it returns 200 with `success: true` but
     // `i_subscribe: true`: the post stays subscribed.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/subscribers/mine/delete", output = ReaderPostCommentsSubscriptionResponse)]
     Unsubscribe,
-    // Turns the notifications of the user's subscription to a post's comments on or off, and
-    // answers with the subscription as it now is. For a post the user isn't subscribed to, it's
-    // a 200 with `i_subscribe: false` and `receives_notifications: false`.
+    // Turns notifications for the user's subscription to a post's comments on or off, and returns
+    // the subscription as it is now. For a post the user isn't subscribed to, it returns 200 with
+    // `i_subscribe: false` and `receives_notifications: false`.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/subscribers/mine/update", params = &ReaderCommentsNotificationsParams, output = ReaderPostCommentsSubscription)]
     UpdateSubscription,
 }

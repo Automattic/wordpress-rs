@@ -1,10 +1,10 @@
 //! A post's comments, writing one, and the user's subscription to them.
 //!
-//! A comment's ID is only unique within its site: comment `10` is one comment on one site and
-//! another on the next. With the site's ID it names one comment.
+//! A comment ID is only unique within its site: comment `10` on one site is a different comment
+//! from comment `10` on another. A site ID and a comment ID together identify a comment.
 //!
-//! The comments answer without a token for a public site. The subscription needs one, and so does
-//! everything that changes something: a new comment, a reply, and a change to the subscription.
+//! Listing a public site's comments works signed out. Everything else needs a signed-in user:
+//! reading or changing the subscription, and writing a comment or a reply.
 
 use crate::{
     comments::CommentId,
@@ -61,10 +61,10 @@ impl_as_query_value_from_to_string!(ReaderCommentsOrder);
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ReaderCommentsTypeFilter {
-    /// Every kind, including the Fediverse likes, reposts and quotes some sites keep as comments.
-    /// Leaving the type out hides those.
+    /// Every kind. Unlike leaving the type out, this includes the Fediverse likes, reposts and
+    /// quotes that some sites store as comments.
     Any,
-    /// Only what readers wrote.
+    /// Only regular comments: no pingbacks or trackbacks.
     Comment,
     Trackback,
     Pingback,
@@ -90,7 +90,7 @@ impl_as_query_value_from_to_string!(ReaderCommentsTypeFilter);
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ReaderCommentsStatusFilter {
-    /// The API's default, and the only one a user who can't edit the site's posts can ask for.
+    /// The API's default, and the only status a user who can't edit the site's posts may ask for.
     Approved,
     Unapproved,
     Spam,
@@ -102,32 +102,32 @@ impl_as_query_value_from_to_string!(ReaderCommentsStatusFilter);
 
 /// Query parameters for a post's comments.
 ///
-/// The list pages three ways. For a cache, page a flat list by `offset` or `page`: it ends with an
-/// empty page, and [`ReaderCommentsResponse::found`] says how many there are. A reply names its
-/// parent in [`ReaderComment::parent_id`], so threads can be built from the flat list.
+/// To page through every comment, use `offset` or `page`: the last page is followed by an empty
+/// one, and [`ReaderCommentsResponse::found`] gives the total. Each reply has its parent in
+/// [`ReaderComment::parent_id`], so threads can be rebuilt from the flat list.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // The response has no `Link` header to read the next page from.
 pub struct ReaderCommentsParams {
-    /// The number of comments to return: 20 by default, and 100 at most. More is a 400
-    /// `invalid_number`. With `hierarchical` it counts top-level comments.
+    /// The number of comments per page: 20 by default, 100 at most (more is a 400
+    /// `invalid_number`). With `hierarchical`, it counts only top-level comments.
     #[uniffi(default = None)]
     pub number: Option<u32>,
     /// The number of comments to skip. Ignored with `hierarchical`.
     #[uniffi(default = None)]
     pub offset: Option<u32>,
-    /// The page to return, counting from 1. It wins over `offset`.
+    /// The page to return, counting from 1. Takes precedence over `offset`.
     #[uniffi(default = None)]
     pub page: Option<u32>,
     /// The order of the comments. The API's default is [`ReaderCommentsOrder::Desc`].
     #[uniffi(default = None)]
     pub order: Option<ReaderCommentsOrder>,
-    /// Return whole threads: each top-level comment is followed by every reply under it, at any
-    /// depth, and a page holds `number` top-level comments with all of theirs. The comments are
-    /// still a flat list.
+    /// Return comments grouped by thread: each top-level comment is followed by all of its
+    /// replies, at any depth. The list stays flat, and a page holds `number` top-level comments
+    /// plus their replies.
     ///
-    /// Only `page` moves through it: `offset`, `before` and `after` are ignored. A page past the
-    /// last one isn't empty: the API sends every comment again. So stop at a page with fewer
-    /// than `number` top-level comments, or once the pages hold
+    /// Only `page` works with it: `offset`, `before` and `after` are ignored. Asking for a page
+    /// past the last one returns all the comments again, not an empty page. So stop at a page
+    /// with fewer than `number` top-level comments, or once you have
     /// [`ReaderCommentsResponse::found`] comments.
     #[uniffi(default = None)]
     pub hierarchical: Option<bool>,
@@ -141,23 +141,23 @@ pub struct ReaderCommentsParams {
     #[uniffi(default = None)]
     #[field_name("type")]
     pub comment_type: Option<ReaderCommentsTypeFilter>,
-    /// The moderation statuses to return. Anything but approved comments is a 403 `unauthorized`
-    /// for a user who can't edit the site's posts, and signed out.
+    /// The moderation statuses to return. Anything other than approved comments is a 403
+    /// `unauthorized` when signed out, or for a user who can't edit the site's posts.
     #[uniffi(default = None)]
     pub status: Option<ReaderCommentsStatusFilter>,
     /// Add [`ReaderCommentAuthor::wpcom_id`] and [`ReaderCommentAuthor::wpcom_login`] to each
-    /// author with a WordPress.com account. On a WordPress.com site they repeat the author's ID
-    /// and login.
+    /// author with a WordPress.com account. On a WordPress.com site they're the same as the
+    /// author's ID and login.
     #[uniffi(default = None)]
     pub author_wpcom_data: Option<bool>,
-    /// `wpcom` reads a Jetpack site's comments from WordPress.com's copy of them, as the apps and
-    /// the web Reader do. Without it a Jetpack site's comments have no
-    /// [`ReaderComment::like_count`] or [`ReaderComment::i_like`]. It changes nothing for a
+    /// Set to `wpcom` to read a Jetpack site's comments from WordPress.com's copy, as the apps and
+    /// the web Reader do. Without it, a Jetpack site's comments come without
+    /// [`ReaderComment::like_count`] and [`ReaderComment::i_like`]. It makes no difference for a
     /// WordPress.com site.
     #[uniffi(default = None)]
     pub force: Option<String>,
-    /// The fields of each comment to return, comma-separated, such as `ID,date,parent`. `ID` has
-    /// to be among them: a comment without one can't be read, and is listed in
+    /// Return only these fields of each comment, comma-separated, such as `ID,date,parent`.
+    /// Include `ID`: a comment without it can't be parsed, and ends up in
     /// [`ReaderCommentsResponse::unreadable_comments`].
     #[uniffi(default = None)]
     pub fields: Option<String>,
@@ -165,18 +165,18 @@ pub struct ReaderCommentsParams {
 
 /// A page of a post's comments.
 ///
-/// It doesn't say whether the post takes new comments: a post with comments closed returns the
-/// same as one with them open. That's on the post, as its `comments_open`.
+/// It doesn't tell you whether the post accepts new comments: the response is the same either
+/// way. Use the post's `comments_open` for that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderCommentsResponse")]
 pub struct ReaderCommentsResponse {
-    /// The page's comments, without any in [`Self::unreadable_comments`].
+    /// The page's comments, except those in [`Self::unreadable_comments`].
     pub comments: Vec<ReaderComment>,
-    /// The comments on the page that couldn't be read. Almost always empty.
+    /// The comments on the page that couldn't be parsed.
     #[uniffi(default = [])]
     pub unreadable_comments: Vec<ReaderUnreadableComment>,
-    /// How many comments match the request, on every page. It counts replies as well as
-    /// top-level comments, with `hierarchical` too.
+    /// How many comments match the request across all pages, replies included, with
+    /// `hierarchical` too.
     pub found: u64,
 }
 
@@ -213,14 +213,13 @@ struct CommentIdOnly {
     id: Option<CommentId>,
 }
 
-/// A comment on a page that couldn't be read. It doesn't fail the page: the page keeps the
-/// comments it can read, and lists the others as these.
+/// A comment that couldn't be parsed. The rest of its page is still returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderUnreadableComment {
-    /// Which comment it is. `None` when its ID couldn't be read either.
+    /// The comment's ID, or `None` if that couldn't be parsed either.
     #[uniffi(default = None)]
     pub id: Option<CommentId>,
-    /// Why it couldn't be read. A line and column in it count from the start of the comment.
+    /// The parse error. Line and column numbers in it count from the start of the comment.
     pub error: String,
 }
 
@@ -238,57 +237,58 @@ pub struct ReaderComment {
     pub parent_id: Option<CommentId>,
     #[uniffi(default = None)]
     pub author: Option<ReaderCommentAuthor>,
-    /// When it was written. It's the only date a comment has.
+    /// When it was posted.
     #[uniffi(default = None)]
     pub date: Option<WpGmtDateTime>,
-    /// The comment's address on the site.
+    /// The comment's URL on the site.
     #[uniffi(default = None)]
     pub url: Option<String>,
     #[uniffi(default = None)]
     pub short_url: Option<String>,
-    /// HTML, ready to show: paragraphs are marked up, and characters such as `’` are character
-    /// references.
+    /// The comment as HTML, ready to display: paragraphs are marked up, and characters such as
+    /// `’` are character references.
     #[uniffi(default = None)]
     pub content: Option<String>,
-    /// What the author wrote, before it was made into [`Self::content`]. It can still hold HTML
-    /// the author typed.
+    /// The comment as the author typed it, before it was turned into [`Self::content`]. It can
+    /// contain HTML the author typed.
     #[uniffi(default = None)]
     pub raw_content: Option<String>,
     #[uniffi(default = None)]
     pub status: Option<ReaderCommentStatus>,
     #[uniffi(default = None)]
     pub comment_type: Option<ReaderCommentType>,
-    /// `None` for a Jetpack site's comment asked for without `force=wpcom`.
+    /// The number of likes. `None` for a Jetpack site's comment requested without `force=wpcom`.
     #[uniffi(default = None)]
     pub like_count: Option<u64>,
-    /// Whether the user likes it. `false` signed out, and `None` wherever
-    /// [`Self::like_count`] is.
+    /// Whether the signed-in user likes it: `false` when signed out, and `None` whenever
+    /// [`Self::like_count`] is `None`.
     #[uniffi(default = None)]
     pub i_like: Option<bool>,
-    /// Whether the user replied to it. Signed out, it's whether someone without an account did.
+    /// Whether the signed-in user has replied to it. When signed out, it says whether anyone
+    /// without an account has.
     #[uniffi(default = None)]
     pub i_replied: Option<bool>,
-    /// Whether the user can moderate it. `false` signed out.
+    /// Whether the signed-in user can moderate it. `false` when signed out.
     #[uniffi(default = None)]
     pub can_moderate: Option<bool>,
 }
 
-/// Who wrote a [`ReaderComment`]. A text field the API sends empty is `None`.
+/// Who wrote a [`ReaderComment`]. Text fields the API sends as empty strings are `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderCommentAuthor {
-    /// The author's user ID on the comment's site. On a WordPress.com site it's their WordPress.com
-    /// user ID, and a Jetpack site asked for without `force=wpcom` sends its own. `None` for
-    /// someone who commented without an account, and for a pingback, both of which the API sends
-    /// as `0`.
+    /// The author's user ID on the comment's site. On a WordPress.com site that's their
+    /// WordPress.com user ID; a Jetpack site queried without `force=wpcom` sends its own local ID.
+    /// `None` for a comment from someone without an account and for a pingback, which the API
+    /// sends as `0`.
     #[serde(rename = "ID", default, deserialize_with = "deserialize_optional_id")]
     #[uniffi(default = None)]
     pub id: Option<UserId>,
-    /// The author's username. Only an author with an account has one.
+    /// The author's username. Only authors with an account have one.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub login: Option<String>,
-    /// The name to show. A pingback's is the title of the page that links to the post, which is
-    /// HTML: it can carry character references such as `&laquo;`.
+    /// The name to display. For a pingback, it's the title of the page that links to the post, as
+    /// HTML, so it can contain character references such as `&laquo;`.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub name: Option<String>,
@@ -301,7 +301,8 @@ pub struct ReaderCommentAuthor {
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub nice_name: Option<String>,
-    /// The author's website, as they gave it. A pingback's is the page that links to the post.
+    /// The author's website, as they entered it. For a pingback, it's the page that links to the
+    /// post.
     #[serde(
         rename = "URL",
         default,
@@ -309,7 +310,7 @@ pub struct ReaderCommentAuthor {
     )]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// `None` for more than half of the pingbacks seen.
+    /// The author's avatar. Often `None` for a pingback.
     #[serde(
         rename = "avatar_URL",
         default,
@@ -320,7 +321,7 @@ pub struct ReaderCommentAuthor {
     /// The author's Gravatar profile.
     #[serde(rename = "profile_URL")]
     pub profile_url: String,
-    /// The author's main site. Only some authors with an account have one.
+    /// The author's primary site. Only some authors with an account have one.
     #[serde(
         rename = "site_ID",
         default,
@@ -328,7 +329,7 @@ pub struct ReaderCommentAuthor {
     )]
     #[uniffi(default = None)]
     pub site_id: Option<WpComSiteId>,
-    /// Whether the author's main site can be shown.
+    /// Whether the author's primary site may be shown.
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     #[uniffi(default = None)]
     pub site_visible: Option<bool>,
@@ -360,7 +361,7 @@ pub enum ReaderCommentStatus {
 pub enum ReaderCommentType {
     /// What a reader wrote.
     Comment,
-    /// A link to the post from another page, which that page's site sent.
+    /// A notice, sent by another site, that one of its pages links to the post.
     Pingback,
     Trackback,
     /// A kind this version doesn't know, as the API sent it.
@@ -458,33 +459,31 @@ impl From<RawReaderComment> for ReaderComment {
 
 /// Request body for a new comment, on a post or in reply to another comment.
 ///
-/// The answer is the new comment, as a [`ReaderComment`]: the shape the list of comments has it
-/// in. Its author is the user. A top-level comment's `parent_id` is `None`, and a reply's is the
-/// comment it was sent to.
+/// The response is the new comment, as a [`ReaderComment`] in the same shape as in the comment
+/// list. Its author is the signed-in user. A reply's `parent_id` is the comment it replies to,
+/// and a top-level comment's is `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderNewCommentParams {
-    /// What the comment says. The answer has it as written in [`ReaderComment::raw_content`], and
-    /// made into HTML in [`ReaderComment::content`]. An empty one is a 400 `invalid_input`.
+    /// The comment's text. The response has it as typed in [`ReaderComment::raw_content`], and
+    /// as HTML in [`ReaderComment::content`]. Empty text is a 400 `invalid_input`.
     pub content: String,
 }
 
-/// Whether the user is subscribed to a post's comments, from
-/// `GET /rest/v1.1/sites/{site}/posts/{post}/subscribers/mine`. Turning the subscription's
-/// notifications on or off answers with it too.
+/// Whether the user is subscribed to a post's comments. Both reading the subscription and
+/// turning its notifications on or off return it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostCommentsSubscription {
     /// Whether the user is subscribed to the post's comments.
     pub i_subscribe: bool,
-    /// Whether new comments send the user a notification. It can be `false` for a post the user
-    /// is subscribed to.
+    /// Whether new comments notify the user. It can be `false` while the user is subscribed.
     pub receives_notifications: bool,
 }
 
 /// Request body to subscribe to a post's comments.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderSubscribeToCommentsParams {
-    /// `true` turns the subscription's notifications on as well. Without it, a new subscription's
-    /// are off.
+    /// `true` also turns on notifications for the subscription. Without it, a new subscription
+    /// has notifications off.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub receive_notifications: Option<bool>,
@@ -493,18 +492,18 @@ pub struct ReaderSubscribeToCommentsParams {
 /// Request body to turn the notifications of a subscription to a post's comments on or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderCommentsNotificationsParams {
-    /// Whether new comments should send the user a notification. The answer calls it
+    /// Whether new comments should notify the user. The response calls this
     /// `receives_notifications`.
     pub receive_notifications: bool,
 }
 
-/// The answer to subscribing to a post's comments, or unsubscribing from them. It's a
-/// [`ReaderPostCommentsSubscription`] with a `success` as well.
+/// The response to subscribing to a post's comments or unsubscribing from them: the
+/// subscription as it is now, like [`ReaderPostCommentsSubscription`], plus `success`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostCommentsSubscriptionResponse {
     /// Whether the user is subscribed to the post's comments now.
     pub i_subscribe: bool,
-    /// Whether new comments send the user a notification now.
+    /// Whether new comments notify the user now.
     pub receives_notifications: bool,
     /// Whether the change was made. An unsubscribe with nothing to remove is `true` too.
     pub success: bool,

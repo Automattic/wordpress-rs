@@ -1,10 +1,11 @@
-//! Seen status: whether the user has seen a post in a stream of followed sites.
+//! Seen status: whether the user has seen a post in the stream of sites they follow.
 //!
-//! A post supports seen status when the stream sent it with `is_seen`, which the Following stream
-//! does. A post from a WordPress.com or Jetpack site is marked by its site and post IDs, and an RSS
-//! post by its feed and feed item IDs: use the pair that matches
-//! [`ReaderPostSaveIdentity::is_feed_item`](crate::wp_com::reader_saved::ReaderPostSaveIdentity::is_feed_item).
-//! A feed item with no post ID (`0`) comes with `is_external: false`, and is marked by its feed.
+//! A post has a seen status when the stream sends `is_seen` for it, as the Following stream does.
+//! A post from a WordPress.com or Jetpack site is marked by its site and post IDs, and a post from
+//! an RSS feed by its feed and feed item IDs.
+//! [`ReaderPostSaveIdentity::is_feed_item`](crate::wp_com::reader_saved::ReaderPostSaveIdentity::is_feed_item)
+//! tells which. That includes a feed item with no post ID (`0`), which the API sends with
+//! `is_external: false`.
 
 use crate::{
     posts::PostId,
@@ -15,7 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The app marking a post, recorded with it.
+/// The app that marks a post, which the server records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, uniffi::Enum)]
 pub enum ReaderSeenSource {
     #[serde(rename = "reader-android")]
@@ -31,9 +32,9 @@ pub enum ReaderSeenSource {
 pub struct ReaderSeenSitePostsParams {
     /// The site the posts are on.
     pub blog_id: WpComSiteId,
-    /// At least one. The API refuses an empty list with `rest_invalid_param`.
+    /// At least one. An empty list is refused with `rest_invalid_param`.
     pub post_ids: Vec<PostId>,
-    /// The app marking the posts, which is recorded with the mark.
+    /// The app marking the posts, which the server records.
     pub source: ReaderSeenSource,
 }
 
@@ -44,16 +45,16 @@ pub struct ReaderSeenFeedItemsParams {
     pub feed_id: ReaderFeedId,
     /// At least one.
     pub feed_item_ids: Vec<ReaderFeedItemId>,
-    /// The app marking the posts, which is recorded with the mark.
+    /// The app marking the posts, which the server records.
     pub source: ReaderSeenSource,
 }
 
-/// The answer to marking posts as seen or unseen.
+/// The response to marking posts as seen or unseen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderSeenResponse {
-    /// Whether the posts were marked. Marking a post that's already in that state is `true` too.
-    /// Marking as seen is `false` for posts of a site or feed the user neither follows nor
-    /// belongs to, unless it's a P2.
+    /// Whether the posts were marked. Also `true` for posts already in that state. Marking as seen
+    /// is `false` for posts of a site or feed the user neither follows nor belongs to, unless it's
+    /// a P2.
     pub status: bool,
 }
 
