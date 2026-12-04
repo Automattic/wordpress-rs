@@ -285,7 +285,7 @@ async fn only_a_bearer_token_is_ever_sent(#[case] auth: WpAuthentication) {
 
     client
         .fetch(
-            "https://site.wordpress.com/a.jpg".to_string(),
+            "https://site.wordpress.com/wp-content/uploads/a.jpg".to_string(),
             width(400),
             None,
         )
@@ -524,20 +524,22 @@ async fn a_missing_image_is_reported_and_its_host_still_uses_photon() {
     );
 }
 
+const UPLOADED: &str =
+    "https://site.wordpress.com/wp-content/uploads/a.jpg?quality=80&strip=info&w=400";
+
 #[tokio::test]
 async fn the_token_is_sent_again_when_a_redirect_dropped_it() {
     let (client, executor) = signed_in();
-    let site_url =
-        "https://site.wordpress.com/wp-content/uploads/a.jpg?quality=80&strip=info&w=400";
     executor.reply(
-        "https://site.files.wordpress.com/",
+        UPLOADED,
         Reply::Redirected {
             status: 403,
-            to: site_url,
+            to: "https://other.wordpress.com/wp-content/uploads/b.jpg?w=400&rest_route=/wp/v2/posts",
             content_type: "text/html",
         },
     );
-    executor.reply(site_url, Reply::Image("image/jpeg"));
+    let rebuilt = "https://other.wordpress.com/wp-content/uploads/b.jpg?w=400";
+    executor.reply(rebuilt, Reply::Image("image/jpeg"));
 
     client
         .fetch(
@@ -548,33 +550,29 @@ async fn the_token_is_sent_again_when_a_redirect_dropped_it() {
         .await
         .unwrap();
 
-    assert_eq!(
-        executor.sent(),
-        [
-            sent(
-                "https://site.files.wordpress.com/a.jpg?quality=80&strip=info&w=400",
-                true
-            ),
-            sent(site_url, true),
-        ]
-    );
+    // The files host is asked for at the address it redirects to, and the redirect's other
+    // parameters are dropped before the token is sent again.
+    assert_eq!(executor.sent(), [sent(UPLOADED, true), sent(rebuilt, true)]);
 }
 
+#[rstest]
+#[case::off_wordpress_com("https://evil.example/a.jpg")]
+#[case::to_the_api("https://public-api.wordpress.com/wp/v2/sites/1/posts/2?_method=DELETE")]
 #[tokio::test]
-async fn the_token_is_never_sent_again_to_a_redirect_off_wordpress_com() {
+async fn the_token_is_never_sent_again_to_a_redirect_that_isnt_a_file(#[case] to: &'static str) {
     let (client, executor) = signed_in();
     executor.reply(
-        "https://site.wordpress.com/",
+        UPLOADED,
         Reply::Redirected {
             status: 403,
-            to: "https://evil.example/a.jpg",
+            to,
             content_type: "text/html",
         },
     );
 
     let result = client
         .fetch(
-            "https://site.wordpress.com/a.jpg".to_string(),
+            "https://site.wordpress.com/wp-content/uploads/a.jpg".to_string(),
             width(400),
             None,
         )
@@ -585,6 +583,17 @@ async fn the_token_is_never_sent_again_to_a_redirect_off_wordpress_com() {
         Err(ImageError::UnexpectedStatus { status_code: 403 })
     );
     assert_eq!(executor.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn an_api_address_used_as_an_image_is_never_sent_the_token() {
+    let (client, executor) = signed_in();
+    let api = "https://public-api.wordpress.com/wp/v2/sites/1/posts/2?_method=DELETE";
+    executor.reply(api, Reply::Status(404));
+
+    let _ = client.fetch(api.to_string(), width(400), None).await;
+
+    assert_eq!(executor.sent(), [sent(api, false)]);
 }
 
 const MSHOTS: &str = "https://s0.wp.com/mshots/v1/https%3A%2F%2Fexample.com?w=400";

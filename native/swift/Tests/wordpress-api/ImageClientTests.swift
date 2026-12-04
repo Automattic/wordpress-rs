@@ -60,8 +60,8 @@ struct ImageClientTests {
     @Test
     func theTokenIsSentAgainWhenARedirectDropsIt() async throws {
         let client = images { request in
-            if request.url?.host == "site.files.wordpress.com" {
-                return .redirect(location: "https://site.wordpress.com/wp-content/uploads/a.jpg")
+            if request.url?.host == "site.wordpress.com" {
+                return .redirect(location: "https://other.wordpress.com/wp-content/uploads/b.jpg")
             }
             if request.value(forHTTPHeaderField: "Authorization") == nil {
                 return .status(403)
@@ -70,7 +70,7 @@ struct ImageClientTests {
         }
 
         let image = try await client.fetch(
-            URL(string: "https://site.files.wordpress.com/a.jpg")!,
+            URL(string: "https://site.wordpress.com/wp-content/uploads/a.jpg")!,
             options: Self.width400
         )
 
@@ -80,9 +80,9 @@ struct ImageClientTests {
         }
         #expect(
             requests == [
-                HostAndToken(host: "site.files.wordpress.com", authorization: "Bearer \(Self.token)"),
-                HostAndToken(host: "site.wordpress.com", authorization: nil),
-                HostAndToken(host: "site.wordpress.com", authorization: "Bearer \(Self.token)")
+                HostAndToken(host: "site.wordpress.com", authorization: "Bearer \(Self.token)"),
+                HostAndToken(host: "other.wordpress.com", authorization: nil),
+                HostAndToken(host: "other.wordpress.com", authorization: "Bearer \(Self.token)")
             ]
         )
     }

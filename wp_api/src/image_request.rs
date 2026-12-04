@@ -1,9 +1,8 @@
 //! Deciding how to load a remote image: through Photon, from a WordPress.com host with the
 //! account's token, or through the authenticated proxy for private Atomic sites.
 
-use crate::photon::{
-    PhotonOptions, is_mshots, is_photon, is_wordpress_com_host, parse_web_url, photon_url,
-};
+use crate::photon::{PhotonOptions, is_mshots, is_photon, parse_web_url, photon_url};
+use percent_encoding::percent_decode_str;
 use url::Url;
 
 /// The WordPress.com endpoint that serves files from private Atomic sites to signed-in members.
@@ -51,8 +50,8 @@ impl ImageFormat {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImageRequest {
     pub url: String,
-    /// Whether to send the account's WordPress.com token. Only ever true when
-    /// [`may_send_wpcom_token`] allows `url`.
+    /// Whether to send the account's WordPress.com token. Only ever true when `url` is its own
+    /// [`wpcom_token_url`].
     pub sends_wpcom_token: bool,
     /// The `Accept` header to send, which picks the format Photon sends.
     pub accept: String,
@@ -100,56 +99,113 @@ fn image_url_and_token(
         ImageSite::Public => public(photon_url(image_url, options)),
         ImageSite::PrivateSelfHosted => public(image_url),
         ImageSite::PrivateWpCom => {
-            if url.host_str().is_some_and(is_wordpress_com_host) {
-                with_token(photon_url(with_https(url), options))
-            } else {
-                public(photon_url(image_url, options))
+            let sized = photon_url(image_url.clone(), options.clone());
+            match parse_web_url(&sized).and_then(|sized| wpcom_file_url(&sized)) {
+                Some(file_url) => (file_url.into(), true),
+                None => public(photon_url(image_url, options)),
             }
         }
         ImageSite::PrivateAtomic { site_id, site_host } => {
             match atomic_proxy_url(&url, site_id, &site_host) {
-                Some(proxy_url) => with_token(proxy_url),
+                Some(proxy_url) => (proxy_url.into(), true),
                 None => image_url_and_token(image_url, options, ImageSite::PrivateWpCom),
             }
         }
     }
 }
 
-/// Returns true when `url` may be sent the account's WordPress.com token: an `https` URL on
-/// `wordpress.com`, `wp.com`, or a subdomain of either.
+/// Returns the address to send the account's WordPress.com token to in place of `url`, or `None`
+/// when `url` must not be sent the token.
 ///
-/// Use this to decide whether to send the token again when a request is redirected.
+/// Only two kinds of address are ever sent the token, each rebuilt from its checked site and file
+/// path:
+/// - A file uploaded to a WordPress.com site, as
+///   `https://<site>.wordpress.com/wp-content/uploads/<path>`. `<site>.files.wordpress.com/<path>`
+///   and `<site>.wordpress.com/files/<path>` become this form, which is where they redirect.
+/// - A file on a private Atomic site, through WordPress.com's authenticated proxy.
+///
+/// Query parameters other than the ones that size an image are dropped. Any other address,
+/// including the WordPress.com API and Photon, returns `None`.
+///
+/// Use this to decide where to send the token again when a request is redirected.
 #[uniffi::export]
-pub fn may_send_wpcom_token(url: String) -> bool {
-    parse_web_url(&url).is_some_and(|url| allows_token(&url))
-}
-
-pub(crate) fn allows_token(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.host_str().is_some_and(|host| {
-            is_wordpress_com_host(host) || host == "wp.com" || host.ends_with(".wp.com")
-        })
+pub fn wpcom_token_url(url: String) -> Option<String> {
+    let url = parse_web_url(&url)?;
+    wpcom_file_url(&url)
+        .or_else(|| atomic_proxy_token_url(&url))
+        .map(Into::into)
 }
 
 fn public(url: String) -> (String, bool) {
     (url, false)
 }
 
-fn with_token(url: String) -> (String, bool) {
-    let sends_wpcom_token = may_send_wpcom_token(url.clone());
-    (url, sends_wpcom_token)
+/// Rebuilds a file uploaded to a WordPress.com site as
+/// `https://<site>.wordpress.com/wp-content/uploads/<path>`, keeping only the sizing parameters.
+fn wpcom_file_url(url: &Url) -> Option<Url> {
+    let host = url.host_str()?;
+    let (site, path) = match host.strip_suffix(".files.wordpress.com") {
+        Some(site) => (site, url.path().strip_prefix('/')?),
+        None => {
+            let site = host.strip_suffix(".wordpress.com")?;
+            let path = url.path();
+            let path = path
+                .strip_prefix("/wp-content/uploads/")
+                .or_else(|| path.strip_prefix("/files/"))?;
+            (site, path)
+        }
+    };
+    if !is_site_name(site) {
+        return None;
+    }
+    let segments = file_segments(path)?;
+
+    let mut file = Url::parse(&format!("https://{site}.wordpress.com/wp-content/uploads/"))
+        .expect("a checked site name makes a valid URL");
+    file.path_segments_mut()
+        .expect("an https URL has path segments")
+        .pop_if_empty()
+        .extend(&segments);
+    let sizing: Vec<String> = url
+        .query_pairs()
+        .filter(|(name, value)| is_sizing_parameter(name, value))
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    if !sizing.is_empty() {
+        file.set_query(Some(&sizing.join("&")));
+    }
+    Some(file)
 }
 
-fn with_https(mut url: Url) -> String {
-    // Only fails for schemes that can't become `https`; `parse_web_url` allows `http` only.
-    let _ = url.set_scheme("https");
-    url.into()
+/// Rebuilds a private Atomic proxy URL, or returns `None` when `url` isn't one.
+fn atomic_proxy_token_url(url: &Url) -> Option<Url> {
+    if url.host_str() != Some("public-api.wordpress.com") {
+        return None;
+    }
+    let site_id = url
+        .path()
+        .strip_prefix("/wpcom/v2/sites/")?
+        .strip_suffix("/atomic-auth-proxy/file")?
+        .parse()
+        .ok()?;
+    let mut pairs = url.query_pairs();
+    let (name, path) = pairs.next()?;
+    if name != "path" || pairs.next().is_some() {
+        return None;
+    }
+    // The proxy's path is already decoded, so each segment is checked as it is.
+    let segments = path
+        .strip_prefix("/wp-content/")?
+        .split('/')
+        .map(|segment| is_file_segment(segment).then(|| segment.to_owned()))
+        .collect::<Option<Vec<_>>>()?;
+    Some(atomic_proxy(site_id, &segments))
 }
 
 /// The proxy URL for a file on a private Atomic site, or `None` when `url` isn't one of the
 /// site's uploaded files. A Photon URL for one of the site's files counts, because Photon can't
 /// read private files.
-fn atomic_proxy_url(url: &Url, site_id: u64, site_host: &str) -> Option<String> {
+fn atomic_proxy_url(url: &Url, site_id: u64, site_host: &str) -> Option<Url> {
     let site_host = site_host.to_ascii_lowercase();
     let path = if is_photon(url) {
         url.path()
@@ -160,12 +216,60 @@ fn atomic_proxy_url(url: &Url, site_id: u64, site_host: &str) -> Option<String> 
     } else {
         return None;
     };
-    let file = &path[path.find("/wp-content/")?..];
+    // Without this, `example.com` would match a Photon URL for `example.com.au`.
+    if !path.starts_with('/') {
+        return None;
+    }
+    let file = &path[path.find("/wp-content/")? + "/wp-content/".len()..];
+    Some(atomic_proxy(site_id, &file_segments(file)?))
+}
 
+fn atomic_proxy(site_id: u64, segments: &[String]) -> Url {
     let mut proxy = Url::parse(&format!("{ATOMIC_PROXY}/{site_id}/atomic-auth-proxy/file"))
         .expect("the proxy URL is valid");
-    proxy.query_pairs_mut().append_pair("path", file);
-    Some(proxy.into())
+    proxy
+        .query_pairs_mut()
+        .append_pair("path", &format!("/wp-content/{}", segments.join("/")));
+    proxy
+}
+
+/// A WordPress.com site's subdomain, such as `example` in `example.wordpress.com`.
+fn is_site_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Decodes a file's path, as it appears in a URL, into its segments. Returns `None` for an empty
+/// path, or one with a segment that could reach outside the uploads folder.
+fn file_segments(path: &str) -> Option<Vec<String>> {
+    path.split('/')
+        .map(|segment| {
+            let decoded = percent_decode_str(segment).decode_utf8().ok()?;
+            is_file_segment(&decoded).then(|| decoded.into_owned())
+        })
+        .collect()
+}
+
+fn is_file_segment(segment: &str) -> bool {
+    !matches!(segment, "" | "." | "..")
+        && !segment
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '?' | '#') || c.is_control())
+}
+
+/// The parameters a WordPress.com file host reads to size and encode an image. Every other
+/// parameter is dropped from an address sent the token, so it can only ever fetch the file.
+fn is_sizing_parameter(name: &str, value: &str) -> bool {
+    const SIZING: &[&str] = &[
+        "w", "h", "resize", "fit", "crop", "zoom", "quality", "strip", "ssl",
+    ];
+    SIZING.contains(&name)
+        && !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '.')
 }
 
 #[cfg(test)]
@@ -340,22 +444,144 @@ mod tests {
         );
     }
 
+    const FILE: &str = "https://site.wordpress.com/wp-content/uploads/2026/12/a.jpg";
+
     #[rstest]
-    #[case("https://wordpress.com/a", true)]
-    #[case("https://site.wordpress.com/a", true)]
-    #[case("https://site.files.wordpress.com/a", true)]
-    #[case("https://public-api.wordpress.com/a", true)]
-    #[case("https://wp.com/a", true)]
-    #[case("https://i0.wp.com/a", true)]
-    #[case("https://SITE.WordPress.COM/a", true)]
-    #[case("http://site.wordpress.com/a", false)]
-    #[case("https://wordpress.com.evil.example/a", false)]
-    #[case("https://evilwordpress.com/a", false)]
-    #[case("https://notwp.com/a", false)]
-    #[case("https://example.wpcomstaging.com/a", false)]
-    #[case("not a url", false)]
-    fn decides_which_hosts_get_the_token(#[case] url: &str, #[case] expected: bool) {
-        assert_eq!(may_send_wpcom_token(url.to_string()), expected);
+    #[case::uploaded_file(FILE)]
+    #[case::uppercase_host("https://SITE.WordPress.COM/wp-content/uploads/2026/12/a.jpg")]
+    #[case::http("http://site.wordpress.com/wp-content/uploads/2026/12/a.jpg")]
+    #[case::files_host("https://site.files.wordpress.com/2026/12/a.jpg")]
+    #[case::files_folder("https://site.wordpress.com/files/2026/12/a.jpg")]
+    #[case::other_parameters_dropped(
+        "https://site.wordpress.com/wp-content/uploads/2026/12/a.jpg?rest_route=/wp/v2/posts/1&_method=DELETE"
+    )]
+    #[case::fragment_dropped("https://site.wordpress.com/wp-content/uploads/2026/12/a.jpg#x")]
+    fn uploaded_files_are_rebuilt_for_the_token(#[case] url: &str) {
+        assert_eq!(wpcom_token_url(url.to_string()).as_deref(), Some(FILE));
+    }
+
+    #[test]
+    fn sizing_parameters_are_kept_for_the_token() {
+        assert_eq!(
+            wpcom_token_url(format!(
+                "{FILE}?w=400&ver=2&resize=300,200&quality=80&strip=info"
+            ))
+            .as_deref(),
+            Some(format!("{FILE}?w=400&resize=300,200&quality=80&strip=info").as_str())
+        );
+    }
+
+    #[test]
+    fn file_names_are_decoded_once() {
+        assert_eq!(
+            wpcom_token_url(
+                "https://site.files.wordpress.com/2026/12/caf%C3%A9%20a.jpg".to_string()
+            )
+            .as_deref(),
+            Some("https://site.wordpress.com/wp-content/uploads/2026/12/caf%C3%A9%20a.jpg")
+        );
+    }
+
+    #[rstest]
+    #[case::api("https://public-api.wordpress.com/wp/v2/sites/1/posts/2?_method=DELETE")]
+    #[case::api_file_name("https://public-api.wordpress.com/rest/v1.1/me/a.jpg")]
+    #[case::site_page("https://site.wordpress.com/a.jpg")]
+    #[case::site_api("https://site.wordpress.com/wp-json/wp/v2/posts/1")]
+    #[case::bare_wordpress_com("https://wordpress.com/wp-content/uploads/a.jpg")]
+    #[case::two_labels("https://a.b.wordpress.com/wp-content/uploads/a.jpg")]
+    #[case::photon("https://i0.wp.com/site.wordpress.com/wp-content/uploads/a.jpg")]
+    #[case::wp_com("https://s0.wp.com/wp-content/uploads/a.jpg")]
+    #[case::lookalike_host("https://site.wordpress.com.evil.example/wp-content/uploads/a.jpg")]
+    #[case::other_host("https://example.wpcomstaging.com/wp-content/uploads/a.jpg")]
+    #[case::uploads_folder_only("https://site.wordpress.com/wp-content/uploads/")]
+    #[case::encoded_slash("https://site.wordpress.com/wp-content/uploads/a%2F..%2F..%2Fwp-json")]
+    #[case::encoded_backslash("https://site.wordpress.com/wp-content/uploads/a%5C..%5Cb.jpg")]
+    #[case::empty_segment("https://site.wordpress.com/wp-content/uploads/2026//a.jpg")]
+    #[case::not_a_url("not a url")]
+    fn other_addresses_are_never_sent_the_token(#[case] url: &str) {
+        assert_eq!(wpcom_token_url(url.to_string()), None);
+    }
+
+    #[test]
+    fn dot_segments_cant_leave_the_uploads_folder() {
+        // `Url` resolves `..` before the path is read, so this is no longer an uploaded file.
+        assert_eq!(
+            wpcom_token_url(
+                "https://site.wordpress.com/wp-content/uploads/../../wp-json/a".to_string()
+            ),
+            None
+        );
+    }
+
+    #[rstest]
+    #[case::proxy(
+        "https://public-api.wordpress.com/wpcom/v2/sites/257104728/atomic-auth-proxy/file?path=%2Fwp-content%2Fuploads%2Fa.jpg",
+        true
+    )]
+    #[case::extra_parameter(
+        "https://public-api.wordpress.com/wpcom/v2/sites/257104728/atomic-auth-proxy/file?path=%2Fwp-content%2Fa.jpg&_method=DELETE",
+        false
+    )]
+    #[case::outside_wp_content(
+        "https://public-api.wordpress.com/wpcom/v2/sites/257104728/atomic-auth-proxy/file?path=%2Fwp-config.php",
+        false
+    )]
+    #[case::dot_segment(
+        "https://public-api.wordpress.com/wpcom/v2/sites/257104728/atomic-auth-proxy/file?path=%2Fwp-content%2F..%2Fwp-config.php",
+        false
+    )]
+    #[case::other_endpoint(
+        "https://public-api.wordpress.com/wpcom/v2/sites/257104728/other/file?path=%2Fwp-content%2Fa.jpg",
+        false
+    )]
+    fn only_proxy_urls_for_uploaded_files_are_sent_the_token(
+        #[case] url: &str,
+        #[case] sent: bool,
+    ) {
+        assert_eq!(
+            wpcom_token_url(url.to_string()).as_deref(),
+            sent.then_some(url)
+        );
+    }
+
+    #[test]
+    fn private_wordpress_com_files_load_from_the_uploads_folder() {
+        assert_eq!(
+            request(
+                "https://site.files.wordpress.com/2026/12/a.jpg?w=100",
+                ImageSite::PrivateWpCom
+            ),
+            ImageRequest {
+                url: "https://site.wordpress.com/wp-content/uploads/2026/12/a.jpg?quality=80&strip=info&w=400"
+                    .to_string(),
+                sends_wpcom_token: true,
+                accept: "image/*".to_string(),
+            }
+        );
+    }
+
+    #[rstest]
+    #[case::api("https://public-api.wordpress.com/wp/v2/sites/1/posts/2.jpg?_method=DELETE")]
+    #[case::site_page("https://site.wordpress.com/a.jpg")]
+    fn private_wordpress_com_addresses_that_arent_files_get_no_token(#[case] url: &str) {
+        assert!(!request(url, ImageSite::PrivateWpCom).sends_wpcom_token);
+    }
+
+    #[test]
+    fn private_atomic_photon_url_for_a_longer_host_is_not_proxied() {
+        let photon = "https://i0.wp.com/example.wpcomstaging.com.au/wp-content/uploads/a.jpg";
+        assert!(!request(photon, atomic()).sends_wpcom_token);
+    }
+
+    #[test]
+    fn private_atomic_file_names_are_encoded_once() {
+        assert_eq!(
+            request(
+                "https://example.wpcomstaging.com/wp-content/uploads/caf%C3%A9.jpg",
+                atomic()
+            ),
+            proxied("%2Fwp-content%2Fuploads%2Fcaf%C3%A9.jpg")
+        );
     }
 
     #[rstest]

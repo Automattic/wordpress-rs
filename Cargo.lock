@@ -5441,6 +5441,7 @@ dependencies = [
  "log",
  "oslog",
  "paste",
+ "percent-encoding",
  "regex",
  "reqwest",
  "roxmltree",

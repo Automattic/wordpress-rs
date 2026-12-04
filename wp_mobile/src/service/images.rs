@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 use url::Url;
 use wp_api::api_client::WpApiClientDelegate;
 use wp_api::auth::WpAuthenticationProvider;
-use wp_api::image_request::{
-    ImageFormat, ImageRequest, ImageSite, image_request, may_send_wpcom_token,
-};
+use wp_api::image_request::{ImageFormat, ImageRequest, ImageSite, image_request, wpcom_token_url};
 use wp_api::photon::{PhotonOptions, is_mshots_url, is_photon_url};
 use wp_api::prelude::{RequestExecutionError, WpApiError};
 use wp_api::request::endpoint::WpEndpointUrl;
@@ -384,7 +382,8 @@ impl Sender {
         if let Some(accept) = &self.accept {
             headers.insert(http::header::ACCEPT, accept.clone());
         }
-        if with_token && may_send_wpcom_token(url.to_owned()) {
+        // Only an address the token rules built is sent the token, never one passed in as it is.
+        if with_token && wpcom_token_url(url.to_owned()).as_deref() == Some(url) {
             self.auth.insert_bearer_header(&mut headers);
         }
         let request = WpNetworkRequest::get_with_headers(WpEndpointUrl(url.to_owned()), headers);
@@ -412,25 +411,21 @@ impl Sender {
     }
 
     /// Some request executors drop the token when a request is redirected, even from one
-    /// WordPress.com host to another: a private site's `files.wordpress.com` URL redirects to the
-    /// site's own host and then answers 403. Asks the final URL again, with the token.
+    /// WordPress.com host to another, and the final URL then answers 403. Asks again with the
+    /// token, at the address [`wpcom_token_url`] rebuilds from the final URL, if it has one.
     async fn resend_after_redirect(
         &self,
         request: &ImageRequest,
         response: WpNetworkResponse,
     ) -> Result<WpNetworkResponse, ImageError> {
-        let redirected_to = response
+        let token_url = response
             .response_url
             .as_ref()
             .filter(|final_url| final_url.0 != request.url)
-            .map(|final_url| final_url.0.clone());
-        match redirected_to {
-            Some(final_url)
-                if response.status_code == 403
-                    && request.sends_wpcom_token
-                    && may_send_wpcom_token(final_url.clone()) =>
-            {
-                self.send(&final_url, true).await
+            .and_then(|final_url| wpcom_token_url(final_url.0.clone()));
+        match token_url {
+            Some(token_url) if response.status_code == 403 && request.sends_wpcom_token => {
+                self.send(&token_url, true).await
             }
             _ => Ok(response),
         }

@@ -76,23 +76,23 @@ class ImageClientTest {
     fun `the token is sent again when a redirect to another WordPress com host drops it`() = runBlocking {
         hosts.respond { request ->
             when {
-                request.host == "site.files.wordpress.com" -> MockResponse()
+                request.host == "site.wordpress.com" -> MockResponse()
                     .setResponseCode(302)
-                    .setHeader("Location", "https://site.wordpress.com/wp-content/uploads/a.jpg")
+                    .setHeader("Location", "https://other.wordpress.com/wp-content/uploads/b.jpg")
                 request.getHeader("Authorization") == null -> MockResponse().setResponseCode(403)
                 else -> jpeg()
             }
         }
 
-        val image = images().fetch("https://site.files.wordpress.com/a.jpg", WIDTH_400, null)
+        val image = images().fetch("https://site.wordpress.com/wp-content/uploads/a.jpg", WIDTH_400, null)
 
         assertContentEquals(JPEG, image.bytes)
         assertEquals(
             listOf(
-                "site.files.wordpress.com" to "Bearer $TOKEN",
-                // OkHttp drops `Authorization` when a redirect changes the host.
-                "site.wordpress.com" to null,
                 "site.wordpress.com" to "Bearer $TOKEN",
+                // OkHttp drops `Authorization` when a redirect changes the host.
+                "other.wordpress.com" to null,
+                "other.wordpress.com" to "Bearer $TOKEN",
             ),
             hosts.requests.map { it.host to it.getHeader("Authorization") }
         )
