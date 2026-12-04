@@ -70,7 +70,7 @@ mod tests {
             source: ReaderSeenSource::Ios,
         };
         assert_eq!(
-            serde_json::to_value(&params).unwrap(),
+            serde_json::to_value(&params).expect("the body serializes"),
             json!({ "blog_id": 123, "post_ids": [4, 5], "source": "reader-ios" })
         );
     }
@@ -83,7 +83,7 @@ mod tests {
             source: ReaderSeenSource::Android,
         };
         assert_eq!(
-            serde_json::to_value(&params).unwrap(),
+            serde_json::to_value(&params).expect("the body serializes"),
             json!({ "feed_id": 123, "feed_item_ids": [4], "source": "reader-android" })
         );
     }
@@ -94,8 +94,9 @@ mod tests {
         let seen: ReaderSeenResponse = serde_json::from_value(
             json!({ "status": true, "message": "Feed items marked as seen." }),
         )
-        .unwrap();
-        let unseen: ReaderSeenResponse = serde_json::from_value(json!({ "status": true })).unwrap();
+        .expect("the answer to marking as seen");
+        let unseen: ReaderSeenResponse = serde_json::from_value(json!({ "status": true }))
+            .expect("the answer to marking as unseen");
         assert!(seen.status && unseen.status);
     }
 }

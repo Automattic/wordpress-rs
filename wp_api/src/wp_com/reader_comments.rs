@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(reply.parent_id, Some(CommentId(3001)));
         assert_eq!(
             reply.date,
-            Some("2026-05-26T21:16:31+00:00".parse().unwrap()),
+            Some("2026-05-26T21:16:31+00:00".parse().expect("a date")),
             "Sent with the site's offset, +01:00"
         );
         assert_eq!(
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(comment.parent_id, None, "Sent as `false`");
         assert_eq!(
             comment.date,
-            Some("2026-11-19T07:06:59+00:00".parse().unwrap())
+            Some("2026-11-19T07:06:59+00:00".parse().expect("a date"))
         );
         assert_eq!(
             comment.content.as_deref(),
@@ -920,7 +920,7 @@ mod tests {
             content: "A <em>fine</em> post.".to_string(),
         };
         assert_eq!(
-            serde_json::to_value(&params).unwrap(),
+            serde_json::to_value(&params).expect("the body serializes"),
             json!({ "content": "A <em>fine</em> post." })
         );
     }
@@ -967,21 +967,22 @@ mod tests {
     fn test_the_bodies_for_a_comments_subscription() {
         // With nothing set it's an empty object.
         assert_eq!(
-            serde_json::to_value(ReaderSubscribeToCommentsParams::default()).unwrap(),
+            serde_json::to_value(ReaderSubscribeToCommentsParams::default())
+                .expect("the body serializes"),
             json!({})
         );
         assert_eq!(
             serde_json::to_value(ReaderSubscribeToCommentsParams {
                 receive_notifications: Some(true),
             })
-            .unwrap(),
+            .expect("the body serializes"),
             json!({ "receive_notifications": true })
         );
         assert_eq!(
             serde_json::to_value(ReaderCommentsNotificationsParams {
                 receive_notifications: false,
             })
-            .unwrap(),
+            .expect("the body serializes"),
             json!({ "receive_notifications": false })
         );
     }
@@ -992,6 +993,9 @@ mod tests {
     #[case(ReaderCommentsOrder::Desc, "DESC")]
     fn test_order_is_sent_in_upper_case(#[case] order: ReaderCommentsOrder, #[case] sent: &str) {
         assert_eq!(order.to_string(), sent);
-        assert_eq!(sent.parse::<ReaderCommentsOrder>().unwrap(), order);
+        assert_eq!(
+            sent.parse::<ReaderCommentsOrder>().expect("an order"),
+            order
+        );
     }
 }
