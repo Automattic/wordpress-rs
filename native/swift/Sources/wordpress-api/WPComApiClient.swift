@@ -139,6 +139,11 @@ public final class WPComApiClient: Sendable {
         internalClient.readerComments()
     }
 
+    /// A site's Activity Log: a page of its activities, and how many each group has.
+    public var activityLog: ActivityLogRequestExecutor {
+        internalClient.activityLog()
+    }
+
     /// The user's notifications: a page of them, their IDs and hashes, or one note.
     public var notifications: NotificationsRequestExecutor {
         internalClient.notifications()
