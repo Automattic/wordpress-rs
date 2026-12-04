@@ -52,6 +52,8 @@ pub struct ReaderSeenFeedItemsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderSeenResponse {
     /// Whether the posts were marked. Marking a post that's already in that state is `true` too.
+    /// Marking as seen is `false` for posts of a site or feed the user neither follows nor
+    /// belongs to.
     pub status: bool,
 }
 
