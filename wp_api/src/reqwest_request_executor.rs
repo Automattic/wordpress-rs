@@ -1,5 +1,6 @@
 use crate::{
     api_error::{InvalidSslErrorReason, RequestExecutionError, RequestExecutionErrorReason},
+    log_redaction::{WpRequestUrlLogDetail, redact_request_url_for_log},
     request::{
         NetworkRequestAccessor, RequestContext, RequestExecutor, RequestMethod,
         WpMultipartFormField, WpMultipartFormRequest, WpNetworkHeaderMap, WpNetworkRequest,
@@ -222,12 +223,12 @@ fn request_execution_error_from_reqwest(
         // DNS resolution failures surface here: reqwest performs name resolution as
         // part of establishing the connection, so a failed lookup is a connect error.
         RequestExecutionErrorReason::NonExistentSiteError {
-            error_message: Some(error.to_string()),
+            error_message: Some(error_message(&error)),
             suggested_action: None,
         }
     } else {
         RequestExecutionErrorReason::GenericError {
-            error_message: error.to_string(),
+            error_message: error_message(&error),
         }
     };
 
@@ -237,6 +238,17 @@ fn request_execution_error_from_reqwest(
         reason,
         request_url,
         request_method,
+    }
+}
+
+/// Returns reqwest's text for `error`, which ends with the request's URL. The URL is
+/// redacted by `redact_request_url_for_log`, since its query can carry a credential such
+/// as a `token` value.
+fn error_message(error: &reqwest::Error) -> String {
+    let message = error.to_string();
+    match error.url() {
+        Some(url) => message.replace(url.as_str(), &error.url_for_log()),
+        None => message,
     }
 }
 
@@ -295,12 +307,22 @@ impl From<&HyperError> for RequestExecutionErrorReason {
 }
 
 trait ExaminableError {
+    /// Returns the request's URL as it can be printed: without the secrets
+    /// `redact_request_url_for_log` removes, such as a `token` query value.
+    fn url_for_log(&self) -> String;
     fn as_io_error(&self) -> Option<&std::io::Error>;
     fn as_tls_error(&self) -> Option<&TlsError>;
     fn as_hyper_error(&self) -> Option<&HyperError>;
 }
 
 impl ExaminableError for reqwest::Error {
+    fn url_for_log(&self) -> String {
+        self.url().map_or_else(
+            || "<no URL>".to_string(),
+            |url| redact_request_url_for_log(url.as_str(), WpRequestUrlLogDetail::Full),
+        )
+    }
+
     fn as_io_error(&self) -> Option<&std::io::Error> {
         self.find::<std::io::Error>()
     }
@@ -308,17 +330,17 @@ impl ExaminableError for reqwest::Error {
     fn as_tls_error(&self) -> Option<&TlsError> {
         if let Some(error) = self.as_io_error() {
             let Some(inner_error) = error.get_ref() else {
-                println!("No inner error found for {:?}", self.url());
+                println!("No inner error found for {}", self.url_for_log());
                 return None;
             };
 
             let Some(io_error) = inner_error.downcast_ref::<std::io::Error>()?.get_ref() else {
-                println!("No inner error found for {:?}", self.url());
+                println!("No inner error found for {}", self.url_for_log());
                 return None;
             };
 
             let Some(tls_error) = io_error.downcast_ref::<TlsError>() else {
-                println!("No inner error found for {:?}", self.url());
+                println!("No inner error found for {}", self.url_for_log());
                 return None;
             };
 
@@ -434,5 +456,51 @@ mod tests {
             matches!(reason, RequestExecutionErrorReason::ConnectionError { .. }),
             "a refused connection must be ConnectionError, got: {reason:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_error_message_has_its_url_redacted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let url_path = "/loop?token=not-a-real-token";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port is free");
+        let origin = format!(
+            "http://{}",
+            listener.local_addr().expect("the listener has an address")
+        );
+        // Redirects every request back to itself, until reqwest gives up with an error
+        // that ends with the URL.
+        let server = tokio::spawn(async move {
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {url_path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).await;
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let request = WpNetworkRequest::get(WpEndpointUrl(format!("{origin}{url_path}")));
+        let error = ReqwestRequestExecutor::new_with_default_timeout(false)
+            .execute(request.into())
+            .await
+            .expect_err("a redirect loop must fail");
+        server.abort();
+
+        let RequestExecutionError::RequestExecutionFailed {
+            reason: RequestExecutionErrorReason::GenericError { error_message },
+            ..
+        } = error
+        else {
+            panic!("expected a GenericError, got: {error:?}");
+        };
+        assert!(
+            !error_message.contains("not-a-real-token"),
+            "{error_message}"
+        );
+        assert!(error_message.contains("token=REDACTED"), "{error_message}");
     }
 }

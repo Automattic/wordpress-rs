@@ -313,9 +313,8 @@ public final class WpRequestExecutor: SafeRequestExecutor {
     private func errorIsConnectionError(_ error: Error) -> Bool {
         // A failed connection: the host resolves, but nothing accepts the
         // connection (server down, wrong port, not listening, or no route). It
-        // maps to `ConnectionError` — the same classification the Kotlin
-        // (`ConnectException` / `NoRouteToHostException`) and reqwest (io-error)
-        // executors use. `isSiteUnreachable` covers it alongside a DNS failure.
+        // maps to `ConnectionError`, as a failed connect does on Kotlin and
+        // reqwest. `isSiteUnreachable` covers it alongside a DNS failure.
         [
             .cannotConnectToHost
         ]

@@ -2,6 +2,7 @@ use http::{HeaderMap, HeaderValue};
 use std::fmt::Debug;
 use std::sync::{Arc, RwLock};
 
+use crate::log_redaction::REDACTED_VALUE;
 use crate::login::url_discovery::AutoDiscoveryAttemptFailure;
 use crate::prelude::WpLoginClient;
 use crate::{
@@ -9,7 +10,8 @@ use crate::{
     request::RequestExecutor,
 };
 
-#[derive(Debug, Clone, uniffi::Enum)]
+// Has custom `Debug` trait implementation, which leaves out the credential
+#[derive(Clone, uniffi::Enum)]
 pub enum WpAuthentication {
     AuthorizationHeader { token: String },
     Bearer { token: String },
@@ -29,6 +31,27 @@ fn wp_authentication_from_username_and_password(
     WpAuthentication::from_username_and_password(username, password)
 }
 
+/// Names the kind of authentication, never the credential itself.
+impl Debug for WpAuthentication {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AuthorizationHeader { .. } => f
+                .debug_struct("AuthorizationHeader")
+                .field("token", &REDACTED_VALUE)
+                .finish(),
+            Self::Bearer { .. } => f
+                .debug_struct("Bearer")
+                .field("token", &REDACTED_VALUE)
+                .finish(),
+            Self::Nonce { .. } => f
+                .debug_struct("Nonce")
+                .field("nonce", &REDACTED_VALUE)
+                .finish(),
+            Self::None => f.write_str("None"),
+        }
+    }
+}
+
 impl WpAuthentication {
     pub fn from_username_and_password(username: String, password: String) -> Self {
         use base64::prelude::*;
@@ -40,17 +63,23 @@ impl WpAuthentication {
     pub fn insert_header(&self, headers: &mut http::HeaderMap) {
         match self {
             Self::None => {}
+            // Each value is marked sensitive, so that `http`'s `Debug` prints `Sensitive` in
+            // its place, and `h2`, which the reqwest executor uses for HTTP/2, never adds it
+            // to its header compression table.
             Self::AuthorizationHeader { token } => {
-                let value = HeaderValue::from_str(&format!("Basic {token}"))
+                let mut value = HeaderValue::from_str(&format!("Basic {token}"))
                 .expect("It shouldn't be possible to build WpAuthentication::AuthorizationHeader with an invalid token");
+                value.set_sensitive(true);
                 headers.insert(http::header::AUTHORIZATION, value);
             }
             Self::Bearer { token } => {
-                let value = HeaderValue::from_str(&format!("Bearer {token}")).expect("It shouldn't be possible to build WpAuthentication::Bearer with an invalid token");
+                let mut value = HeaderValue::from_str(&format!("Bearer {token}")).expect("It shouldn't be possible to build WpAuthentication::Bearer with an invalid token");
+                value.set_sensitive(true);
                 headers.insert(http::header::AUTHORIZATION, value);
             }
             Self::Nonce { nonce } => {
-                let value = HeaderValue::from_str(nonce).expect("It shouldn't be possible to build WpAuthentication::Nonce with an invalid nonce");
+                let mut value = HeaderValue::from_str(nonce).expect("It shouldn't be possible to build WpAuthentication::Nonce with an invalid nonce");
+                value.set_sensitive(true);
                 headers.insert("X-WP-Nonce", value);
             }
         }
@@ -324,5 +353,61 @@ impl WpAuthenticationProvider {
             }
             WpAuthenticationProvider::Modifiable { .. } => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    const NOT_A_REAL_TOKEN: &str = "not-a-real-token";
+
+    fn bearer() -> WpAuthentication {
+        WpAuthentication::Bearer {
+            token: NOT_A_REAL_TOKEN.to_string(),
+        }
+    }
+
+    fn authorization_header() -> WpAuthentication {
+        WpAuthentication::AuthorizationHeader {
+            token: NOT_A_REAL_TOKEN.to_string(),
+        }
+    }
+
+    fn nonce() -> WpAuthentication {
+        WpAuthentication::Nonce {
+            nonce: NOT_A_REAL_TOKEN.to_string(),
+        }
+    }
+
+    #[rstest]
+    #[case::bearer(bearer(), r#"Bearer { token: "REDACTED" }"#)]
+    #[case::authorization_header(
+        authorization_header(),
+        r#"AuthorizationHeader { token: "REDACTED" }"#
+    )]
+    #[case::nonce(nonce(), r#"Nonce { nonce: "REDACTED" }"#)]
+    #[case::none(WpAuthentication::None, "None")]
+    fn debug_names_the_kind_of_authentication_but_not_the_credential(
+        #[case] authentication: WpAuthentication,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(format!("{authentication:?}"), expected);
+    }
+
+    #[rstest]
+    #[case::bearer(bearer(), "Authorization")]
+    #[case::authorization_header(authorization_header(), "Authorization")]
+    #[case::nonce(nonce(), "X-WP-Nonce")]
+    fn inserted_credentials_are_marked_sensitive(
+        #[case] authentication: WpAuthentication,
+        #[case] header: &str,
+    ) {
+        let mut headers = HeaderMap::new();
+        authentication.insert_header(&mut headers);
+        let value = headers.get(header).expect("the header was inserted");
+
+        assert!(value.is_sensitive());
     }
 }

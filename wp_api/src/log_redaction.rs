@@ -1,4 +1,6 @@
-//! The diagnostic log line a client writes when a request fails.
+//! What a client can print or log about a request without giving away a
+//! credential: the diagnostic log line for a failed request, and the debug
+//! output of any request.
 //!
 //! A failed request is worth logging, but the two most useful fields — the
 //! request URL and the response body — are also the two that can carry secrets
@@ -8,6 +10,10 @@
 //!
 //! The line itself is composed here rather than in each set of bindings, so
 //! that every platform reports a failure the same way.
+//!
+//! The same goes for the debug output of a request: how a header that carries a
+//! credential is printed is decided here, in [`redact_header_value_for_log`],
+//! and how a JSON body's secrets are, in [`redact_json_body_for_log`].
 
 use crate::api_error::{RequestExecutionError, WpApiError, WpErrorCode};
 use crate::login::url_discovery::{
@@ -80,14 +86,16 @@ pub enum WpResponseBodyLogDetail {
     Full,
 }
 
-/// Substrings that make a query parameter's name a secret whatever it is
-/// prefixed or suffixed with, so `refresh_token` and `id_token` are covered
-/// alongside `access_token`. A key containing one of these is not expected to be innocent.
+/// Substrings that make a query parameter's or a JSON member's name a secret
+/// whatever it is prefixed or suffixed with, so `refresh_token` and `id_token`
+/// are covered alongside `access_token`. A key containing one of these is not
+/// expected to be innocent.
 const ALWAYS_REDACTED_KEY_SUBSTRINGS: &[&str] = &["token", "secret", "password"];
 
-/// Query parameter names that are secrets in full but whose substrings are
-/// not — `code` also appears in `country_code` and `postal_code`, which are
-/// worth keeping legible.
+/// Query parameter and JSON member names that are secrets in full but whose
+/// substrings are not — `code` also appears in `country_code` and
+/// `postal_code`, which are worth keeping legible. A JSON member keeps its
+/// value when its name is also in [`QUERY_KEYS_KEPT_IN_JSON`].
 ///
 /// `token` and `password` are carried in URLs this crate builds: `GET
 /// /oauth2/token-info` sends the WordPress.com access token as `token`, and
@@ -102,6 +110,7 @@ const ALWAYS_REDACTED_QUERY_KEYS: &[&str] = &[
     "auth",
     "authorization",
     "code",
+    "cookie",
     "hmac",
     "nonce",
     "passwd",
@@ -113,11 +122,33 @@ const ALWAYS_REDACTED_QUERY_KEYS: &[&str] = &[
     "_wpnonce",
 ];
 
+/// Names in [`ALWAYS_REDACTED_QUERY_KEYS`] that aren't secrets as a JSON
+/// member: in a response body, `code` is usually an error's code, which is what
+/// a debug log is read for.
+const QUERY_KEYS_KEPT_IN_JSON: &[&str] = &["code"];
+
 /// Query parameters that identify the endpoint rather than describe the
 /// request, so their values survive [`WpRequestUrlLogDetail::QueryKeysOnly`].
 const ENDPOINT_QUERY_KEYS: &[&str] = &["rest_route"];
 
-const REDACTED_VALUE: &str = "REDACTED";
+/// Headers whose value is a credential, in lower case.
+const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-wp-nonce",
+];
+
+/// Headers whose value can start with an authentication scheme, such as `Bearer`.
+const SCHEME_HEADERS: &[&str] = &["authorization", "proxy-authorization"];
+
+/// Authentication schemes that are kept in front of a redacted credential, in
+/// lower case. A value whose first word isn't one of these is redacted whole,
+/// because that word may be part of the credential.
+const KNOWN_AUTHENTICATION_SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate"];
+
+pub(crate) const REDACTED_VALUE: &str = "REDACTED";
 const UNPARSABLE_URL: &str = "<unparsable URL>";
 
 /// The most keys [`WpResponseBodyLogDetail::Summary`] lists before it counts
@@ -166,6 +197,113 @@ pub fn redact_request_url_for_log(url: &str, detail: WpRequestUrlLogDetail) -> S
         WpRequestUrlLogDetail::Full => redact_query_values(&mut parsed, is_always_redacted_key),
     }
     parsed.to_string()
+}
+
+/// Returns the value of the header `name` as it can be printed for debugging.
+///
+/// The value of a header that carries a credential (`Authorization`,
+/// `Proxy-Authorization`, `Cookie`, `Set-Cookie` or `X-WP-Nonce`, matched without
+/// regard to case) becomes `REDACTED`. An `Authorization` or `Proxy-Authorization`
+/// value keeps its scheme in front, when the scheme is `Basic`, `Bearer`,
+/// `Digest` or `Negotiate`. Any other header's value is returned as it is.
+#[uniffi::export]
+pub fn redact_header_value_for_log(name: &str, value: &str) -> String {
+    if !is_credential_header(name) {
+        return value.to_string();
+    }
+    let carries_a_scheme = SCHEME_HEADERS
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header));
+    let known_scheme = value
+        .trim()
+        .split_once(' ')
+        .map(|(first_word, _)| first_word)
+        .filter(|first_word| {
+            KNOWN_AUTHENTICATION_SCHEMES
+                .iter()
+                .any(|known| first_word.eq_ignore_ascii_case(known))
+        });
+    match known_scheme {
+        Some(scheme) if carries_a_scheme => format!("{scheme} {REDACTED_VALUE}"),
+        _ => REDACTED_VALUE.to_string(),
+    }
+}
+
+/// Returns `body` as it can be printed for debugging.
+///
+/// When `body` is a JSON object or array, the value of each secret member
+/// becomes `"REDACTED"`, whatever the value is and at any depth. The JSON is
+/// written back compactly, so its spacing and member order can differ from the
+/// body's. So can a number's spelling: an integer too large for 64 bits comes
+/// back in exponent notation (`123456789012345678901` as
+/// `1.2345678901234567e+20`), and a trailing zero is dropped (`1.10` as `1.1`).
+/// A UTF-8 byte order mark in front of the JSON is dropped.
+///
+/// A member is a secret when its name, ignoring case, contains `token`,
+/// `secret` or `password`, or is one of the names
+/// [`redact_request_url_for_log`] redacts in every query, such as `nonce` or
+/// `api_key`. `code` is the exception: in a JSON body it's usually an error's
+/// code.
+///
+/// A body that starts with `{` or `[` but doesn't parse, such as a truncated
+/// one or one followed by a PHP warning, can't be redacted, so only its size is
+/// returned.
+///
+/// So is any other body with a `{` followed, after any whitespace, by `"`,
+/// since a JSON object may start there: a site that displays PHP errors prints
+/// a notice in front of the JSON, and an HTML page can carry JSON in a script.
+/// Any other body is returned as it is.
+#[uniffi::export]
+pub fn redact_json_body_for_log(body: &str) -> String {
+    let json = body.strip_prefix('\u{FEFF}').unwrap_or(body);
+    if json.trim_start().starts_with(['{', '[']) {
+        match serde_json::from_str::<Value>(json) {
+            Ok(mut value) => {
+                redact_json_secrets(&mut value);
+                value.to_string()
+            }
+            Err(_) => format!(
+                "<{} bytes of JSON that doesn't parse, not printed>",
+                body.len()
+            ),
+        }
+    } else if may_contain_json_object(body) {
+        format!(
+            "<{} bytes that may contain a JSON object, not printed>",
+            body.len()
+        )
+    } else {
+        body.to_string()
+    }
+}
+
+/// Whether `text` has a `{` followed, after any whitespace, by `"`: where a JSON
+/// object with a member would start.
+fn may_contain_json_object(text: &str) -> bool {
+    text.match_indices('{')
+        .any(|(index, _)| text[index + 1..].trim_start().starts_with('"'))
+}
+
+fn redact_json_secrets(value: &mut Value) {
+    match value {
+        Value::Object(members) => members.iter_mut().for_each(|(name, value)| {
+            if is_secret_json_member(name) {
+                *value = Value::String(REDACTED_VALUE.to_string());
+            } else {
+                redact_json_secrets(value);
+            }
+        }),
+        Value::Array(items) => items.iter_mut().for_each(redact_json_secrets),
+        _ => {}
+    }
+}
+
+/// Whether `name` is a header whose value is a credential, matched without
+/// regard to case.
+pub(crate) fn is_credential_header(name: &str) -> bool {
+    CREDENTIAL_HEADERS
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
 }
 
 /// Replaces the value of every query parameter `should_redact` selects, leaving
@@ -258,11 +396,21 @@ fn normalize_query_key(key: &str) -> &str {
 }
 
 fn is_always_redacted_key(key: &str) -> bool {
-    let key = normalize_query_key(key).to_ascii_lowercase();
+    is_secret_name(&normalize_query_key(key).to_ascii_lowercase())
+}
+
+fn is_secret_json_member(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !QUERY_KEYS_KEPT_IN_JSON.contains(&name.as_str()) && is_secret_name(&name)
+}
+
+/// Whether a lower-case `name` is named by [`ALWAYS_REDACTED_KEY_SUBSTRINGS`] or
+/// [`ALWAYS_REDACTED_QUERY_KEYS`].
+fn is_secret_name(name: &str) -> bool {
     ALWAYS_REDACTED_KEY_SUBSTRINGS
         .iter()
-        .any(|candidate| key.contains(candidate))
-        || ALWAYS_REDACTED_QUERY_KEYS.contains(&key.as_str())
+        .any(|candidate| name.contains(candidate))
+        || ALWAYS_REDACTED_QUERY_KEYS.contains(&name)
 }
 
 fn is_endpoint_key(key: &str) -> bool {
@@ -721,6 +869,143 @@ mod tests {
             redact_request_url_for_log("https://example.com/wp-json/wp/v2/posts", detail),
             "https://example.com/wp-json/wp/v2/posts"
         );
+    }
+
+    #[rstest]
+    #[case::bearer_keeps_its_scheme("Authorization", "Bearer abc123", "Bearer REDACTED")]
+    #[case::basic_keeps_its_scheme("authorization", "Basic not-a-real-token", "Basic REDACTED")]
+    #[case::proxy_authorization_keeps_its_scheme(
+        "Proxy-Authorization",
+        "Basic not-a-real-token",
+        "Basic REDACTED"
+    )]
+    #[case::the_name_is_matched_without_regard_to_case(
+        "aUtHoRiZaTiOn",
+        "Bearer abc123",
+        "Bearer REDACTED"
+    )]
+    #[case::the_scheme_keeps_its_own_case("Authorization", "bearer abc123", "bearer REDACTED")]
+    #[case::a_value_without_a_scheme_is_redacted_whole("Authorization", "abc123", "REDACTED")]
+    // The first word of a value with no known scheme may be part of the credential.
+    #[case::an_unknown_first_word_is_redacted_too("Authorization", "abc123 def456", "REDACTED")]
+    #[case::a_scheme_alone_is_redacted("Authorization", "Bearer", "REDACTED")]
+    #[case::cookie("Cookie", "wordpress_logged_in=abc123", "REDACTED")]
+    // Only `Authorization` and `Proxy-Authorization` carry a scheme.
+    #[case::a_cookie_keeps_no_first_word("Cookie", "Bearer abc123", "REDACTED")]
+    #[case::set_cookie("Set-Cookie", "session=abc123; HttpOnly", "REDACTED")]
+    #[case::nonce("X-WP-Nonce", "abc123", "REDACTED")]
+    #[case::other_headers_are_kept("Accept", "application/json", "application/json")]
+    fn redacts_the_value_of_a_header_that_carries_a_credential(
+        #[case] name: &str,
+        #[case] value: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(redact_header_value_for_log(name, value), expected);
+    }
+
+    #[test]
+    fn a_json_body_loses_its_secrets_at_any_depth() {
+        let body = r#"{
+            "access_token": "abc123", "token_type": "bearer", "blog_id": "1",
+            "nested": {"Password": "abc123", "name": "Example"},
+            "items": [{"refresh_token": "abc123"}], "expires_token": 12345,
+            "message": "has \"quotes\" and a password: in it"
+        }"#;
+
+        let redacted: Value = serde_json::from_str(&redact_json_body_for_log(body))
+            .expect("the redacted body is JSON");
+
+        assert_eq!(
+            redacted,
+            serde_json::json!({
+                "access_token": "REDACTED", "token_type": "REDACTED", "blog_id": "1",
+                "nested": {"Password": "REDACTED", "name": "Example"},
+                "items": [{"refresh_token": "REDACTED"}], "expires_token": "REDACTED",
+                "message": "has \"quotes\" and a password: in it"
+            })
+        );
+    }
+
+    #[test]
+    fn a_secret_json_member_is_redacted_whatever_its_value() {
+        let body = r#"{"tokens": ["abc", "def"], "secret": {"value": "abc"}, "nonce": 7}"#;
+
+        let redacted: Value = serde_json::from_str(&redact_json_body_for_log(body))
+            .expect("the redacted body is JSON");
+
+        assert_eq!(
+            redacted,
+            serde_json::json!({"tokens": "REDACTED", "secret": "REDACTED", "nonce": "REDACTED"})
+        );
+    }
+
+    #[test]
+    fn a_json_error_keeps_its_code() {
+        // `code` is redacted in a query, where it's an authorization code, but in a
+        // body it names the error.
+        let body = r#"{"code":"rest_forbidden","message":"Sorry"}"#;
+        assert_eq!(redact_json_body_for_log(body), body);
+    }
+
+    #[test]
+    fn a_json_array_loses_its_members_secrets() {
+        assert_eq!(
+            redact_json_body_for_log(r#"[{"password":"abc"},{"id":1}]"#),
+            r#"[{"password":"REDACTED"},{"id":1}]"#
+        );
+    }
+
+    #[test]
+    fn a_json_body_after_a_byte_order_mark_loses_its_secrets() {
+        assert_eq!(
+            redact_json_body_for_log("\u{FEFF}{\"password\":\"abc\"}"),
+            r#"{"password":"REDACTED"}"#
+        );
+    }
+
+    #[rstest]
+    #[case::truncated(r#"{"access_token":"abc123","blog_id""#)]
+    #[case::followed_by_a_php_warning(r#"{"access_token":"abc123"}<br />Warning: oops"#)]
+    #[case::an_array_that_is_not_json("[access_token=abc123")]
+    fn a_body_that_starts_like_json_but_does_not_parse_is_reduced_to_its_size(#[case] body: &str) {
+        assert_eq!(
+            redact_json_body_for_log(body),
+            format!(
+                "<{} bytes of JSON that doesn't parse, not printed>",
+                body.len()
+            )
+        );
+    }
+
+    #[rstest]
+    // `POST /wp/v2/users/me/application-passwords` on a site that displays PHP errors.
+    #[case::after_a_php_notice(
+        "<br />\n<b>Notice</b>: oops in <b>/srv/a.php</b> on line <b>1</b><br />\n{\"uuid\":\"u\",\"password\":\"abcd efgh\"}"
+    )]
+    #[case::pretty_printed_after_a_php_notice(
+        "<b>Notice</b>: oops\n{\n    \"password\": \"abcd efgh\"\n}"
+    )]
+    #[case::in_an_html_script(
+        r#"<html><script>var wpApiSettings = {"nonce":"abc123"};</script></html>"#
+    )]
+    fn a_body_that_may_contain_a_json_object_is_reduced_to_its_size(#[case] body: &str) {
+        assert_eq!(
+            redact_json_body_for_log(body),
+            format!(
+                "<{} bytes that may contain a JSON object, not printed>",
+                body.len()
+            )
+        );
+    }
+
+    #[rstest]
+    #[case::not_json("<html><body>Not found</body></html>")]
+    #[case::css_in_html("<style>body { color: red; }</style>")]
+    #[case::a_json_string(r#""abc123""#)]
+    #[case::a_json_number("42")]
+    #[case::empty("")]
+    fn a_body_that_is_not_a_json_object_or_array_is_returned_as_it_is(#[case] body: &str) {
+        assert_eq!(redact_json_body_for_log(body), body);
     }
 
     #[test]
