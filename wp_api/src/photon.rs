@@ -126,27 +126,27 @@ pub fn is_mshots_url(url: String) -> bool {
     parse_web_url(&url).is_some_and(|url| is_mshots(&url))
 }
 
-fn parse_web_url(url: &str) -> Option<Url> {
+pub(crate) fn parse_web_url(url: &str) -> Option<Url> {
     Url::parse(url)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
 /// `Url` lowercases the host, so these comparisons are case-insensitive.
-fn is_photon(url: &Url) -> bool {
+pub(crate) fn is_photon(url: &Url) -> bool {
     url.host_str()
         .and_then(|host| host.strip_suffix(".wp.com"))
         .and_then(|server| server.strip_prefix('i'))
         .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn is_mshots(url: &Url) -> bool {
+pub(crate) fn is_mshots(url: &Url) -> bool {
     url.host_str()
         .is_some_and(|host| host == "wp.com" || host.ends_with(".wp.com"))
         && url.path().contains("/mshots/")
 }
 
-fn is_wordpress_com_host(host: &str) -> bool {
+pub(crate) fn is_wordpress_com_host(host: &str) -> bool {
     host == "wordpress.com" || host.ends_with(".wordpress.com")
 }
 

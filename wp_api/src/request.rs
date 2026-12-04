@@ -303,6 +303,15 @@ impl WpNetworkRequest {
             body: None,
         }
     }
+
+    /// A GET request that sends exactly `headers`. For requests that don't go through an API
+    /// client, such as image downloads.
+    pub fn get_with_headers(url: WpEndpointUrl, headers: HeaderMap) -> Self {
+        Self {
+            header_map: Arc::new(WpNetworkHeaderMap::new(headers)),
+            ..Self::get(url)
+        }
+    }
 }
 
 /// Prints the URL through [`redact_request_url_for_log`], since its query can carry a

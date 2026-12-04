@@ -12,6 +12,7 @@ import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAppNotifier
 import uniffi.wp_api.WpAuthenticationProvider
 import uniffi.wp_api.WpComLanguageProvider
+import uniffi.wp_mobile.ImageClient
 
 class WpComApiClient(
     authProvider: WpAuthenticationProvider,
@@ -49,18 +50,24 @@ class WpComApiClient(
         languageProvider
     )
 
-    // Don't expose `WpRequestBuilder` directly so we can control how it's used
-    private val requestBuilder by lazy {
-        UniffiWpComApiClient(
-            WpApiClientDelegate(
-                authProvider,
-                requestExecutor = requestExecutor,
-                middlewarePipeline = WpApiMiddlewarePipeline(emptyList()),
-                appNotifier,
-                languageProvider = languageProvider
-            )
+    private val delegate by lazy {
+        WpApiClientDelegate(
+            authProvider,
+            requestExecutor = requestExecutor,
+            middlewarePipeline = WpApiMiddlewarePipeline(emptyList()),
+            appNotifier,
+            languageProvider = languageProvider
         )
     }
+
+    // Don't expose `WpRequestBuilder` directly so we can control how it's used
+    private val requestBuilder by lazy { UniffiWpComApiClient(delegate) }
+
+    /**
+     * Downloads remote images, resized where the server can resize them. It sends this client's
+     * token only to WordPress.com, and only when the token is a WordPress.com account's.
+     */
+    val images by lazy { ImageClient(delegate) }
 
     // Provides the _only_ way to execute authenticated requests using our Kotlin wrapper.
     //
