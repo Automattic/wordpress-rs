@@ -3,6 +3,7 @@ use libtest_mimic::{Arguments, Trial, run};
 use std::env;
 use std::sync::Arc;
 
+mod activity_log_tests;
 mod api_root_tests;
 mod context;
 mod domains_tests;
@@ -68,6 +69,7 @@ fn main() {
 
 fn collect_tests(ctx: Arc<TestContext>) -> Vec<Trial> {
     let mut tests = vec![];
+    tests.extend(activity_log_tests::tests(Arc::clone(&ctx)));
     tests.extend(api_root_tests::tests(Arc::clone(&ctx)));
     tests.extend(domains_tests::tests(Arc::clone(&ctx)));
     tests.extend(languages_tests::tests(Arc::clone(&ctx)));
