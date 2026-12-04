@@ -136,15 +136,21 @@ mod tests {
 
     #[test]
     fn test_the_request_for_a_view() {
-        let request = view().request_with_nonce(7).unwrap();
+        let request = view().request_with_nonce(7).expect("a request");
         assert_eq!(request.method(), RequestMethod::GET);
         assert_eq!(
             request.url().0,
             "https://pixel.wp.com/g.gif?v=wpcom&reader=1&blog=123&post=456&host=example.wordpress.com&ref=https%3A%2F%2Fwordpress.com%2F&t=7"
         );
         let headers = request.header_map().to_header_map();
-        assert_eq!(headers.get(REFERER).unwrap(), "https://wordpress.com/");
-        assert_eq!(headers.get(USER_AGENT).unwrap(), USER_AGENT_OF_AN_APP);
+        assert_eq!(
+            headers.get(REFERER).expect("a Referer"),
+            "https://wordpress.com/"
+        );
+        assert_eq!(
+            headers.get(USER_AGENT).expect("a User-Agent"),
+            USER_AGENT_OF_AN_APP
+        );
         // The pixel isn't the API, so the request carries no authentication.
         assert!(!request.has_http_authentication());
     }
@@ -156,15 +162,15 @@ mod tests {
             ..view()
         }
         .request_with_nonce(7)
-        .unwrap();
+        .expect("a request");
         assert!(request.url().0.ends_with("&t=7&priv=1"));
     }
 
     #[test]
     fn test_two_requests_for_a_view_differ() {
         assert_ne!(
-            view().request().unwrap().url().0,
-            view().request().unwrap().url().0
+            view().request().expect("a request").url().0,
+            view().request().expect("a request").url().0
         );
     }
 
@@ -206,9 +212,12 @@ mod tests {
                 user_agent: user_agent.to_string(),
                 ..view()
             };
-            let request = view.request().unwrap();
+            let request = view.request().expect("a request");
             let headers = request.header_map().to_header_map();
-            assert_eq!(headers.get(USER_AGENT).unwrap(), user_agent.trim());
+            assert_eq!(
+                headers.get(USER_AGENT).expect("a User-Agent"),
+                user_agent.trim()
+            );
         }
     }
 
