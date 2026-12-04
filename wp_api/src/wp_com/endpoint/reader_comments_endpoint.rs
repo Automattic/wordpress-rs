@@ -25,10 +25,12 @@ enum ReaderCommentsRequest {
     #[get(url = "/sites/<wp_com_site_id>/posts/<post_id>/subscribers/mine", output = ReaderPostCommentsSubscription)]
     Subscription,
     // Adds a top-level comment to a post, and answers with it. A comment with nothing in it is a
-    // 400 `invalid_input`.
+    // 400 `invalid_input`. A post with comments closed is a 403 `unauthorized`, unless the user
+    // can edit it.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/replies/new", params = &ReaderNewCommentParams, output = ReaderComment)]
     NewComment,
-    // Adds a reply to a comment, and answers with it.
+    // Adds a reply to a comment, and answers with it. A comment that doesn't exist is a 404
+    // `unknown_comment`; otherwise it fails as a new comment does.
     #[post(url = "/sites/<wp_com_site_id>/comments/<comment_id>/replies/new", params = &ReaderNewCommentParams, output = ReaderComment)]
     NewReply,
     // Subscribes the user to a post's comments, and answers with the subscription as it now is.
