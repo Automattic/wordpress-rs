@@ -1,7 +1,6 @@
 use libtest_mimic::Trial;
 use std::collections::HashSet;
 use std::sync::Arc;
-use wp_api::comments::CommentId;
 use wp_api::posts::PostId;
 use wp_api::wp_com::WpComSiteId;
 use wp_api::wp_com::client::WpComApiClient;
@@ -9,17 +8,13 @@ use wp_api::wp_com::reader_comments::{
     ReaderCommentType, ReaderCommentsOrder, ReaderCommentsParams, ReaderCommentsResponse,
     ReaderCommentsStatusFilter, ReaderCommentsTypeFilter,
 };
-use wp_api::wp_com::reader_likes::ReaderLikesParams;
 
 use crate::context::TestContext;
-use crate::reader_likes_tests::{POST, SITE};
-use crate::reader_tags_tests::{expect_error_code, signed_out_client};
+use crate::reader_likes_tests::{POST, SITE, expect_error_code, signed_out_client};
 
 /// "A New Theme for Short-Form Blogging on WordPress.com", a post on the WordPress.com Blog with
 /// 94 comments, most of them replies, and closed to new ones.
 const POST_WITH_REPLIES: PostId = PostId(85067);
-/// A comment on that post with six likes.
-const LIKED_COMMENT: CommentId = CommentId(451572);
 /// ma.tt, a public Jetpack site, and a post on it with comments.
 const JETPACK_SITE: WpComSiteId = WpComSiteId(1047865);
 const JETPACK_POST: PostId = PostId(154723);
@@ -272,59 +267,6 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .subscription(&SITE, &POST)
                         .await;
                     expect_error_code(result, "authorization_required")
-                })
-            }
-        }),
-        Trial::test("reader_comments::comment_likes", {
-            let ctx = Arc::clone(&ctx);
-            move || {
-                ctx.runtime.block_on(async {
-                    let client = signed_out_client(&ctx);
-                    // The page has every one of the comment's few likes, as many as its count
-                    // says. A like or unlike as the page is put together can leave the two apart
-                    // for a moment, so the page is asked for again before that fails the trial.
-                    let mut answers = Vec::new();
-                    let page = loop {
-                        let page = client
-                            .reader_likes()
-                            .comment_likes(&SITE, &LIKED_COMMENT, &ReaderLikesParams::default())
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .data;
-                        if let Some(unreadable) = page.unreadable_likes.first() {
-                            return Err(
-                                format!("A like couldn't be read: {}", unreadable.error).into()
-                            );
-                        }
-                        if page.likes.is_empty() {
-                            return Err("The comment should have likes".into());
-                        }
-                        if page.found == Some(page.likes.len() as u64) {
-                            break page;
-                        }
-                        answers.push((page.likes.len(), page.found));
-                        if answers.len() == 3 {
-                            return Err(format!(
-                                "Each page had a different number of likes from its count, as \
-                                 (likes, count): {answers:?}"
-                            )
-                            .into());
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    };
-                    if page.likes.iter().any(|like| like.date_liked.is_none()) {
-                        return Err("A like has no date".into());
-                    }
-                    // A page that isn't full is the last.
-                    if page.next_page_params(20).is_some() {
-                        return Err("There shouldn't be another page".into());
-                    }
-
-                    let result = client
-                        .reader_likes()
-                        .comment_likes(&SITE, &CommentId(999999999), &ReaderLikesParams::default())
-                        .await;
-                    expect_error_code(result, "unknown_comment")
                 })
             }
         }),
