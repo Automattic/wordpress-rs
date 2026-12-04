@@ -18,14 +18,19 @@ import uniffi.wp_api.requestExecutionErrorReasonIsSiteUnreachable
  */
 
 /**
- * Whether the site could not be reached at all — either its host did not resolve
- * ([RequestExecutionErrorReason.NonExistentSiteError]) or the host resolved but
- * no connection could be established
- * ([RequestExecutionErrorReason.ConnectionError]).
+ * Whether the site couldn't be reached: its host did not resolve
+ * ([RequestExecutionErrorReason.NonExistentSiteError]), or the connection to it
+ * failed ([RequestExecutionErrorReason.ConnectionError]).
  *
- * This is a portable signal: every executor classifies both failure modes the
- * same way. To tell them apart — a domain that doesn't resolve vs. a server
- * that's down — match the two variants directly.
+ * For a DNS failure, or a connection that couldn't be established, this is
+ * portable: every executor classifies both the same way. To tell them apart — a
+ * domain that doesn't resolve vs. a server that's down — match the two variants
+ * directly.
+ *
+ * On Kotlin, [RequestExecutionErrorReason.ConnectionError] also covers a
+ * connection that broke after it opened, such as a reset mid-upload, so this is
+ * `true` for that too. The request may then already have reached the server.
+ * Other executors report such a break as a different variant.
  *
  * Distinct from [isDeviceOffline]: this indicates a problem reaching *this
  * particular site*, not a loss of device connectivity. A connect timeout is not
@@ -42,11 +47,12 @@ val RequestExecutionErrorReason.isSiteUnreachable: Boolean
  * Distinct from [isSiteUnreachable]: the site itself may be perfectly healthy.
  *
  * This is only reported when the [NetworkAvailabilityProvider] supplied to the
- * executor reports the device offline at the moment a DNS lookup fails or a
- * connection can't be established. It is therefore best-effort: with no real
- * provider wired in (the default reports the device as always available) this
- * never returns `true`, and a device that drops offline after the connection is
- * made — surfacing as a timeout or I/O error — is not detected here either.
+ * executor reports the device offline, and only when a DNS lookup fails or the
+ * executor would otherwise report a
+ * [RequestExecutionErrorReason.ConnectionError]. It is therefore best-effort:
+ * with no real provider wired in (the default reports the device as always
+ * available) this never returns `true`, and a request that times out after the
+ * device goes offline is not detected here either.
  */
 val RequestExecutionErrorReason.isDeviceOffline: Boolean
     get() = requestExecutionErrorReasonIsDeviceOffline(this)
