@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `redact_header_value_for_log` (`redactHeaderValueForLog` in Swift and Kotlin): a header's value as it can be printed for debugging. The value of `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-WP-Nonce`, matched without regard to case, becomes `REDACTED`. An `Authorization` or `Proxy-Authorization` value keeps a scheme of `Basic`, `Bearer`, `Digest` or `Negotiate` in front.
 - `redact_json_body_for_log` (`redactJsonBodyForLog` in Swift and Kotlin): a JSON object or array with the value of each secret member, such as `access_token` or `password`, replaced by `"REDACTED"` at any depth. The secret names are those `redact_request_url_for_log` redacts in a query, except `code`. A body that starts with `{` or `[` but doesn't parse, such as a truncated one, becomes its size only, and so does any other body with a `{` followed, after any whitespace, by `"`, such as JSON after a PHP notice. Any other body is returned as it is.
 
+### Fixed
+
+- Swift: `WpRequestExecutor.cancel(context:)` now cancels every request made for the context, including ones started after the call. Cancelling during a `RetryAfterMiddleware` backoff (or anywhere no request was in flight for a second) previously cancelled nothing, so the retry went out and the call succeeded. Cancellation also now works on Linux, where it was compiled out.
+- Swift: a request started from an already-cancelled `Task` now fails with `CancellationError` instead of running to completion.
+
 ### Changed
 
 - **Internal:** Disabled Dependabot updates for rusqlite to preserve compatibility with Apple's system SQLite on iOS 18.
