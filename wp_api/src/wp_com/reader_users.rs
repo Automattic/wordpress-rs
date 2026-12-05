@@ -164,8 +164,8 @@ pub struct ReaderUserSuggestionsParams {
     /// The site by its domain, instead of `site_id`, which it overrides.
     #[uniffi(default = None)]
     pub site: Option<String>,
-    /// Only the people whose login or display name contains it, in the same case. Without it, all
-    /// of them. Both WordPress apps fetch them all and filter as the reader types.
+    /// Only the people whose login or display name contains it. The match is case-sensitive.
+    /// Without it, all of them. Both WordPress apps fetch them all and filter as the reader types.
     #[uniffi(default = None)]
     pub filter: Option<String>,
     /// The size of the avatars in [`ReaderUserSuggestion::image_url`], in pixels: 96 by default,
