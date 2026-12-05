@@ -471,8 +471,8 @@ impl_as_query_value_from_to_string!(ReaderFeedSearchSort);
 /// - By last update, with [`Self::page_handle`]: pass the page's
 ///   `next_page_handle`, and the same `sort`.
 ///
-/// Either way, stop when the page has neither. A page can be empty and still have a next one. Only the first 200 results of a
-/// search can be reached by offset.
+/// Either way, stop when the page has neither. A page can be empty and still have a next one. Only
+/// the first 200 results of a search can be reached by offset.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // A search pages by offset or page handle, not by page number.
 pub struct ReaderFeedSearchParams {
@@ -807,9 +807,9 @@ where
     )
 }
 
-/// An object, or `None` for `null`, for anything that isn't an object, and for the error the API
-/// sends in place of something it can't read, an object with `errors` and `error_data`. Any other
-/// object that can't be read is an error.
+/// An object. `None` for `null`, for anything that isn't an object, and for the error the API sends
+/// in place of something it can't read: an object with `errors` and `error_data`. Any other object
+/// that can't be read is an error.
 fn deserialize_object_unless_error<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -824,8 +824,8 @@ where
     }
 }
 
-/// A flag the API always sends, as a bool, or as the error it sends in its place, an object with
-/// `errors` and `error_data`, which reads as `None`. Anything else is an error.
+/// A flag the API always sends: a bool, or in its place an error, an object with `errors` and
+/// `error_data`, which reads as `None`. Anything else is an error.
 fn deserialize_bool_unless_error<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: Deserializer<'de>,
