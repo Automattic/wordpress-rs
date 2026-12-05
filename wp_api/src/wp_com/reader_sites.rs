@@ -510,9 +510,9 @@ pub struct ReaderFeedSearchParams {
 
 /// The answer to a search for sites and feeds, or to a lookup of the feeds at an address.
 ///
-/// Which one comes back depends on the answer, not only on what was asked: a [`ReaderFeedSearchParams::q`]
-/// that looks like an address, such as `example.com`, is looked up as one, and when that finds
-/// feeds the answer is a [`Self::Lookup`].
+/// Which one comes back depends on the answer, not only on what was asked: a
+/// [`ReaderFeedSearchParams::q`] that looks like an address, such as `example.com`, is looked up
+/// as one, and when that finds feeds the answer is a [`Self::Lookup`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 #[serde(try_from = "RawReaderFeedSearchResponse")]
 pub enum ReaderFeedSearchResponse {
