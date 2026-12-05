@@ -72,7 +72,8 @@ pub struct ReaderUserProfile {
     /// The user's Gravatar profile.
     #[serde(rename = "profile_URL")]
     pub profile_url: String,
-    /// The user's main site. `None` for a user with no site.
+    /// The user's main site. `None` for a user with no site, and for a private or coming-soon site
+    /// the signed-in user isn't a member of.
     #[serde(rename = "primary_blog", default)]
     #[uniffi(default = None)]
     pub primary_site: Option<ReaderUserPrimarySite>,
@@ -123,7 +124,7 @@ pub struct ReaderUserSuggestionsParams {
     /// nor `site`, and 403 `unauthorized` for a site that isn't there.
     #[uniffi(default = None)]
     pub site_id: Option<WpComSiteId>,
-    /// The site by its domain, instead of `site_id`, which it overrides.
+    /// The site by its domain. [`Self::site_id`] takes precedence when both are sent.
     #[uniffi(default = None)]
     pub site: Option<String>,
     /// Only the people whose login or display name contains it. The match is case-sensitive.
