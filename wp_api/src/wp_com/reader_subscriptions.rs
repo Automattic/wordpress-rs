@@ -25,28 +25,27 @@ use crate::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::{
-    LenientVec, deserialize_bool_or_int, deserialize_optional_bool_or_int,
-    deserialize_u64_or_string_or_none,
-};
+use wp_serde_helper::{LenientVec, deserialize_bool_or_int, deserialize_optional_bool_or_int};
 
 wp_content_u64_id!(ReaderSubscriptionId);
 
-/// The most subscriptions a page covers. The web Reader asks for this many, and says the API
-/// returns no more. It wasn't seen in trials: the account they ran on has fewer subscriptions.
+/// The most subscriptions a page covers. Asking for more, or for none, gets this many.
 const MAX_PAGE_SIZE: u32 = 100;
+
+/// The last page the API sends. It answers a request for any later page with this one.
+const LAST_PAGE: u32 = 75;
 
 /// Query parameters for the user's subscriptions. For the next page, add 1 to `page`, and see
 /// [`ReaderSubscriptionsResponse::has_next_page`] for when to stop.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // The response has no `Link` header to read the next page from.
 pub struct ReaderSubscriptionsParams {
-    /// The page to return, counting from 1. `0` returns the first page.
+    /// The page to return, counting from 1. `0` returns the first page, and a page after 75
+    /// returns page 75.
     #[uniffi(default = None)]
     pub page: Option<u32>,
-    /// The number of subscriptions a page covers. Ask for 100 at most, which is what the apps and
-    /// the web Reader ask for. Without it, or with `0`, the API returned every subscription of an
-    /// account that has 37.
+    /// The number of subscriptions a page covers, 100 at most. Without it, or with `0` or more than
+    /// 100, a page covers 100.
     #[uniffi(default = None)]
     pub number: Option<u32>,
     /// Text to search the subscriptions for. In trials every search came back empty, even for the
@@ -74,16 +73,13 @@ pub struct ReaderSubscriptionsResponse {
     #[uniffi(default = [])]
     pub unreadable_subscriptions: Vec<ReaderUnreadableSubscription>,
     /// The page this is, counting from 1.
-    #[uniffi(default = None)]
-    pub page: Option<u32>,
+    pub page: u32,
     /// How many subscriptions the page has, which can be fewer than were asked for.
-    #[uniffi(default = None)]
-    pub number: Option<u32>,
+    pub number: u32,
     /// How many subscriptions the pages are cut from. It counts some that no page lists: an
     /// account with 39 gets 37 of them, whatever the page size. A first page that holds the whole
     /// list says 37 instead.
-    #[uniffi(default = None)]
-    pub total_subscriptions: Option<u64>,
+    pub total_subscriptions: u64,
 }
 
 impl ReaderSubscriptionsResponse {
@@ -93,34 +89,28 @@ impl ReaderSubscriptionsResponse {
     /// A short page isn't the end, and neither is an empty one. The API cuts each page from every
     /// subscription the user has, and then leaves out the ones it doesn't list. So the list ends
     /// once the pages asked for cover [`Self::total_subscriptions`], however many they returned.
-    ///
-    /// When the response doesn't say which page it is or how many there are, a page with nothing
-    /// on it is taken as the end.
+    /// It also ends at page 75, the last one the API sends.
     pub fn has_next_page(&self, number: u32) -> bool {
-        match (self.page, self.total_subscriptions) {
-            (Some(page), Some(total)) if number > 0 => {
-                u64::from(page) * u64::from(number.min(MAX_PAGE_SIZE)) < total
-            }
-            _ => !(self.subscriptions.is_empty() && self.unreadable_subscriptions.is_empty()),
-        }
+        let page_size = match number {
+            0 => MAX_PAGE_SIZE,
+            number => number.min(MAX_PAGE_SIZE),
+        };
+        self.page < LAST_PAGE
+            && u64::from(self.page) * u64::from(page_size) < self.total_subscriptions
     }
 }
 
 #[derive(Deserialize)]
 struct RawReaderSubscriptionsResponse {
-    #[serde(default)]
-    subscriptions: Option<LenientVec<ReaderSubscription>>,
-    #[serde(default, deserialize_with = "deserialize_optional_u32")]
-    page: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_optional_u32")]
-    number: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
-    total_subscriptions: Option<u64>,
+    subscriptions: LenientVec<ReaderSubscription>,
+    page: u32,
+    number: u32,
+    total_subscriptions: u64,
 }
 
 impl From<RawReaderSubscriptionsResponse> for ReaderSubscriptionsResponse {
     fn from(raw: RawReaderSubscriptionsResponse) -> Self {
-        let subscriptions = raw.subscriptions.unwrap_or_default();
+        let subscriptions = raw.subscriptions;
         let unreadable_subscriptions = subscriptions
             .invalid
             .into_iter()
@@ -325,11 +315,9 @@ pub struct ReaderFollowSiteResponse {
     /// Whether the user follows the site now.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub is_following: bool,
-    /// `true` for an unfollow that removed the subscription. An unfollow with nothing to remove
-    /// isn't a `false` here: it's a 400 `are_not_subscribed`.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub success: Option<bool>,
+    /// Whether the follow or unfollow went through. An unfollow with nothing to remove isn't a
+    /// `false` here: it's a 400 `are_not_subscribed`.
+    pub success: bool,
 }
 
 /// Request body to follow a site or a feed by its address.
@@ -337,8 +325,9 @@ pub struct ReaderFollowSiteResponse {
 pub struct ReaderFollowUrlParams {
     /// The address of the site or feed to follow.
     pub url: String,
-    /// Where the follow came from. The apps send `android` and `ios`. Other text is taken too,
-    /// and none tried changed the answer.
+    /// Where the follow came from. The apps send `android` and `ios`. The API records `calypso`,
+    /// `android`, `ios`, `desktop`, `reader-onboarding` and `four-for-four`, and drops anything
+    /// else without an error.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub source: Option<String>,
@@ -347,8 +336,8 @@ pub struct ReaderFollowUrlParams {
 /// The answer to following a site or a feed by its address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderFollowUrlResponse {
-    /// Whether the user is subscribed now. `false`, in a 200, when the address wasn't followed:
-    /// [`Self::info`] then says why.
+    /// Whether the user is subscribed now, including when they already were. `false`, in a 200,
+    /// when the address wasn't followed: [`Self::info`] then says why.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
     /// The new subscription. `None` when the address wasn't followed.
@@ -360,8 +349,9 @@ pub struct ReaderFollowUrlResponse {
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
     pub subscription: Option<ReaderSubscription>,
-    /// Why the address wasn't followed: `invalid_feed` for one with no feed, such as a host that
-    /// doesn't exist. `None` when it was followed.
+    /// `already_subscribed`, with [`Self::subscribed`] `true`, when the user already followed the
+    /// address. Otherwise why the address wasn't followed, such as `invalid_feed` for one with no
+    /// feed, like a host that doesn't exist. `None` for a new follow.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub info: Option<String>,
@@ -396,10 +386,17 @@ pub struct ReaderUnfollowUrlParams {
 /// The answer to unfollowing by subscription or by address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderUnfollowUrlResponse {
-    /// Whether the user is still subscribed: `false` for the one unfollow seen. The apps and the
-    /// web Reader take anything else as a failure.
+    /// Whether the user is still subscribed. `false` once the unfollow went through, and for an
+    /// address the user didn't follow, which [`Self::info`] tells apart. The apps and the web
+    /// Reader take `true` as a failure.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
+    /// `are_not_subscribed`, with [`Self::subscribed`] `false`, when the user didn't follow the
+    /// address. Otherwise the error an unfollow failed with, with [`Self::subscribed`] `true`.
+    /// `None` when there was no error.
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[uniffi(default = None)]
+    pub info: Option<String>,
 }
 
 /// Request body to start or stop emailing the user a site's new posts.
@@ -446,9 +443,7 @@ pub struct ReaderPostEmailSubscriptionResponse {
     /// answered `success: false` with `subscribed: true` and a new subscription. It was sent for a
     /// site the user had just unfollowed. Every other answer seen had `true`, including a
     /// frequency change the API didn't apply as sent.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub success: Option<bool>,
+    pub success: bool,
     /// The emails' settings. `None` once they're stopped, which the API sends as `null`.
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
@@ -461,28 +456,19 @@ pub struct ReaderPostEmailSubscription {
     /// The site. Sent as a string.
     #[serde(
         rename = "blog_ID",
-        default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "wp_serde_helper::deserialize_u64_or_string_as_t"
     )]
-    #[uniffi(default = None)]
-    pub blog_id: Option<WpComSiteId>,
+    pub blog_id: WpComSiteId,
     /// How often the posts are emailed now. After a change, check it: a frequency the API doesn't
     /// know comes back as `Instantly`.
     #[serde(default, deserialize_with = "deserialize_optional_frequency")]
     #[uniffi(default = None)]
     pub delivery_frequency: Option<ReaderSubscriptionEmailFrequency>,
     /// `active` in every answer seen.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    #[uniffi(default = None)]
-    pub status: Option<String>,
+    pub status: String,
     /// When the emails were started, which the API calls `ts`. A frequency change doesn't move it.
-    #[serde(
-        rename = "ts",
-        default,
-        deserialize_with = "deserialize_optional_wp_gmt_date_time"
-    )]
-    #[uniffi(default = None)]
-    pub date_subscribed: Option<WpGmtDateTime>,
+    #[serde(rename = "ts")]
+    pub date_subscribed: WpGmtDateTime,
 }
 
 /// The answer to starting or stopping the emails of a site's new comments.
@@ -491,10 +477,8 @@ pub struct ReaderCommentEmailSubscriptionResponse {
     /// Whether the site's new comments are emailed to the user now.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// `true` in both answers seen. Go by [`Self::subscribed`], as the apps do.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub success: Option<bool>,
+    /// Whether the change was made. Go by [`Self::subscribed`], as the apps do.
+    pub success: bool,
     /// The emails' settings. `None` once they're stopped, which the API sends as `null`.
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
@@ -507,19 +491,12 @@ pub struct ReaderCommentEmailSubscription {
     /// The site. Sent as a string.
     #[serde(
         rename = "blog_ID",
-        default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "wp_serde_helper::deserialize_u64_or_string_as_t"
     )]
-    #[uniffi(default = None)]
-    pub blog_id: Option<WpComSiteId>,
+    pub blog_id: WpComSiteId,
     /// When the emails were started, which the API calls `ts`.
-    #[serde(
-        rename = "ts",
-        default,
-        deserialize_with = "deserialize_optional_wp_gmt_date_time"
-    )]
-    #[uniffi(default = None)]
-    pub date_subscribed: Option<WpGmtDateTime>,
+    #[serde(rename = "ts")]
+    pub date_subscribed: WpGmtDateTime,
 }
 
 /// The answer to turning notifications of a site's new posts on or off.
@@ -528,10 +505,9 @@ pub struct ReaderNotificationSubscriptionResponse {
     /// Whether the site's new posts send the user a notification now.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// `true` in both answers seen. Go by [`Self::subscribed`], as the apps do.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub success: Option<bool>,
+    /// `false`, for one, when turning notifications on finds them on already. Go by
+    /// [`Self::subscribed`], as the apps do.
+    pub success: bool,
 }
 
 /// An ID the API sends as a number or a string, and as `0`, `false`, `""` or `null` when there
@@ -559,13 +535,6 @@ where
             _ => None,
         },
     )
-}
-
-fn deserialize_optional_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(deserialize_optional_count(deserializer)?.and_then(|count| u32::try_from(count).ok()))
 }
 
 /// `delivery_methods`, an object. PHP sends an empty one as `[]`.
@@ -627,9 +596,9 @@ mod tests {
             "../../tests/wpcom/reader_subscriptions/subscriptions.json"
         ));
 
-        assert_eq!(page.page, Some(1));
-        assert_eq!(page.number, Some(4));
-        assert_eq!(page.total_subscriptions, Some(39));
+        assert_eq!(page.page, 1);
+        assert_eq!(page.number, 4);
+        assert_eq!(page.total_subscriptions, 39);
         assert!(page.unreadable_subscriptions.is_empty());
         let [emailed, team, feed, rss] = &page.subscriptions[..] else {
             panic!("Expected four subscriptions");
@@ -693,8 +662,8 @@ mod tests {
         let page =
             page(r#"{ "subscriptions": [], "page": 9, "number": 0, "total_subscriptions": 39 }"#);
         assert!(page.subscriptions.is_empty());
-        assert_eq!(page.page, Some(9));
-        assert_eq!(page.number, Some(0));
+        assert_eq!(page.page, 9);
+        assert_eq!(page.number, 0);
         assert!(!page.has_next_page(5));
     }
 
@@ -711,6 +680,11 @@ mod tests {
     #[case::asked_for_too_many(json!({ "page": 1, "number": 100, "total": 250 }), 500, true)]
     #[case::asked_for_too_many_second_page(json!({ "page": 2, "number": 100, "total": 250 }), 500, true)]
     #[case::asked_for_too_many_last_page(json!({ "page": 3, "number": 50, "total": 250 }), 500, false)]
+    // Asking for none gets pages of 100.
+    #[case::asked_for_none(json!({ "page": 2, "number": 100, "total": 250 }), 0, true)]
+    // The API answers a page after 75 with page 75, so there's no page after it.
+    #[case::the_last_page_sent(json!({ "page": 75, "number": 100, "total": 9000 }), 100, false)]
+    #[case::the_page_before_it(json!({ "page": 74, "number": 100, "total": 9000 }), 100, true)]
     fn test_has_next_page(
         #[case] sent: serde_json::Value,
         #[case] number_asked_for: u32,
@@ -727,17 +701,6 @@ mod tests {
         }))
         .expect("the page parses");
         assert_eq!(page.has_next_page(number_asked_for), expected);
-    }
-
-    /// Without a page or a total to go by, only an empty page ends the list.
-    #[test]
-    fn test_has_next_page_without_a_total() {
-        let some: ReaderSubscriptionsResponse =
-            serde_json::from_value(json!({ "subscriptions": [{ "ID": 1 }] })).unwrap();
-        assert!(some.has_next_page(100));
-        let none: ReaderSubscriptionsResponse =
-            serde_json::from_value(json!({ "subscriptions": [] })).unwrap();
-        assert!(!none.has_next_page(100));
     }
 
     #[rstest]
@@ -835,20 +798,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case(json!({ "subscriptions": null }))]
-    #[case(json!({}))]
-    fn test_a_page_without_subscriptions(#[case] page: serde_json::Value) {
-        let page: ReaderSubscriptionsResponse =
-            serde_json::from_value(page).expect("the page parses");
-        assert!(page.subscriptions.is_empty());
-        assert!(page.unreadable_subscriptions.is_empty());
-    }
-
-    #[test]
-    fn test_a_page_that_is_not_one_is_an_error() {
-        let result =
-            serde_json::from_value::<ReaderSubscriptionsResponse>(json!({ "subscriptions": 7 }));
-        assert!(result.is_err());
+    #[case::not_a_list(json!({ "subscriptions": 7, "page": 1, "number": 0, "total_subscriptions": 0 }))]
+    #[case::no_list(json!({ "subscriptions": null, "page": 1, "number": 0, "total_subscriptions": 0 }))]
+    #[case::no_total(json!({ "subscriptions": [], "page": 1, "number": 0 }))]
+    fn test_a_page_that_is_not_one_is_an_error(#[case] page: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderSubscriptionsResponse>(page).is_err());
     }
 
     /// The answer to unfollowing a site by its ID, recorded from WordPress.com, with the site
@@ -863,7 +817,7 @@ mod tests {
             answer,
             ReaderFollowSiteResponse {
                 is_following: false,
-                success: Some(true),
+                success: true,
             }
         );
     }
@@ -879,27 +833,16 @@ mod tests {
             answer,
             ReaderFollowSiteResponse {
                 is_following: true,
-                success: Some(true),
+                success: true,
             }
         );
     }
 
-    /// The same answer with numbers for its flags, and an answer with only `is_following` in it.
     #[rstest]
-    #[case(json!({ "success": true, "is_following": true }), Some(true))]
-    #[case(json!({ "success": 1, "is_following": 1 }), Some(true))]
-    #[case(json!({ "is_following": true }), None)]
-    fn test_a_follow_site_answer(#[case] answer: serde_json::Value, #[case] success: Option<bool>) {
-        let answer: ReaderFollowSiteResponse =
-            serde_json::from_value(answer).expect("the answer parses");
-        assert!(answer.is_following);
-        assert_eq!(answer.success, success);
-    }
-
-    #[test]
-    fn test_a_follow_site_answer_without_is_following_is_an_error() {
-        let result = serde_json::from_value::<ReaderFollowSiteResponse>(json!({ "success": true }));
-        assert!(result.is_err());
+    #[case::no_is_following(json!({ "success": true }))]
+    #[case::no_success(json!({ "is_following": true }))]
+    fn test_a_follow_site_answer_without_both_flags_is_an_error(#[case] answer: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderFollowSiteResponse>(answer).is_err());
     }
 
     /// The answer to following a WordPress.com site by its address, recorded from WordPress.com,
@@ -973,11 +916,27 @@ mod tests {
         assert_eq!(answer.info, None);
     }
 
-    #[test]
-    fn test_deserialize_unfollow_url() {
+    #[rstest]
+    #[case::unfollowed(r#"{ "subscribed": false }"#, false, None)]
+    #[case::not_followed(
+        r#"{ "info": "are_not_subscribed", "subscribed": false }"#,
+        false,
+        Some("are_not_subscribed")
+    )]
+    #[case::failed(
+        r#"{ "info": "error_unsubscribing", "subscribed": true }"#,
+        true,
+        Some("error_unsubscribing")
+    )]
+    fn test_deserialize_unfollow_url(
+        #[case] json: &str,
+        #[case] subscribed: bool,
+        #[case] info: Option<&str>,
+    ) {
         let answer: ReaderUnfollowUrlResponse =
-            serde_json::from_str(r#"{ "subscribed": false }"#).expect("the answer parses");
-        assert!(!answer.subscribed);
+            serde_json::from_str(json).expect("the answer parses");
+        assert_eq!(answer.subscribed, subscribed);
+        assert_eq!(answer.info.as_deref(), info);
     }
 
     #[test]
@@ -1048,15 +1007,15 @@ mod tests {
         .expect("the answer parses");
 
         assert!(answer.subscribed);
-        assert_eq!(answer.success, Some(true));
+        assert!(answer.success);
         assert_eq!(
             answer.subscription,
             Some(ReaderPostEmailSubscription {
-                blog_id: Some(WpComSiteId(100000001)),
+                blog_id: WpComSiteId(100000001),
                 delivery_frequency: Some(ReaderSubscriptionEmailFrequency::Daily),
-                status: Some("active".to_string()),
+                status: "active".to_string(),
                 // Sent as `2026-11-19 07:14:48`, without an offset, and read as UTC.
-                date_subscribed: Some("2026-11-19T07:14:48+00:00".parse().unwrap()),
+                date_subscribed: "2026-11-19T07:14:48+00:00".parse().unwrap(),
             })
         );
     }
@@ -1078,7 +1037,7 @@ mod tests {
         .expect("the answer parses");
 
         assert!(answer.subscribed);
-        assert_eq!(answer.success, Some(false));
+        assert!(!answer.success);
         let subscription = answer.subscription.expect("a subscription");
         assert_eq!(
             subscription.delivery_frequency,
@@ -1097,7 +1056,7 @@ mod tests {
             answer,
             ReaderPostEmailSubscriptionResponse {
                 subscribed: false,
-                success: Some(true),
+                success: true,
                 subscription: None,
             }
         );
@@ -1113,12 +1072,12 @@ mod tests {
         .expect("the answer parses");
 
         assert!(answer.subscribed);
-        assert_eq!(answer.success, Some(true));
+        assert!(answer.success);
         assert_eq!(
             answer.subscription,
             Some(ReaderCommentEmailSubscription {
-                blog_id: Some(WpComSiteId(100000001)),
-                date_subscribed: Some("2026-11-19T07:14:51+00:00".parse().unwrap()),
+                blog_id: WpComSiteId(100000001),
+                date_subscribed: "2026-11-19T07:14:51+00:00".parse().unwrap(),
             })
         );
     }
@@ -1144,29 +1103,18 @@ mod tests {
             answer,
             ReaderNotificationSubscriptionResponse {
                 subscribed,
-                success: Some(true),
+                success: true,
             }
         );
     }
 
-    /// Only `subscribed` has to be in each answer.
-    #[test]
-    fn test_delivery_answers_with_only_subscribed() {
-        let json = r#"{ "subscribed": 1 }"#;
-        let posts: ReaderPostEmailSubscriptionResponse = serde_json::from_str(json).unwrap();
-        let comments: ReaderCommentEmailSubscriptionResponse = serde_json::from_str(json).unwrap();
-        let notifications: ReaderNotificationSubscriptionResponse =
-            serde_json::from_str(json).unwrap();
-        assert!(posts.subscribed && comments.subscribed && notifications.subscribed);
-        assert_eq!(
-            (posts.success, comments.success, notifications.success),
-            (None, None, None)
-        );
-
-        let without = r#"{ "success": true }"#;
-        assert!(serde_json::from_str::<ReaderPostEmailSubscriptionResponse>(without).is_err());
-        assert!(serde_json::from_str::<ReaderCommentEmailSubscriptionResponse>(without).is_err());
-        assert!(serde_json::from_str::<ReaderNotificationSubscriptionResponse>(without).is_err());
+    #[rstest]
+    #[case::no_subscribed(r#"{ "success": true }"#)]
+    #[case::no_success(r#"{ "subscribed": true }"#)]
+    fn test_a_delivery_answer_without_both_flags_is_an_error(#[case] json: &str) {
+        assert!(serde_json::from_str::<ReaderPostEmailSubscriptionResponse>(json).is_err());
+        assert!(serde_json::from_str::<ReaderCommentEmailSubscriptionResponse>(json).is_err());
+        assert!(serde_json::from_str::<ReaderNotificationSubscriptionResponse>(json).is_err());
     }
 
     #[test]
