@@ -50,10 +50,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             .await
                             .map_err(|e| e.to_string())?
                             .data;
-                        if profile.id != id || profile.login.as_deref() != Some(login.as_str()) {
+                        if profile.id != id || profile.login != *login {
                             return Err(format!("{user:?} should find the site's owner").into());
                         }
-                        if profile.display_name.is_none() || profile.avatar_url.is_none() {
+                        if profile.display_name.is_empty() || profile.avatar_url.is_empty() {
                             return Err("The profile is missing its name or avatar".into());
                         }
                         if profile.primary_site.is_none() {
@@ -77,7 +77,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    if profile.login.as_deref() != Some("5") || profile.id == asked_for {
+                    if profile.login != "5" || profile.id == asked_for {
                         return Err("The ID should find the user whose login is `5`".into());
                     }
                     Ok(())
@@ -148,7 +148,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .into());
                     }
                     if all.suggestions.iter().any(|suggestion| {
-                        suggestion.user_login.is_empty() || suggestion.image_url.is_none()
+                        suggestion.user_login.is_empty() || suggestion.image_url.is_empty()
                     }) {
                         return Err("Each suggestion should have a login and an avatar".into());
                     }
