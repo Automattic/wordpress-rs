@@ -391,9 +391,9 @@ pub struct ReaderUnfollowUrlResponse {
     /// Reader take `true` as a failure.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// `are_not_subscribed`, with [`Self::subscribed`] `false`, when the user didn't follow the
-    /// address. Otherwise the error an unfollow failed with, with [`Self::subscribed`] `true`.
-    /// `None` when there was no error.
+    /// `are_not_subscribed` when the user didn't follow the address, and [`Self::subscribed`] is
+    /// `false`. Otherwise the error the unfollow failed with, and `subscribed` is `true`. `None`
+    /// when there was no error.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub info: Option<String>,
@@ -505,7 +505,7 @@ pub struct ReaderNotificationSubscriptionResponse {
     /// Whether the site's new posts send the user a notification now.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// `false`, for one, when turning notifications on finds them on already. Go by
+    /// `false` when, for example, turning notifications on finds them on already. Go by
     /// [`Self::subscribed`], as the apps do.
     pub success: bool,
 }
