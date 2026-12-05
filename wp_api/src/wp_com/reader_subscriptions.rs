@@ -35,8 +35,8 @@ const MAX_PAGE_SIZE: u32 = 100;
 /// The last page the API sends. It answers a request for any later page with this one.
 const LAST_PAGE: u32 = 75;
 
-/// Query parameters for the user's subscriptions. For the next page, add 1 to `page`, and see
-/// [`ReaderSubscriptionsResponse::has_next_page`] for when to stop.
+/// Query parameters for the user's subscriptions. A page's
+/// [`ReaderSubscriptionsResponse::next_page_params`] are the parameters for the next page.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // The response has no `Link` header to read the next page from.
 pub struct ReaderSubscriptionsParams {
@@ -83,21 +83,42 @@ pub struct ReaderSubscriptionsResponse {
 }
 
 impl ReaderSubscriptionsResponse {
-    /// Whether the list has a page after this one. `number` is how many subscriptions a page
-    /// were asked for.
+    /// The parameters for the page after this one, where `params` asked for this one, or `None`
+    /// when this is the last page.
     ///
     /// A short page isn't the end, and neither is an empty one. The API cuts each page from every
     /// subscription the user has, and then leaves out the ones it doesn't list. So the list ends
     /// once the pages asked for cover [`Self::total_subscriptions`], however many they returned.
     /// It also ends at page 75, the last one the API sends.
-    pub fn has_next_page(&self, number: u32) -> bool {
-        let page_size = match number {
-            0 => MAX_PAGE_SIZE,
-            number => number.min(MAX_PAGE_SIZE),
+    pub fn next_page_params(
+        &self,
+        params: &ReaderSubscriptionsParams,
+    ) -> Option<ReaderSubscriptionsParams> {
+        let page_size = match params.number {
+            None | Some(0) => MAX_PAGE_SIZE,
+            Some(number) => number.min(MAX_PAGE_SIZE),
         };
-        self.page < LAST_PAGE
-            && u64::from(self.page) * u64::from(page_size) < self.total_subscriptions
+        let has_next_page = self.page < LAST_PAGE
+            && u64::from(self.page) * u64::from(page_size) < self.total_subscriptions;
+        has_next_page.then(|| ReaderSubscriptionsParams {
+            page: Some(self.page + 1),
+            number: params.number,
+            q: params.q.clone(),
+            filter: params.filter.clone(),
+            meta: params.meta.clone(),
+        })
     }
+}
+
+/// The parameters for the page after `response`, where `params` asked for `response`, or `None`
+/// when it's the last page. It's [`ReaderSubscriptionsResponse::next_page_params`], for Swift and
+/// Kotlin, which can't call a method of a record.
+#[uniffi::export]
+pub fn reader_subscriptions_next_page_params(
+    response: &ReaderSubscriptionsResponse,
+    params: &ReaderSubscriptionsParams,
+) -> Option<ReaderSubscriptionsParams> {
+    response.next_page_params(params)
 }
 
 #[derive(Deserialize)]
@@ -685,7 +706,7 @@ mod tests {
         assert!(page.subscriptions.is_empty());
         assert_eq!(page.page, 9);
         assert_eq!(page.number, 0);
-        assert!(!page.has_next_page(5));
+        assert_eq!(page.next_page_params(&with_number(5)), None);
     }
 
     #[rstest]
@@ -722,7 +743,44 @@ mod tests {
         }))
         .expect("the page parses");
         assert!(page.unreadable_subscriptions.is_empty());
-        assert_eq!(page.has_next_page(number_asked_for), expected);
+        let next = page.next_page_params(&with_number(number_asked_for));
+        assert_eq!(next.is_some(), expected);
+        if let Some(next) = next {
+            assert_eq!(next.page, Some(page.page + 1));
+        }
+    }
+
+    fn with_number(number: u32) -> ReaderSubscriptionsParams {
+        ReaderSubscriptionsParams {
+            number: Some(number),
+            ..Default::default()
+        }
+    }
+
+    /// The next page asks for the same subscriptions, and leaving `number` out pages by 100.
+    #[test]
+    fn test_the_next_page_keeps_what_was_asked_for() {
+        let page: ReaderSubscriptionsResponse = serde_json::from_value(json!({
+            "subscriptions": [],
+            "page": 1,
+            "number": 0,
+            "total_subscriptions": 150,
+        }))
+        .expect("the page parses");
+        let params = ReaderSubscriptionsParams {
+            page: Some(1),
+            number: None,
+            q: Some("example".to_string()),
+            filter: Some("a8c".to_string()),
+            meta: Some("site".to_string()),
+        };
+        assert_eq!(
+            page.next_page_params(&params),
+            Some(ReaderSubscriptionsParams {
+                page: Some(2),
+                ..params
+            })
+        );
     }
 
     #[rstest]
