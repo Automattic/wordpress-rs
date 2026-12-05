@@ -2,9 +2,10 @@ use crate::{
     request::endpoint::{AsNamespace, DerivedRequest},
     wp_com::{
         WpComNamespace,
+        me::WpComUserId,
         reader_users::{
             ReaderUserProfile, ReaderUserSuggestionsParams, ReaderUserSuggestionsResponse,
-            WpComUserIdentifier,
+            WpComUserLogin,
         },
     },
 };
@@ -12,10 +13,18 @@ use wp_derive_request_builder::WpDerivedRequest;
 
 #[derive(WpDerivedRequest)]
 enum ReaderUsersRequest {
-    // A user's public profile, by login or by ID. Needs a signed-in user: signed out it's a 403
-    // `authorization_required`. A user who isn't there is a 404 `unknown_user`.
-    #[get(url = "/users/<wp_com_user_identifier>", output = ReaderUserProfile)]
-    Profile,
+    // A user's public profile, by ID. Needs a signed-in user: signed out it's a 403
+    // `authorization_required`. A user who isn't there is a 404 `unknown_user`, and so is user 1,
+    // which the API refuses.
+    //
+    // It sends `find_by_id=true`. Without it the API reads the number as a login first, and a few
+    // users have a login that is a number, so asking for user 5 would find the user whose login is
+    // `5`.
+    #[get(url = "/users/<wp_com_user_id>", output = ReaderUserProfile)]
+    ProfileById,
+    // A user's public profile, by login, in upper or lower case. Needs a signed-in user, as by ID.
+    #[get(url = "/users/<wp_com_user_login>", output = ReaderUserProfile)]
+    ProfileByLogin,
     // The people of a site to suggest when a reader types `@` in a comment, as both WordPress apps
     // and the web's notifications panel ask for them. It answers with the site's users when the
     // account is an author, editor or administrator of the site, or, on a P2, can read it, and 200
@@ -27,6 +36,13 @@ enum ReaderUsersRequest {
 }
 
 impl DerivedRequest for ReaderUsersRequest {
+    fn additional_query_pairs(&self) -> Vec<(&str, String)> {
+        match self {
+            Self::ProfileById => vec![("find_by_id", true.to_string())],
+            Self::ProfileByLogin | Self::Suggestions => vec![],
+        }
+    }
+
     fn namespace(&self) -> impl AsNamespace {
         // The newest version: `rest/v1.2` and `rest/v1.3` have no user profile, and no
         // suggestions (a 404). `rest/v1` answers suggestions as `rest/v1.1` does.
@@ -44,21 +60,25 @@ mod tests {
             endpoint::tests::{
                 fixture_wp_com_api_url_resolver, validate_wp_com_rest_v1_1_endpoint,
             },
-            me::WpComUserId,
         },
     };
     use rstest::*;
     use std::sync::Arc;
 
     #[rstest]
-    #[case::by_login(WpComUserIdentifier::Login { value: "example".to_string() }, "/users/example")]
-    #[case::by_id(WpComUserIdentifier::Id { value: WpComUserId(5001) }, "/users/5001")]
-    fn profile(
-        endpoint: ReaderUsersRequestEndpoint,
-        #[case] user: WpComUserIdentifier,
-        #[case] expected_path: &str,
-    ) {
-        validate_wp_com_rest_v1_1_endpoint(endpoint.profile(&user), expected_path);
+    fn profile_by_id(endpoint: ReaderUsersRequestEndpoint) {
+        validate_wp_com_rest_v1_1_endpoint(
+            endpoint.profile_by_id(&WpComUserId(5001)),
+            "/users/5001?find_by_id=true",
+        );
+    }
+
+    #[rstest]
+    fn profile_by_login(endpoint: ReaderUsersRequestEndpoint) {
+        validate_wp_com_rest_v1_1_endpoint(
+            endpoint.profile_by_login(&WpComUserLogin("example".to_string())),
+            "/users/example",
+        );
     }
 
     #[rstest]

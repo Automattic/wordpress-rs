@@ -454,7 +454,7 @@ public typealias ReaderUserSuggestionsParams = WordPressAPIInternal.ReaderUserSu
 public typealias ReaderUserSuggestionsResponse = WordPressAPIInternal.ReaderUserSuggestionsResponse
 public typealias ReaderUserSuggestion = WordPressAPIInternal.ReaderUserSuggestion
 public typealias ReaderUserPrimarySite = WordPressAPIInternal.ReaderUserPrimarySite
-public typealias WpComUserIdentifier = WordPressAPIInternal.WpComUserIdentifier
+public typealias WpComUserLogin = WordPressAPIInternal.WpComUserLogin
 
 // MARK: Subscribers
 public typealias SubscribersListParams = WordPressAPIInternal.SubscribersListParams
