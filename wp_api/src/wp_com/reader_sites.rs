@@ -203,7 +203,7 @@ struct RawReaderSite {
         deserialize_with = "deserialize_optional_text"
     )]
     feed_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
     icon: Option<RawIcon>,
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     lang: Option<String>,
@@ -227,7 +227,7 @@ struct RawReaderSite {
     organization_id: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     prefer_feed: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
     owner: Option<ReaderSiteOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     is_following: Option<bool>,
@@ -235,7 +235,7 @@ struct RawReaderSite {
     is_blocked: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]
     unseen_count: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
     subscription: Option<RawSubscription>,
 }
 
@@ -249,7 +249,7 @@ struct RawIcon {
 
 #[derive(Deserialize)]
 struct RawSubscription {
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
     delivery_methods: Option<ReaderSubscriptionDeliveryMethods>,
 }
 
@@ -389,7 +389,7 @@ struct RawReaderFeed {
     #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
     subscribers_count: u64,
     organization_id: u64,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
     blog_owner: Option<ReaderFeedOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_update: Option<WpGmtDateTime>,
@@ -684,7 +684,7 @@ struct RawReaderFeedSearchResult {
     site_id: Option<WpComSiteId>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]
     subscribers_count: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default)]
     meta: Option<RawSearchResultMeta>,
 }
 
@@ -699,13 +699,13 @@ struct RawReaderFeedLookupResult {
     feed_id: Option<ReaderFeedId>,
     #[serde(rename = "subscribe_URL")]
     subscribe_url: String,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default)]
     meta: Option<RawSearchResultMeta>,
 }
 
 #[derive(Deserialize)]
 struct RawSearchResultMeta {
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default)]
     data: Option<RawSearchResultMetaData>,
 }
 
@@ -713,9 +713,9 @@ struct RawSearchResultMeta {
 /// an error in its place, which reads as no site.
 #[derive(Deserialize)]
 struct RawSearchResultMetaData {
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_unless_error")]
     site: Option<ReaderSite>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    #[serde(default, deserialize_with = "deserialize_object_unless_error")]
     feed: Option<ReaderFeed>,
 }
 
@@ -790,7 +790,7 @@ where
 
 /// An object, or `None` for anything else: `null`, `false`, an empty array, or an object that
 /// can't be read, such as the error the API sends in place of a site it can't read.
-pub(crate) fn deserialize_object_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+fn deserialize_object_ignoring_errors<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
@@ -801,6 +801,23 @@ where
             _ => None,
         },
     )
+}
+
+/// An object, or `None` for `null`, for anything that isn't an object, and for the error the API
+/// sends in place of something it can't read, an object with `errors` and `error_data`. Any other
+/// object that can't be read is an error.
+fn deserialize_object_unless_error<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        Some(serde_json::Value::Object(object)) if object.contains_key("errors") => Ok(None),
+        Some(value @ serde_json::Value::Object(_)) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -1307,6 +1324,36 @@ mod tests {
             feed_ids,
             [Some(ReaderFeedId(3001)), Some(ReaderFeedId(3002))]
         );
+        assert_eq!(unreadable_results.len(), 1);
+    }
+
+    /// The error the API sends in place of a site it can't read is no site. A site or feed that
+    /// can't be read for any other reason makes its result unreadable.
+    #[test]
+    fn test_a_result_whose_site_or_feed_cannot_be_read() {
+        let mut with_error = search_result_json(json!(3001));
+        with_error["meta"] = json!({ "data": { "site": {
+            "errors": { "site_gone": ["The site has been deleted"] },
+            "error_data": { "site_gone": 410 },
+        } } });
+        let mut with_broken_feed = search_result_json(json!(3002));
+        with_broken_feed["meta"] = json!({ "data": { "feed": { "feed_ID": "3002" } } });
+        let page: ReaderFeedSearchResponse = serde_json::from_value(json!({
+            "feeds": [with_error, with_broken_feed],
+            "total": 2,
+            "algorithm": "reader/manage/search:0",
+        }))
+        .expect("the page parses");
+        let ReaderFeedSearchResponse::Search {
+            results,
+            unreadable_results,
+            ..
+        } = page
+        else {
+            panic!("Expected a search: {page:?}");
+        };
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].site, None);
         assert_eq!(unreadable_results.len(), 1);
     }
 

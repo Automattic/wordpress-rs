@@ -20,6 +20,7 @@ use crate::{
     wp_com::{
         WpComSiteId,
         reader_saved::{ReaderFeedId, deserialize_optional_text},
+        reader_sites::deserialize_optional_nonzero_id,
     },
     wp_content_u64_id,
 };
@@ -154,7 +155,11 @@ impl From<RawReaderSubscriptionsResponse> for ReaderSubscriptionsResponse {
 
 #[derive(Deserialize)]
 struct SubscriptionIdOnly {
-    #[serde(rename = "ID", default, deserialize_with = "deserialize_optional_id")]
+    #[serde(
+        rename = "ID",
+        default,
+        deserialize_with = "deserialize_optional_nonzero_id"
+    )]
     id: Option<ReaderSubscriptionId>,
 }
 
@@ -187,7 +192,7 @@ pub struct ReaderSubscription {
     #[serde(
         rename = "blog_ID",
         default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "deserialize_optional_nonzero_id"
     )]
     #[uniffi(default = None)]
     pub blog_id: Option<WpComSiteId>,
@@ -195,7 +200,7 @@ pub struct ReaderSubscription {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "deserialize_optional_nonzero_id"
     )]
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
@@ -261,7 +266,7 @@ pub struct ReaderFollowedSubscription {
     #[serde(
         rename = "blog_ID",
         default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "deserialize_optional_nonzero_id"
     )]
     #[uniffi(default = None)]
     pub blog_id: Option<WpComSiteId>,
@@ -269,7 +274,7 @@ pub struct ReaderFollowedSubscription {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "deserialize_optional_nonzero_id"
     )]
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
@@ -539,33 +544,6 @@ pub struct ReaderNotificationSubscriptionResponse {
     /// `false` when, for example, turning notifications on finds them on already. Go by
     /// [`Self::subscribed`], as the apps do.
     pub success: bool,
-}
-
-/// An ID the API sends as a number or a string, and as `0`, `false`, `""` or `null` when there
-/// isn't one.
-fn deserialize_optional_id<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: From<u64>,
-{
-    Ok(deserialize_optional_count(deserializer)?
-        .filter(|id| *id != 0)
-        .map(T::from))
-}
-
-/// A count the API sends as a number or a string. Anything that isn't one reads as `None` rather
-/// than failing the subscription.
-fn deserialize_optional_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::Number(number)) => number.as_u64(),
-            Some(serde_json::Value::String(text)) => text.parse().ok(),
-            _ => None,
-        },
-    )
 }
 
 /// An object, or `None` for `null`, `false`, or an empty list, which PHP sends for an empty object.
