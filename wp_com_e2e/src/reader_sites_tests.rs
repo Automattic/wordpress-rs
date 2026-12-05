@@ -153,14 +153,14 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             .await
                             .map_err(|e| e.to_string())?
                             .data;
-                        if feed.feed_id != FEED || feed.name.is_none() || feed.feed_url.is_none() {
+                        if feed.feed_id != FEED || feed.name.is_none() || feed.feed_url.is_empty() {
                             return Err("The feed is missing its ID, name or address".into());
                         }
                         if feed.site_id.is_some() || feed.owner.is_some() {
                             return Err("An RSS feed from elsewhere belongs to no site".into());
                         }
-                        if feed.is_following.is_none() || feed.last_checked.is_none() {
-                            return Err("The feed is missing a field every feed has".into());
+                        if feed.last_checked.is_none() {
+                            return Err("The feed has never been fetched".into());
                         }
                     }
                     Ok(())
