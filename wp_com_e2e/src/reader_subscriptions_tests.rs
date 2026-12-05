@@ -46,7 +46,13 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 let _follows = reading(&ctx.locks.follows);
                 ctx.runtime.block_on(async {
                     let whole = page(&ctx, 1, 100).await?;
-                    if whole.has_next_page(100) {
+                    if whole
+                        .next_page_params(&ReaderSubscriptionsParams {
+                            number: Some(100),
+                            ..Default::default()
+                        })
+                        .is_some()
+                    {
                         // An account with more than a page of subscriptions: the rest of this
                         // trial compares against the whole list, so it has nothing to check.
                         return Ok(());
@@ -63,7 +69,13 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                                 .iter()
                                 .map(|subscription| subscription.id),
                         );
-                        if !next.has_next_page(5) {
+                        if next
+                            .next_page_params(&ReaderSubscriptionsParams {
+                                number: Some(5),
+                                ..Default::default()
+                            })
+                            .is_none()
+                        {
                             break;
                         }
                         number += 1;
