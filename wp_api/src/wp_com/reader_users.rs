@@ -18,26 +18,15 @@ use std::fmt;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::LenientVec;
 
-/// Identifies a WordPress.com user, by login or by ID.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum WpComUserIdentifier {
-    /// The user's login, in upper or lower case.
-    Login { value: String },
-    /// The user's ID.
-    ///
-    /// The API reads the number as a login first. A few users have a login that is a number, so
-    /// the ID of one user can find another: `5` finds the user whose login is `5`, not user 5.
-    /// Check [`ReaderUserProfile::id`] against the ID asked for, and prefer the login when it's
-    /// known.
-    Id { value: WpComUserId },
-}
+uniffi::custom_newtype!(WpComUserLogin, String);
+/// A WordPress.com user's login, in upper or lower case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WpComUserLogin(pub String);
 
-impl fmt::Display for WpComUserIdentifier {
+impl fmt::Display for WpComUserLogin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Login { value } => write!(f, "{value}"),
-            Self::Id { value } => write!(f, "{value}"),
-        }
+        write!(f, "{}", self.0)
     }
 }
 
@@ -361,12 +350,5 @@ mod tests {
     fn test_a_profile_without_a_field_the_api_sends_is_an_error(#[case] field: &str) {
         let profile = profile_json(json!({ field: null }));
         assert!(serde_json::from_value::<ReaderUserProfile>(profile).is_err());
-    }
-
-    #[rstest]
-    #[case(WpComUserIdentifier::Login { value: "example".to_string() }, "example")]
-    #[case(WpComUserIdentifier::Id { value: WpComUserId(5001) }, "5001")]
-    fn test_user_identifier_as_text(#[case] user: WpComUserIdentifier, #[case] expected: &str) {
-        assert_eq!(user.to_string(), expected);
     }
 }

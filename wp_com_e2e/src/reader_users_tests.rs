@@ -3,7 +3,9 @@ use std::sync::Arc;
 use wp_api::wp_com::WpComSiteId;
 use wp_api::wp_com::me::WpComUserId;
 use wp_api::wp_com::reader_sites::ReaderSiteParams;
-use wp_api::wp_com::reader_users::{ReaderUserSuggestionsParams, WpComUserIdentifier};
+use wp_api::wp_com::reader_users::{
+    ReaderUserProfile, ReaderUserSuggestionsParams, WpComUserLogin,
+};
 use wp_api::wp_com::sites::WpComSiteIdentifier;
 
 use crate::context::TestContext;
@@ -34,24 +36,26 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     };
 
                     // By login, in any case, and by ID, it's the same user.
-                    for user in [
-                        WpComUserIdentifier::Login {
-                            value: login.clone(),
-                        },
-                        WpComUserIdentifier::Login {
-                            value: login.to_uppercase(),
-                        },
-                        WpComUserIdentifier::Id { value: id },
+                    let users = ctx.client.reader_users();
+                    let by_lower_case = users
+                        .profile_by_login(&WpComUserLogin(login.to_lowercase()))
+                        .await
+                        .map(|response| response.data);
+                    let by_upper_case = users
+                        .profile_by_login(&WpComUserLogin(login.to_uppercase()))
+                        .await
+                        .map(|response| response.data);
+                    let by_id = users.profile_by_id(&id).await.map(|response| response.data);
+                    for (asked_by, profile) in [
+                        ("lower-case login", by_lower_case),
+                        ("upper-case login", by_upper_case),
+                        ("ID", by_id),
                     ] {
-                        let profile = ctx
-                            .client
-                            .reader_users()
-                            .profile(&user)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .data;
+                        let profile: ReaderUserProfile = profile.map_err(|e| e.to_string())?;
                         if profile.id != id || profile.login != *login {
-                            return Err(format!("{user:?} should find the site's owner").into());
+                            return Err(
+                                format!("The {asked_by} should find the site's owner").into()
+                            );
                         }
                         if profile.display_name.is_empty() || profile.avatar_url.is_empty() {
                             return Err("The profile is missing its name or avatar".into());
@@ -68,19 +72,19 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // The API reads a number as a login first, and a user's login is `5`.
+                    // A user's login is `5`. Asked for by ID, 5 is user 5, or no one if user 5
+                    // isn't there, but never the user whose login is `5`.
                     let asked_for = WpComUserId(5);
-                    let profile = ctx
-                        .client
-                        .reader_users()
-                        .profile(&WpComUserIdentifier::Id { value: asked_for })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .data;
-                    if profile.login != "5" || profile.id == asked_for {
-                        return Err("The ID should find the user whose login is `5`".into());
+                    let result = ctx.client.reader_users().profile_by_id(&asked_for).await;
+                    match result {
+                        Ok(response) if response.data.id == asked_for => Ok(()),
+                        Ok(response) => Err(format!(
+                            "Asked for user 5, and got user {}, whose login is {}",
+                            response.data.id, response.data.login
+                        )
+                        .into()),
+                        result => expect_error_code(result, "unknown_user"),
                     }
-                    Ok(())
                 })
             }
         }),
@@ -91,9 +95,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     let missing = ctx
                         .client
                         .reader_users()
-                        .profile(&WpComUserIdentifier::Login {
-                            value: "no-such-user-xyzzy-98765".to_string(),
-                        })
+                        .profile_by_login(&WpComUserLogin("no-such-user-xyzzy-98765".to_string()))
                         .await;
                     expect_error_code(missing, "unknown_user")
                 })
@@ -105,9 +107,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 ctx.runtime.block_on(async {
                     let signed_out = signed_out_client(&ctx)
                         .reader_users()
-                        .profile(&WpComUserIdentifier::Id {
-                            value: WpComUserId(5),
-                        })
+                        .profile_by_id(&WpComUserId(5))
                         .await;
                     expect_error_code(signed_out, "authorization_required")
                 })
