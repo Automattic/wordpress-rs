@@ -392,6 +392,7 @@ public typealias ReaderFeedSearchParams = WordPressAPIInternal.ReaderFeedSearchP
 public typealias ReaderFeedSearchSort = WordPressAPIInternal.ReaderFeedSearchSort
 public typealias ReaderFeedSearchResponse = WordPressAPIInternal.ReaderFeedSearchResponse
 public typealias ReaderFeedSearchResult = WordPressAPIInternal.ReaderFeedSearchResult
+public typealias ReaderFeedLookupResult = WordPressAPIInternal.ReaderFeedLookupResult
 
 // MARK: Reader Subscriptions
 public typealias ReaderCommentEmailSubscription = WordPressAPIInternal.ReaderCommentEmailSubscription

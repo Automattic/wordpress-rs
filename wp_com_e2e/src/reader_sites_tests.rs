@@ -4,7 +4,8 @@ use std::sync::Arc;
 use wp_api::wp_com::WpComSiteId;
 use wp_api::wp_com::reader_saved::ReaderFeedId;
 use wp_api::wp_com::reader_sites::{
-    ReaderFeedSearchParams, ReaderFeedSearchResult, ReaderFeedSearchSort, ReaderSiteParams,
+    ReaderFeedLookupResult, ReaderFeedSearchParams, ReaderFeedSearchResponse,
+    ReaderFeedSearchResult, ReaderFeedSearchSort, ReaderSiteParams,
 };
 use wp_api::wp_com::sites::WpComSiteIdentifier;
 
@@ -26,6 +27,51 @@ fn keys(
         .iter()
         .map(|result| (result.site_id, result.feed_id))
         .collect()
+}
+
+/// A page of a search for some text.
+struct SearchPage {
+    results: Vec<ReaderFeedSearchResult>,
+    total: u64,
+    next_offset: Option<u32>,
+    next_page_handle: Option<String>,
+}
+
+/// The search page an answer holds, or why it doesn't hold one whole.
+fn search_page(response: ReaderFeedSearchResponse) -> Result<SearchPage, String> {
+    match response {
+        ReaderFeedSearchResponse::Search {
+            results,
+            unreadable_results,
+            total,
+            next_offset,
+            next_page_handle,
+            ..
+        } => match unreadable_results.first() {
+            Some(error) => Err(format!("A result couldn't be read: {error}")),
+            None => Ok(SearchPage {
+                results,
+                total,
+                next_offset,
+                next_page_handle,
+            }),
+        },
+        ReaderFeedSearchResponse::Lookup { .. } => Err("Expected a search, not a lookup".into()),
+    }
+}
+
+/// The feeds a lookup found, or why the answer doesn't hold them all.
+fn lookup_feeds(response: ReaderFeedSearchResponse) -> Result<Vec<ReaderFeedLookupResult>, String> {
+    match response {
+        ReaderFeedSearchResponse::Lookup {
+            feeds,
+            unreadable_feeds,
+        } => match unreadable_feeds.first() {
+            Some(error) => Err(format!("A feed couldn't be read: {error}")),
+            None => Ok(feeds),
+        },
+        ReaderFeedSearchResponse::Search { .. } => Err("Expected a lookup, not a search".into()),
+    }
 }
 
 pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
@@ -230,8 +276,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                                 .reader_sites()
                                 .search_feeds(&params)
                                 .await
-                                .map(|response| response.data)
                                 .map_err(|e| e.to_string())
+                                .and_then(|response| search_page(response.data))
                         }
                     };
                     // Paging by offset: the next page is other results. A result that moves up
@@ -239,15 +285,15 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     // one are asked for again before that fails the trial.
                     for _ in 0..3 {
                         let first = search(None).await?;
-                        if first.feeds.len() != 5 || first.total.is_none_or(|total| total <= 5) {
+                        if first.results.len() != 5 || first.total <= 5 {
                             return Err("The search should find more than a page of results".into());
                         }
                         // A feed's title is up to its owner and can be empty, and a search leaves
                         // out some feed IDs, so only the address to follow it by is required.
                         if first
-                            .feeds
+                            .results
                             .iter()
-                            .any(|result| result.subscribe_url.is_none())
+                            .any(|result| result.subscribe_url.is_empty())
                         {
                             return Err("A search result should have an address to follow".into());
                         }
@@ -257,10 +303,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
 
                         let offset = first.next_offset.ok_or("There should be a next offset")?;
                         let second = search(Some(offset)).await?;
-                        if second.feeds.is_empty() {
+                        if second.results.is_empty() {
                             return Err("The second page should have results".into());
                         }
-                        if keys(&first.feeds).is_disjoint(&keys(&second.feeds)) {
+                        if keys(&first.results).is_disjoint(&keys(&second.results)) {
                             return Ok(());
                         }
                     }
@@ -286,12 +332,12 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                                 .reader_sites()
                                 .search_feeds(&params)
                                 .await
-                                .map(|response| response.data)
                                 .map_err(|e| e.to_string())
+                                .and_then(|response| search_page(response.data))
                         }
                     };
                     let first = search(None).await?;
-                    if first.feeds.is_empty() || first.next_offset.is_some() {
+                    if first.results.is_empty() || first.next_offset.is_some() {
                         return Err("Sorted by last update, a search pages by handle".into());
                     }
 
@@ -301,8 +347,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .clone()
                         .ok_or("There should be a handle for the next page")?;
                     let second = search(Some(handle)).await?;
-                    if second.feeds.is_empty()
-                        || !keys(&first.feeds).is_disjoint(&keys(&second.feeds))
+                    if second.results.is_empty()
+                        || !keys(&first.results).is_disjoint(&keys(&second.results))
                     {
                         return Err("The second page should be other results".into());
                     }
@@ -322,21 +368,23 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     };
                     // Signed out too: a search answers with no account.
                     for client in [&ctx.client, &signed_out_client(&ctx)] {
-                        let page = client
-                            .reader_sites()
-                            .search_feeds(&params)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .data;
+                        let page = search_page(
+                            client
+                                .reader_sites()
+                                .search_feeds(&params)
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .data,
+                        )?;
                         let with_site = page
-                            .feeds
+                            .results
                             .iter()
                             .find_map(|result| result.site.as_ref().map(|site| (result, site)));
                         let (result, site) = with_site.ok_or("No result has its site")?;
                         if Some(site.site_id) != result.site_id {
                             return Err("A result's site should be the result's own".into());
                         }
-                        if !page.feeds.iter().any(|result| result.feed.is_some()) {
+                        if !page.results.iter().any(|result| result.feed.is_some()) {
                             return Err("No result has its feed".into());
                         }
                     }
@@ -353,20 +401,20 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         meta: Some("feed".to_string()),
                         ..Default::default()
                     };
-                    let page = ctx
-                        .client
-                        .reader_sites()
-                        .search_feeds(&params)
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .data;
-                    let result = page
-                        .feeds
+                    let feeds = lookup_feeds(
+                        ctx.client
+                            .reader_sites()
+                            .search_feeds(&params)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .data,
+                    )?;
+                    let result = feeds
                         .iter()
                         .find(|result| result.feed_id == Some(FEED))
                         .ok_or("The address should find its feed")?;
-                    if result.subscribe_url.is_none() || page.total.is_some() {
-                        return Err("A lookup has an address to follow, and no total".into());
+                    if result.subscribe_url.is_empty() {
+                        return Err("A lookup should have an address to follow".into());
                     }
                     let feed = result.feed.as_ref().ok_or("`meta=feed` sends the feed")?;
                     if feed.feed_id != FEED || feed.site_id.is_some() {
@@ -379,13 +427,15 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         meta: Some("feed".to_string()),
                         ..Default::default()
                     };
-                    let page = signed_out_client(&ctx)
-                        .reader_sites()
-                        .search_feeds(&params)
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .data;
-                    let leads_back = page.feeds.iter().any(|result| {
+                    let feeds = lookup_feeds(
+                        signed_out_client(&ctx)
+                            .reader_sites()
+                            .search_feeds(&params)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .data,
+                    )?;
+                    let leads_back = feeds.iter().any(|result| {
                         result
                             .feed
                             .as_ref()
