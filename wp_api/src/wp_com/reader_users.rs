@@ -11,7 +11,7 @@ use crate::wp_com::{
     WpComSiteId,
     me::WpComUserId,
     reader_saved::{ReaderFeedId, deserialize_optional_text},
-    reader_sites::{deserialize_object_or_none, deserialize_optional_nonzero_id},
+    reader_sites::deserialize_optional_nonzero_id,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -73,11 +73,7 @@ pub struct ReaderUserProfile {
     #[serde(rename = "profile_URL")]
     pub profile_url: String,
     /// The user's main site. `None` for a user with no site.
-    #[serde(
-        rename = "primary_blog",
-        default,
-        deserialize_with = "deserialize_object_or_none"
-    )]
+    #[serde(rename = "primary_blog", default)]
     #[uniffi(default = None)]
     pub primary_site: Option<ReaderUserPrimarySite>,
     /// How many sites the user recommends. `0` for most users.
@@ -342,6 +338,13 @@ mod tests {
         assert_eq!(site.feed_id, None);
         assert_eq!(site.title, "");
         assert_eq!(site.icon_url, None);
+    }
+
+    /// A main site that can't be read makes the profile unreadable, instead of reading as no site.
+    #[test]
+    fn test_a_profile_whose_main_site_cannot_be_read_is_an_error() {
+        let profile = profile_json(json!({ "primary_blog": { "ID": 2001 } }));
+        assert!(serde_json::from_value::<ReaderUserProfile>(profile).is_err());
     }
 
     /// The API always sends these, so a profile without one can't be read.
