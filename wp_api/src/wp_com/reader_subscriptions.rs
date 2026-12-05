@@ -148,18 +148,19 @@ pub struct ReaderUnreadableSubscription {
     pub error: String,
 }
 
-/// A subscription to a site or a feed.
+/// A subscription to a site or a feed, as the list of subscriptions sends it.
 ///
-/// What it's a subscription to is its [`Self::feed_id`], which every subscription has, and its
-/// [`Self::blog_id`], which only a WordPress.com or Jetpack site has. [`Self::url`] is the address
-/// that was followed.
+/// What it's a subscription to is its [`Self::feed_id`] and, for a WordPress.com or Jetpack site,
+/// its [`Self::blog_id`]. [`Self::feed_url`] is the address that was followed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderSubscription {
     /// The subscription's own ID. It isn't the site's or the feed's: unfollowing by subscription
     /// takes it, and so does asking for one subscription's details.
-    #[serde(rename = "ID", default, deserialize_with = "deserialize_optional_id")]
-    #[uniffi(default = None)]
-    pub id: Option<ReaderSubscriptionId>,
+    #[serde(
+        rename = "ID",
+        deserialize_with = "wp_serde_helper::deserialize_u64_or_string_as_t"
+    )]
+    pub id: ReaderSubscriptionId,
     /// The site, for a WordPress.com or Jetpack site. `None` for anything else, which the API
     /// sends as `0` for a site and `false` for an RSS feed.
     #[serde(
@@ -177,27 +178,16 @@ pub struct ReaderSubscription {
     )]
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
-    /// The address that was followed: a site's, or a feed's.
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    #[uniffi(default = None)]
-    pub url: Option<String>,
-    /// The feed's address. Often not the same as [`Self::url`].
-    #[serde(
-        rename = "feed_URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    #[uniffi(default = None)]
-    pub feed_url: Option<String>,
-    /// The site's or feed's name.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    #[uniffi(default = None)]
-    pub name: Option<String>,
-    /// The address of the site's icon. `None` for a site or feed without one.
+    /// The site's address: a WordPress.com or Jetpack site's home page, or the site a feed says
+    /// it belongs to.
+    #[serde(rename = "URL")]
+    pub url: String,
+    /// The address that was followed. Often not the same as [`Self::url`].
+    #[serde(rename = "feed_URL")]
+    pub feed_url: String,
+    /// The site's or feed's name, as plain text. Can be empty.
+    pub name: String,
+    /// The address of the site's icon, or of the feed's image. `None` when there's neither.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub site_icon: Option<String>,
@@ -210,70 +200,97 @@ pub struct ReaderSubscription {
     #[uniffi(default = None)]
     pub last_updated: Option<WpGmtDateTime>,
     /// How many of its posts the user hasn't seen.
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
-    #[uniffi(default = None)]
-    pub unseen_count: Option<u64>,
+    #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
+    pub unseen_count: u64,
     /// `1` for an Automattic site, including its P2s, and `0` for a site in no organization.
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
-    #[uniffi(default = None)]
-    pub organization_id: Option<u64>,
+    pub organization_id: u64,
     /// What the API calls the user owning the site. It's set for an Automattician's P2s too, so
     /// it isn't only the site's owner.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub is_owner: Option<bool>,
+    pub is_owner: bool,
     /// Whether it's an RSS feed rather than a site.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub is_rss: Option<bool>,
-    /// Whether the site is a P2.
+    pub is_rss: bool,
+    /// Whether the site is a P2. The API sends `null` when it doesn't know.
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     #[uniffi(default = None)]
     pub is_wpforteams_site: Option<bool>,
-    /// Whether the user pays for the subscription. `false` for every subscription seen.
+    /// Whether the user pays for the subscription. The API sends `null` when it doesn't know, and
+    /// `false` for every subscription seen.
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     #[uniffi(default = None)]
     pub is_paid_subscription: Option<bool>,
     /// Whether it's a complimentary subscription: a paid one the site gave the user for free.
-    /// `false` for every subscription seen.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub is_comp: Option<bool>,
+    pub is_comp: bool,
     /// How the user hears about the subscription's new posts and comments.
-    #[serde(default, deserialize_with = "deserialize_delivery_methods")]
     pub delivery_methods: ReaderSubscriptionDeliveryMethods,
 }
 
+/// The subscription a follow by address made, or found already there.
+///
+/// It's the same subscription the list returns, with fewer fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ReaderFollowedSubscription {
+    /// The subscription's own ID, as in [`ReaderSubscription::id`].
+    #[serde(
+        rename = "ID",
+        deserialize_with = "wp_serde_helper::deserialize_u64_or_string_as_t"
+    )]
+    pub id: ReaderSubscriptionId,
+    /// The site, for a WordPress.com or Jetpack site. `None` for anything else, which the API
+    /// sends as `0`.
+    #[serde(
+        rename = "blog_ID",
+        default,
+        deserialize_with = "deserialize_optional_id"
+    )]
+    #[uniffi(default = None)]
+    pub blog_id: Option<WpComSiteId>,
+    /// The feed. `None` when the API couldn't find the feed for [`Self::url`].
+    #[serde(
+        rename = "feed_ID",
+        default,
+        deserialize_with = "deserialize_optional_id"
+    )]
+    #[uniffi(default = None)]
+    pub feed_id: Option<ReaderFeedId>,
+    /// The address that was followed, which the list sends as [`ReaderSubscription::feed_url`].
+    /// It can differ from the address that was sent: one sent with `https` came back with `http`.
+    #[serde(rename = "URL")]
+    pub url: String,
+    /// When the user subscribed.
+    #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
+    #[uniffi(default = None)]
+    pub date_subscribed: Option<WpGmtDateTime>,
+    /// How the user hears about the site's new posts and comments. Only sent for a WordPress.com
+    /// or Jetpack site.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub delivery_methods: Option<ReaderSubscriptionDeliveryMethods>,
+}
+
 /// How a subscription's new posts and comments reach the user.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderSubscriptionDeliveryMethods {
-    /// By email. `None` when the subscription sends none: the API then leaves `email` out.
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    /// By email. `None` when neither posts nor comments are emailed.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub email: Option<ReaderSubscriptionEmailDelivery>,
     /// By notification.
-    #[serde(default, deserialize_with = "deserialize_object_or_none")]
-    #[uniffi(default = None)]
-    pub notification: Option<ReaderSubscriptionNotificationDelivery>,
+    pub notification: ReaderSubscriptionNotificationDelivery,
 }
 
 /// What a subscription emails the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderSubscriptionEmailDelivery {
     /// Whether new posts are emailed.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub send_posts: Option<bool>,
+    pub send_posts: bool,
     /// Whether new comments are emailed.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub send_comments: Option<bool>,
-    /// How often new posts are emailed.
+    pub send_comments: bool,
+    /// How often new posts are emailed. Only sent when [`Self::send_posts`] is `true`.
     #[serde(default, deserialize_with = "deserialize_optional_frequency")]
     #[uniffi(default = None)]
     pub post_delivery_frequency: Option<ReaderSubscriptionEmailFrequency>,
     /// When the user subscribed by email, which can be later than
-    /// [`ReaderSubscription::date_subscribed`].
+    /// [`ReaderSubscription::date_subscribed`]. Only sent when [`Self::send_posts`] is `true`.
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     #[uniffi(default = None)]
     pub date_subscribed: Option<WpGmtDateTime>,
@@ -298,9 +315,7 @@ pub enum ReaderSubscriptionEmailFrequency {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderSubscriptionNotificationDelivery {
     /// Whether new posts send a notification.
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    #[uniffi(default = None)]
-    pub send_posts: Option<bool>,
+    pub send_posts: bool,
 }
 
 /// Whether the user follows a site, from `GET /rest/v1.1/sites/{site}/follows/mine`.
@@ -340,15 +355,10 @@ pub struct ReaderFollowUrlResponse {
     /// when the address wasn't followed: [`Self::info`] then says why.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// The new subscription. `None` when the address wasn't followed.
-    ///
-    /// It's the subscription the list returns, with fewer fields: its IDs, its
-    /// [`ReaderSubscription::url`], when the user subscribed, and its delivery methods. It has no
-    /// name, feed address, icon, counts or flags. Its `url` can differ from the address that was
-    /// sent: one sent with `https` came back with `http`.
+    /// The subscription. `None` when the address wasn't followed.
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
-    pub subscription: Option<ReaderSubscription>,
+    pub subscription: Option<ReaderFollowedSubscription>,
     /// `already_subscribed`, with [`Self::subscribed`] `true`, when the user already followed the
     /// address. Otherwise why the address wasn't followed, such as `invalid_feed` for one with no
     /// feed, like a host that doesn't exist. `None` for a new follow.
@@ -537,16 +547,6 @@ where
     )
 }
 
-/// `delivery_methods`, an object. PHP sends an empty one as `[]`.
-fn deserialize_delivery_methods<'de, D>(
-    deserializer: D,
-) -> Result<ReaderSubscriptionDeliveryMethods, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(deserialize_object_or_none(deserializer)?.unwrap_or_default())
-}
-
 /// An object, or `None` for `null`, `false`, or an empty list, which PHP sends for an empty object.
 fn deserialize_object_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -587,6 +587,32 @@ mod tests {
         serde_json::from_str(json).expect("the page parses")
     }
 
+    /// A subscription with every field the list always sends, and `fields` on top.
+    fn subscription_json(fields: serde_json::Value) -> serde_json::Value {
+        let mut subscription = json!({
+            "ID": "1",
+            "blog_ID": "10",
+            "feed_ID": "20",
+            "URL": "https://example.blog",
+            "feed_URL": "https://example.blog/feed/",
+            "name": "Example Blog",
+            "unseen_count": 0,
+            "organization_id": 0,
+            "is_owner": false,
+            "is_rss": false,
+            "is_comp": false,
+            "delivery_methods": { "notification": { "send_posts": false } },
+        });
+        let object = subscription.as_object_mut().expect("an object");
+        for (name, value) in fields.as_object().expect("an object") {
+            match value {
+                serde_json::Value::Null => object.remove(name),
+                value => object.insert(name.clone(), value.clone()),
+            };
+        }
+        subscription
+    }
+
     /// A page recorded from WordPress.com, with one subscription of each kind seen, and the
     /// names, addresses and IDs replaced. It keeps the types the API sent: IDs are strings,
     /// and a missing `blog_ID` is `0` or `false`.
@@ -605,22 +631,22 @@ mod tests {
         };
 
         // A WordPress.com site, whose posts are emailed.
-        assert_eq!(emailed.id, Some(ReaderSubscriptionId(900000004)));
+        assert_eq!(emailed.id, ReaderSubscriptionId(900000004));
         assert_eq!(emailed.blog_id, Some(WpComSiteId(100000001)));
         assert_eq!(emailed.feed_id, Some(ReaderFeedId(200000001)));
-        assert_eq!(emailed.url.as_deref(), Some("https://example.blog"));
-        assert_eq!(emailed.feed_url.as_deref(), Some("https://example.blog"));
-        assert_eq!(emailed.name.as_deref(), Some("Example Blog"));
+        assert_eq!(emailed.url, "https://example.blog");
+        assert_eq!(emailed.feed_url, "https://example.blog");
+        assert_eq!(emailed.name, "Example Blog");
         assert_eq!(
             emailed.date_subscribed,
-            Some("2026-11-03T23:17:59+00:00".parse().unwrap())
+            Some("2026-11-03T23:17:59+00:00".parse().expect("a date"))
         );
-        assert_eq!(emailed.unseen_count, Some(30));
-        assert_eq!(emailed.organization_id, Some(0));
-        assert_eq!(emailed.is_rss, Some(false));
+        assert_eq!(emailed.unseen_count, 30);
+        assert_eq!(emailed.organization_id, 0);
+        assert!(!emailed.is_rss);
         let email = emailed.delivery_methods.email.as_ref().expect("an email");
-        assert_eq!(email.send_posts, Some(true));
-        assert_eq!(email.send_comments, Some(false));
+        assert!(email.send_posts);
+        assert!(!email.send_comments);
         assert_eq!(
             email.post_delivery_frequency,
             Some(ReaderSubscriptionEmailFrequency::Instantly)
@@ -628,32 +654,27 @@ mod tests {
         // Sent without an offset, and read as UTC.
         assert_eq!(
             email.date_subscribed,
-            Some("2026-11-04T08:00:00+00:00".parse().unwrap())
+            Some("2026-11-04T08:00:00+00:00".parse().expect("a date"))
         );
-        assert_eq!(
-            emailed.delivery_methods.notification,
-            Some(ReaderSubscriptionNotificationDelivery {
-                send_posts: Some(true)
-            })
-        );
+        assert!(emailed.delivery_methods.notification.send_posts);
 
         // A P2 the user belongs to, with no email.
-        assert_eq!(team.organization_id, Some(1));
+        assert_eq!(team.organization_id, 1);
         assert_eq!(team.is_wpforteams_site, Some(true));
-        assert_eq!(team.is_owner, Some(true));
+        assert!(team.is_owner);
         assert_eq!(team.delivery_methods.email, None);
 
         // A site that isn't on WordPress.com: `blog_ID` is `0`, and it isn't RSS.
         assert_eq!(feed.blog_id, None);
         assert_eq!(feed.feed_id, Some(ReaderFeedId(200000003)));
-        assert_eq!(feed.is_rss, Some(false));
+        assert!(!feed.is_rss);
         assert_eq!(feed.site_icon, None);
         assert_ne!(feed.url, feed.feed_url);
 
         // An RSS feed: `blog_ID` is `false`.
         assert_eq!(rss.blog_id, None);
         assert_eq!(rss.feed_id, Some(ReaderFeedId(200000004)));
-        assert_eq!(rss.is_rss, Some(true));
+        assert!(rss.is_rss);
     }
 
     /// What the API sends past the last page, and for a search that finds nothing.
@@ -690,8 +711,8 @@ mod tests {
         #[case] number_asked_for: u32,
         #[case] expected: bool,
     ) {
-        let subscriptions: Vec<_> = (0..sent["number"].as_u64().unwrap())
-            .map(|id| json!({ "ID": id + 1 }))
+        let subscriptions: Vec<_> = (0..sent["number"].as_u64().expect("a number"))
+            .map(|id| subscription_json(json!({ "ID": id + 1 })))
             .collect();
         let page: ReaderSubscriptionsResponse = serde_json::from_value(json!({
             "subscriptions": subscriptions,
@@ -700,6 +721,7 @@ mod tests {
             "total_subscriptions": sent["total"],
         }))
         .expect("the page parses");
+        assert!(page.unreadable_subscriptions.is_empty());
         assert_eq!(page.has_next_page(number_asked_for), expected);
     }
 
@@ -709,44 +731,53 @@ mod tests {
     #[case::zero(json!(0), None)]
     #[case::zero_string(json!("0"), None)]
     #[case::false_(json!(false), None)]
-    #[case::null(json!(null), None)]
     #[case::empty(json!(""), None)]
     #[case::negative(json!(-1), None)]
-    fn test_ids_that_vary_in_shape(#[case] sent: serde_json::Value, #[case] expected: Option<u64>) {
-        let subscription: ReaderSubscription =
-            serde_json::from_value(json!({ "ID": sent, "blog_ID": sent, "feed_ID": sent }))
-                .expect("the subscription parses");
-        assert_eq!(subscription.id, expected.map(ReaderSubscriptionId));
+    fn test_site_and_feed_ids_that_vary_in_shape(
+        #[case] sent: serde_json::Value,
+        #[case] expected: Option<u64>,
+    ) {
+        let subscription: ReaderSubscription = serde_json::from_value(subscription_json(
+            json!({ "blog_ID": sent, "feed_ID": sent }),
+        ))
+        .expect("the subscription parses");
         assert_eq!(subscription.blog_id, expected.map(WpComSiteId));
         assert_eq!(subscription.feed_id, expected.map(ReaderFeedId));
     }
 
+    /// The list always sends these, so a subscription without one can't be read.
     #[rstest]
-    #[case::left_out(json!({ "ID": 1 }))]
-    #[case::empty_list(json!({ "ID": 1, "delivery_methods": [] }))]
-    #[case::empty_object(json!({ "ID": 1, "delivery_methods": {} }))]
-    #[case::null(json!({ "ID": 1, "delivery_methods": null }))]
-    fn test_a_subscription_without_delivery_methods(#[case] subscription: serde_json::Value) {
-        let subscription: ReaderSubscription =
-            serde_json::from_value(subscription).expect("the subscription parses");
-        assert_eq!(
-            subscription.delivery_methods,
-            ReaderSubscriptionDeliveryMethods::default()
-        );
+    #[case::id("ID")]
+    #[case::url("URL")]
+    #[case::feed_url("feed_URL")]
+    #[case::name("name")]
+    #[case::unseen_count("unseen_count")]
+    #[case::organization_id("organization_id")]
+    #[case::is_owner("is_owner")]
+    #[case::is_rss("is_rss")]
+    #[case::is_comp("is_comp")]
+    #[case::delivery_methods("delivery_methods")]
+    fn test_a_subscription_without_a_field_the_list_sends_is_an_error(#[case] field: &str) {
+        let subscription = subscription_json(json!({ field: null }));
+        assert!(serde_json::from_value::<ReaderSubscription>(subscription).is_err());
     }
 
-    /// A site the user doesn't follow has `null` and `[]` where a subscription has settings.
+    /// A subscription that emails nothing has no `email`, which the API leaves out or sends as
+    /// `null`. `notification` is always there.
     #[rstest]
-    #[case(json!({ "email": null, "notification": [] }))]
-    #[case(json!({ "email": false, "notification": null }))]
-    #[case(json!({ "email": [], "notification": {} }))]
-    fn test_delivery_methods_that_are_not_set(#[case] delivery_methods: serde_json::Value) {
-        let subscription: ReaderSubscription =
-            serde_json::from_value(json!({ "ID": 1, "delivery_methods": delivery_methods }))
-                .expect("the subscription parses");
-        assert_eq!(subscription.delivery_methods.email, None);
-        let notification = subscription.delivery_methods.notification;
-        assert!(notification.is_none_or(|notification| notification.send_posts.is_none()));
+    #[case::left_out(json!({ "notification": { "send_posts": true } }))]
+    #[case::null(json!({ "email": null, "notification": { "send_posts": true } }))]
+    fn test_delivery_methods_without_email(#[case] delivery_methods: serde_json::Value) {
+        let methods: ReaderSubscriptionDeliveryMethods =
+            serde_json::from_value(delivery_methods).expect("the delivery methods parse");
+        assert_eq!(methods.email, None);
+        assert!(methods.notification.send_posts);
+    }
+
+    #[test]
+    fn test_delivery_methods_without_notification_are_an_error() {
+        let methods = json!({ "email": null });
+        assert!(serde_json::from_value::<ReaderSubscriptionDeliveryMethods>(methods).is_err());
     }
 
     #[rstest]
@@ -758,34 +789,37 @@ mod tests {
         #[case] sent: &str,
         #[case] expected: ReaderSubscriptionEmailFrequency,
     ) {
-        let email: ReaderSubscriptionEmailDelivery =
-            serde_json::from_value(json!({ "post_delivery_frequency": sent })).unwrap();
+        let email: ReaderSubscriptionEmailDelivery = serde_json::from_value(json!({
+            "send_posts": true,
+            "send_comments": false,
+            "post_delivery_frequency": sent,
+        }))
+        .expect("the email delivery parses");
         assert_eq!(email.post_delivery_frequency, Some(expected.clone()));
         // It's sent the way it's read, for the requests that change it.
-        assert_eq!(serde_json::to_value(&expected).unwrap(), json!(sent));
+        assert_eq!(
+            serde_json::to_value(&expected).expect("it serializes"),
+            json!(sent)
+        );
     }
 
     #[test]
     fn test_a_page_keeps_its_subscriptions_when_one_cannot_be_read() {
-        let page = page(
-            r#"{
-                "subscriptions": [
-                    { "ID": "1", "blog_ID": "10", "feed_ID": "20" },
-                    { "ID": "2", "date_subscribed": "2026-11-16T16:45:34+91:00" },
-                    "not a subscription",
-                    { "ID": "4", "blog_ID": false, "feed_ID": "40" }
-                ],
-                "page": 1,
-                "number": 4,
-                "total_subscriptions": 4
-            }"#,
-        );
+        let page: ReaderSubscriptionsResponse = serde_json::from_value(json!({
+            "subscriptions": [
+                subscription_json(json!({ "ID": "1" })),
+                subscription_json(json!({ "ID": "2", "date_subscribed": "2026-11-16T16:45:34+91:00" })),
+                "not a subscription",
+                subscription_json(json!({ "ID": "4", "blog_ID": false })),
+            ],
+            "page": 1,
+            "number": 4,
+            "total_subscriptions": 4,
+        }))
+        .expect("the page parses");
 
         let ids: Vec<_> = page.subscriptions.iter().map(|s| s.id).collect();
-        assert_eq!(
-            ids,
-            [Some(ReaderSubscriptionId(1)), Some(ReaderSubscriptionId(4))]
-        );
+        assert_eq!(ids, [ReaderSubscriptionId(1), ReaderSubscriptionId(4)]);
         let unreadable: Vec<_> = page.unreadable_subscriptions.iter().map(|s| s.id).collect();
         assert_eq!(unreadable, [Some(ReaderSubscriptionId(2)), None]);
         assert!(
@@ -859,34 +893,44 @@ mod tests {
         assert!(answer.subscribed);
         assert_eq!(answer.info, None);
         let subscription = answer.subscription.expect("a subscription");
-        assert_eq!(subscription.id, Some(ReaderSubscriptionId(900000005)));
+        assert_eq!(subscription.id, ReaderSubscriptionId(900000005));
         assert_eq!(subscription.blog_id, Some(WpComSiteId(100000001)));
         assert_eq!(subscription.feed_id, Some(ReaderFeedId(200000001)));
-        assert_eq!(
-            subscription.url.as_deref(),
-            Some("http://example.wordpress.com")
-        );
+        assert_eq!(subscription.url, "http://example.wordpress.com");
         assert_eq!(
             subscription.date_subscribed,
-            Some("2026-11-19T07:14:56+00:00".parse().unwrap())
+            Some("2026-11-19T07:14:56+00:00".parse().expect("a date"))
         );
-        let email = subscription.delivery_methods.email.expect("an email");
-        assert_eq!(email.send_posts, Some(true));
-        assert_eq!(email.send_comments, Some(false));
+        let methods = subscription.delivery_methods.expect("delivery methods");
+        let email = methods.email.expect("an email");
+        assert!(email.send_posts);
+        assert!(!email.send_comments);
         assert_eq!(
             email.post_delivery_frequency,
             Some(ReaderSubscriptionEmailFrequency::Instantly)
         );
-        assert_eq!(
-            subscription.delivery_methods.notification,
-            Some(ReaderSubscriptionNotificationDelivery {
-                send_posts: Some(false)
-            })
-        );
-        // What the list sends and a follow doesn't.
-        assert_eq!(subscription.name, None);
-        assert_eq!(subscription.feed_url, None);
-        assert_eq!(subscription.is_rss, None);
+        assert!(!methods.notification.send_posts);
+    }
+
+    /// For an RSS feed, the subscription has no site, so the API sends no delivery methods.
+    #[test]
+    fn test_deserialize_follow_url_of_a_feed() {
+        let answer: ReaderFollowUrlResponse = serde_json::from_value(json!({
+            "subscribed": true,
+            "subscription": {
+                "ID": "900000006",
+                "blog_ID": "0",
+                "URL": "https://example.com/feed/",
+                "date_subscribed": "2026-11-19T07:14:56+00:00",
+                "meta": { "links": {} },
+                "feed_ID": 200000006,
+            },
+        }))
+        .expect("the answer parses");
+        let subscription = answer.subscription.expect("a subscription");
+        assert_eq!(subscription.blog_id, None);
+        assert_eq!(subscription.feed_id, Some(ReaderFeedId(200000006)));
+        assert_eq!(subscription.delivery_methods, None);
     }
 
     /// What the API sends, in a 200, for an address with no feed.
