@@ -25,16 +25,18 @@ enum ReaderSubscriptionsRequest {
     // Follows a WordPress.com or Jetpack site, by its ID, and answers as an unfollow does. For a
     // site the user follows already it's a 400 `already_subscribed`.
     //
-    // When this was first tried, the API refused every follow with a 400 `follow_failed` and an
-    // empty message. A day later it took them, with nothing changed on this side.
+    // A follow the API's spam check refuses is a 400 `follow_failed` with an empty message. When
+    // this was first tried, the API refused every follow that way, and a day later it took them,
+    // with nothing changed on this side.
     //
-    // The API declares a `source` for it, which says where the follow came from, and reads it
-    // from the address only: the apps add `?source=android` or `?source=ios`. A POST here sends
-    // its parameters in the body, so no `source` is sent. A follow by address takes one.
+    // The API takes a `source`, which says where the follow came from: the apps add
+    // `?source=android` or `?source=ios` to the address. It also reads one from the body, but
+    // only `calypso`, `android`, `ios` or `desktop`. No `source` is sent here. A follow by address
+    // takes one.
     #[post(url = "/sites/<wp_com_site_id>/follows/new", output = ReaderFollowSiteResponse)]
     FollowSite,
-    // Unfollows a site, by its ID. It takes no parameters. For a site the user doesn't follow
-    // it's a 400 `are_not_subscribed`.
+    // Unfollows a site, by its ID, including a site that was deleted. It takes no parameters. For
+    // a site the user doesn't follow it's a 400 `are_not_subscribed`.
     #[post(url = "/sites/<wp_com_site_id>/follows/mine/delete", output = ReaderFollowSiteResponse)]
     UnfollowSite,
     // Follows a site or a feed, by its address, and answers with the new subscription. An
