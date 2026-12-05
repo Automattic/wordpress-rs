@@ -2,6 +2,10 @@ use self::endpoint::WpEndpointUrl;
 use crate::{
     api_error::{ParsedRequestError, RequestExecutionError, WpApiError, WpErrorCode},
     auth::{WpAuthentication, WpAuthenticationProvider},
+    log_redaction::{
+        WpRequestUrlLogDetail, is_credential_header, redact_header_value_for_log,
+        redact_json_body_for_log, redact_request_url_for_log,
+    },
     url_query::{FromUrlQueryPairs, UrlQueryPairsMap},
 };
 use crate::{html_links::resolve_web_address, link_header};
@@ -271,12 +275,11 @@ impl WpNetworkRequest {
 
         let mut new_header_map = self.header_map.inner.clone();
 
-        new_header_map.insert(
-            http::header::AUTHORIZATION,
-            format!("Basic {encoded_credentials}").parse().expect(
-                "base64 can only produce ASCII, so this string is guaranteed to be parseable",
-            ),
-        );
+        let mut value: HeaderValue = format!("Basic {encoded_credentials}")
+            .parse()
+            .expect("base64 can only produce ASCII, so this string is guaranteed to be parseable");
+        value.set_sensitive(true);
+        new_header_map.insert(http::header::AUTHORIZATION, value);
 
         WpNetworkRequest {
             uuid: self.uuid.clone(),
@@ -302,21 +305,28 @@ impl WpNetworkRequest {
     }
 }
 
+/// Prints the URL through [`redact_request_url_for_log`], since its query can carry a
+/// credential such as a `token` value, and the body as its size only, since a form body
+/// can carry a password or an OAuth client secret.
 impl Debug for WpNetworkRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body = match &self.body {
+            Some(body) => format!("<{} bytes, not printed>", body.inner.len()),
+            None => "None".to_string(),
+        };
         let mut s = format!(
             indoc::indoc! {"
                 WpNetworkRequest {{
                     method: '{:?}',
-                    url: '{:?}',
+                    url: '{}',
                     header_map: '{:?}',
-                    body: '{:?}'
+                    body: '{}'
                 }}
                 "},
             self.method,
-            self.url,
+            redact_request_url_for_log(&self.url.0, WpRequestUrlLogDetail::Full),
             self.header_map,
-            self.body_as_string()
+            body
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -422,18 +432,23 @@ impl WpMultipartFormRequest {
     }
 }
 
+/// Prints the URL through [`redact_request_url_for_log`], since its query can carry a
+/// credential such as a `token` value.
 impl std::fmt::Debug for WpMultipartFormRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = format!(
             indoc::indoc! {"
                 WpMultipartFormRequest {{
                     method: '{:?}',
-                    url: '{:?}',
+                    url: '{}',
                     header_map: '{:?}',
                     form: '{:?}'
                 }}
                 "},
-            self.method, self.url, self.header_map, self.form
+            self.method,
+            redact_request_url_for_log(&self.url.0, WpRequestUrlLogDetail::Full),
+            self.header_map,
+            self.form
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -474,9 +489,42 @@ pub struct WpNetworkResponse {
     pub response_url: Option<WpEndpointUrl>,
 }
 
-#[derive(Debug, Default, Clone, uniffi::Object)]
+// Has custom `Debug` trait implementation, which leaves out credentials
+#[derive(Default, Clone, uniffi::Object)]
 pub struct WpNetworkHeaderMap {
     inner: HeaderMap,
+}
+
+/// Prints every header, with the value of one that carries a credential reduced by
+/// [`redact_header_value_for_log`]. A request or response that is
+/// `Debug`-formatted prints its headers this way.
+impl Debug for WpNetworkHeaderMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map()
+            .entries(
+                self.inner
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), DebugHeaderValue { name, value })),
+            )
+            .finish()
+    }
+}
+
+struct DebugHeaderValue<'a> {
+    name: &'a HeaderName,
+    value: &'a HeaderValue,
+}
+
+impl Debug for DebugHeaderValue<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.name.as_str();
+        if !is_credential_header(name) {
+            return Debug::fmt(self.value, f);
+        }
+        // A value that isn't text has no scheme to keep, so it's redacted whole.
+        let value = self.value.to_str().unwrap_or_default();
+        Debug::fmt(&redact_header_value_for_log(name, value), f)
+    }
 }
 
 impl WpNetworkHeaderMap {
@@ -972,6 +1020,9 @@ impl FromStr for HttpAuthMethod {
     }
 }
 
+/// Prints the body through [`redact_json_body_for_log`], so a JSON body's secrets, such
+/// as an `access_token`, are left out. A body that may hold JSON it can't redact, such
+/// as JSON after a PHP notice, is printed as its size only.
 impl Debug for WpNetworkResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = format!(
@@ -984,7 +1035,7 @@ impl Debug for WpNetworkResponse {
                 "},
             self.status_code,
             self.response_header_map,
-            self.body_as_string()
+            redact_json_body_for_log(&self.body_as_string())
         );
         s.pop(); // Remove the new line at the end
         write!(f, "{s}")
@@ -1197,6 +1248,135 @@ mod tests {
             let value = header_value.parse().expect("Header Value must be ascii");
             self.inner.insert(header_name, value);
         }
+    }
+
+    const NOT_A_REAL_TOKEN: &str = "not-a-real-token";
+
+    fn header_map_with_credentials() -> WpNetworkHeaderMap {
+        WpNetworkHeaderMap::from_multi_map(
+            [
+                (
+                    "Authorization".to_string(),
+                    vec![format!("Bearer {NOT_A_REAL_TOKEN}")],
+                ),
+                (
+                    "PROXY-AUTHORIZATION".to_string(),
+                    vec![format!("Basic {NOT_A_REAL_TOKEN}")],
+                ),
+                (
+                    "Cookie".to_string(),
+                    vec![format!("wordpress_logged_in={NOT_A_REAL_TOKEN}")],
+                ),
+                (
+                    "set-cookie".to_string(),
+                    vec![format!("session={NOT_A_REAL_TOKEN}")],
+                ),
+                ("X-WP-Nonce".to_string(), vec![NOT_A_REAL_TOKEN.to_string()]),
+                ("Accept".to_string(), vec!["application/json".to_string()]),
+            ]
+            .into(),
+        )
+        .expect("valid headers")
+    }
+
+    #[test]
+    fn debug_of_a_header_map_leaves_out_credentials() {
+        let printed = format!("{:?}", header_map_with_credentials());
+
+        assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
+        assert!(
+            printed.contains(r#""authorization": "Bearer REDACTED""#),
+            "{printed}"
+        );
+        assert!(
+            printed.contains(r#""proxy-authorization": "Basic REDACTED""#),
+            "{printed}"
+        );
+        assert!(printed.contains(r#""cookie": "REDACTED""#), "{printed}");
+        assert!(printed.contains(r#""set-cookie": "REDACTED""#), "{printed}");
+        assert!(printed.contains(r#""x-wp-nonce": "REDACTED""#), "{printed}");
+        assert!(
+            printed.contains(r#""accept": "application/json""#),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn debug_of_a_request_and_its_response_leaves_out_credentials() {
+        // The form body the cookie-and-nonce login sends.
+        let form_body = format!("log=admin&pwd={NOT_A_REAL_TOKEN}");
+        let request = WpNetworkRequest {
+            uuid: "uuid".to_string(),
+            retry_count: 0,
+            method: RequestMethod::POST,
+            url: WpEndpointUrl("https://example.com/wp-login.php".to_string()),
+            header_map: Arc::new(header_map_with_credentials()),
+            body: Some(Arc::new(WpNetworkRequestBody::new(
+                form_body.clone().into_bytes(),
+            ))),
+        };
+        let retried = request.adding_http_authentication("admin", NOT_A_REAL_TOKEN);
+        // `GET /oauth2/token-info` sends the WordPress.com access token as `token`.
+        let url_with_token = WpEndpointUrl(format!(
+            "https://public-api.wordpress.com/oauth2/token-info?client_id=11&token={NOT_A_REAL_TOKEN}"
+        ));
+        let request_with_token = WpNetworkRequest::get(url_with_token.clone());
+        let multipart_request_with_token = WpMultipartFormRequest {
+            uuid: "uuid".to_string(),
+            method: RequestMethod::POST,
+            url: url_with_token,
+            header_map: Arc::new(header_map_with_credentials()),
+            form: vec![],
+        };
+        // The body `POST /oauth2/token` answers with.
+        let response = WpNetworkResponse {
+            body: format!(r#"{{"access_token":"{NOT_A_REAL_TOKEN}","token_type":"bearer"}}"#)
+                .into_bytes(),
+            status_code: 200,
+            response_header_map: Arc::new(header_map_with_credentials()),
+            request_url: request.url.clone(),
+            request_method: RequestMethod::GET,
+            request_header_map: Arc::new(header_map_with_credentials()),
+            response_url: None,
+        };
+        let parsed: ParsedResponse<(), ()> = ParsedResponse {
+            data: (),
+            header_map: Arc::new(header_map_with_credentials()),
+            next_page_params: None,
+            prev_page_params: None,
+        };
+
+        for printed in [
+            format!("{request:?}"),
+            format!("{retried:?}"),
+            format!("{request_with_token:?}"),
+            format!("{multipart_request_with_token:?}"),
+            format!("{response:?}"),
+            format!("{parsed:?}"),
+        ] {
+            assert!(!printed.contains(NOT_A_REAL_TOKEN), "{printed}");
+            assert!(printed.contains("REDACTED"), "{printed}");
+        }
+        let redacted_url =
+            "url: 'https://public-api.wordpress.com/oauth2/token-info?client_id=11&token=REDACTED'";
+        assert!(
+            format!("{request_with_token:?}").contains(redacted_url),
+            "{request_with_token:?}"
+        );
+        assert!(
+            format!("{multipart_request_with_token:?}").contains(redacted_url),
+            "{multipart_request_with_token:?}"
+        );
+        let body_size = format!("body: '<{} bytes, not printed>'", form_body.len());
+        assert!(format!("{request:?}").contains(&body_size), "{request:?}");
+        assert!(
+            format!("{response:?}").contains(r#""access_token":"REDACTED""#),
+            "{response:?}"
+        );
+        // The retry's `Basic` credentials are base64, so check for them as sent.
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("admin:{NOT_A_REAL_TOKEN}"));
+        assert!(!format!("{retried:?}").contains(&encoded));
     }
 
     #[rstest]

@@ -94,3 +94,13 @@ public extension AddMessageToSupportConversationParams {
         )
     }
 }
+
+public extension SendFeedbackParams {
+    init(message: String, application: FeedbackApplication, attachmentURLs: [URL]) {
+        self.init(
+            message: message,
+            application: application,
+            attachments: attachmentURLs.map(\.path)
+        )
+    }
+}

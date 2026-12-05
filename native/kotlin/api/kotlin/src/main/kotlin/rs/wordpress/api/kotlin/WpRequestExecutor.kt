@@ -3,9 +3,13 @@ package rs.wordpress.api.kotlin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.Handshake
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -36,12 +40,11 @@ import uniffi.wp_api.parseCertificate
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 const val USER_AGENT_HEADER_NAME = "User-Agent"
@@ -109,7 +112,9 @@ class WpRequestExecutor @JvmOverloads constructor(
             setRequestHeaders(requestBuilder, request.headerMap())
             val urlRequest = requestBuilder.build()
 
-            executeRequestSafely(urlRequest, request.url(), request.method(), request.headerMap())
+            executeCancellably(urlRequest) { call ->
+                executeRequestSafely(call, request.url(), request.method(), request.headerMap())
+            }
         }
 
     override suspend fun upload(request: WpMultipartFormRequest): WpNetworkResponse =
@@ -122,14 +127,34 @@ class WpRequestExecutor @JvmOverloads constructor(
             setRequestHeaders(requestBuilder, request.headerMap())
             val urlRequest = requestBuilder.build()
 
-            executeRequestSafely(
-                urlRequest,
-                request.url(),
-                request.method(),
-                request.headerMap(),
-                notifyUploadListener = true
-            )
+            executeCancellably(urlRequest) { call ->
+                executeRequestSafely(
+                    call,
+                    request.url(),
+                    request.method(),
+                    request.headerMap(),
+                    notifyUploadListener = true
+                )
+            }
         }
+
+    /**
+     * Runs [execute] with a new call for [urlRequest], and cancels the call if the calling coroutine
+     * is cancelled. OkHttp's blocking `Call.execute()` doesn't notice coroutine cancellation by itself.
+     */
+    private suspend fun executeCancellably(
+        urlRequest: Request,
+        execute: (Call) -> WpNetworkResponse,
+    ): WpNetworkResponse = coroutineScope {
+        val call = httpClient.getClient().newCall(urlRequest)
+        val response = async { execute(call) }
+        try {
+            response.await()
+        } catch (e: CancellationException) {
+            call.cancel()
+            throw e
+        }
+    }
 
     private fun buildMultipartBody(request: WpMultipartFormRequest): MultipartBody {
         val multipartBodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -205,15 +230,14 @@ class WpRequestExecutor @JvmOverloads constructor(
         "CyclomaticComplexMethod",
     )
     private fun executeRequestSafely(
-        urlRequest: Request,
+        call: Call,
         requestUrl: String,
         requestMethod: RequestMethod,
         requestHeaderMap: WpNetworkHeaderMap,
         notifyUploadListener: Boolean = false
     ): WpNetworkResponse {
-        // Hoisted above the `try` so the `IOException` handler can distinguish a cancelled
-        // request (`call.isCanceled()`) from other I/O failures.
-        val call = httpClient.getClient().newCall(urlRequest)
+        val tlsHandshake = TlsHandshakeTracker()
+        call.addEventListener(tlsHandshake)
         val reason: RequestExecutionErrorReason = try {
             // Notify upload listener if this is an upload request
             if (notifyUploadListener) {
@@ -241,21 +265,24 @@ class WpRequestExecutor @JvmOverloads constructor(
             // `RequestExecutionException` is treated as *unexpected* — UniFFI panics and it surfaces as an
             // uncaught `InternalException` out of `WpApiClient.request` (which only catches `WpApiException`).
             // Classifying it as a cancellation keeps the executor's no-throw contract and reports an honest
-            // cause. Real coroutine cancellation still propagates caller-side via `suspendCancellableCoroutine`
-            // in the generated await.
+            // cause. Real coroutine cancellation reaches this function as a cancelled `call` instead (see
+            // `executeCancellably`), which the I/O branches below report as `CancellationError`.
             RequestExecutionErrorReason.CancellationError
         } catch (e: SSLPeerUnverifiedException) {
-            RequestExecutionErrorReason.invalidSSLError(e, urlRequest.url)
+            RequestExecutionErrorReason.invalidSSLError(e, call.request().url)
         } catch (e: UnknownHostException) {
             RequestExecutionErrorReason.unknownHost(e, networkAvailabilityProvider)
-        } catch (e: NoRouteToHostException) {
-            // The host resolved, but `connect()` failed at once with EHOSTUNREACH. Not a
-            // `ConnectException`, so it needs its own branch. The JVM always reports EHOSTUNREACH this
-            // way. Android does only when the client has no connect timeout; with one (the
-            // `DefaultHttpClient` default), it reports a `ConnectException` instead.
-            RequestExecutionErrorReason.connectionError(e)
-        } catch (e: ConnectException) {
-            RequestExecutionErrorReason.connectionError(e)
+        } catch (e: SocketException) {
+            // The connection never opened (`ConnectException`, `NoRouteToHostException`), or it broke after
+            // it opened ("Connection reset", "Broken pipe", or "Software caused connection abort" when the
+            // device loses its network). Cancelling a call closes its socket, which also lands here.
+            if (call.isCanceled()) {
+                RequestExecutionErrorReason.CancellationError
+            } else {
+                RequestExecutionErrorReason.connectionError(e, networkAvailabilityProvider)
+            }
+        } catch (e: SSLException) {
+            RequestExecutionErrorReason.sslFailure(e, call, tlsHandshake, networkAvailabilityProvider)
         } catch (e: SocketTimeoutException) {
             RequestExecutionErrorReason.HttpTimeoutError
         } catch (e: InterruptedIOException) {
@@ -268,9 +295,10 @@ class WpRequestExecutor @JvmOverloads constructor(
             // Tagged by `MediaFileRequestBody`; classified before the generic `IOException` below.
             throw RequestExecutionException.MediaFileUnreadable(filePath = e.filePath)
         } catch (e: IOException) {
-            // An explicit `CancellableCall.cancel()` throws a base `IOException("Canceled")` with
-            // `isCanceled() == true` — classify only that as `CancellationError` (matching Swift's
-            // `URLError.cancelled`); other I/O failures stay `GenericError`.
+            // A cancelled call (through `CancellableCall.cancel()` or a cancelled coroutine) fails with an
+            // `IOException` such as "Canceled" or "Socket closed", with `isCanceled() == true`. Classify only
+            // that as `CancellationError` (matching Swift's `URLError.cancelled`); other I/O failures stay
+            // `GenericError`.
             if (call.isCanceled()) {
                 RequestExecutionErrorReason.CancellationError
             } else {
@@ -345,13 +373,7 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
     networkAvailabilityProvider: NetworkAvailabilityProvider
 ): RequestExecutionErrorReason {
     if (!networkAvailabilityProvider.isNetworkAvailable()) {
-        // Leave the message empty so the library renders its own localized, translated
-        // offline string (`device_is_offline`). The raw `UnknownHostException` text is a
-        // DNS diagnostic, not something to show a user; iOS instead passes Apple's
-        // localized `URLError` description here, which the library renders as-is.
-        return RequestExecutionErrorReason.DeviceIsOfflineError(
-            errorMessage = ""
-        )
+        return deviceIsOffline()
     }
 
     return RequestExecutionErrorReason.NonExistentSiteError(
@@ -361,13 +383,69 @@ private fun RequestExecutionErrorReason.Companion.unknownHost(
 }
 
 /**
- * A connection to the server could not be established, so the request never reached it.
+ * A connection to the server could not be established, or it broke after it opened. In that case
+ * the request may already have reached the server.
+ *
+ * If the device has no network, that is the cause, so it is reported instead of blaming the site.
+ * A connect can fail this way without a DNS failure first, for example when the address was
+ * already cached, or the site's URL is an IP address.
  *
  * The exception's message is passed through as-is: the localized `connection_error` text already
  * starts with "Couldn't connect to the server", so a prefix here would repeat it.
  */
-private fun RequestExecutionErrorReason.Companion.connectionError(e: SocketException) =
-    RequestExecutionErrorReason.ConnectionError(reason = e.localizedMessage ?: e.toString())
+private fun RequestExecutionErrorReason.Companion.connectionError(
+    e: IOException,
+    networkAvailabilityProvider: NetworkAvailabilityProvider
+): RequestExecutionErrorReason {
+    if (!networkAvailabilityProvider.isNetworkAvailable()) {
+        return deviceIsOffline()
+    }
+
+    return RequestExecutionErrorReason.ConnectionError(reason = e.localizedMessage ?: e.toString())
+}
+
+/**
+ * Records whether a call's TLS handshake is under way, so an [SSLException] thrown during the
+ * handshake can be told apart from one thrown after the connection was set up.
+ */
+private class TlsHandshakeTracker : EventListener() {
+    @Volatile
+    var inProgress = false
+        private set
+
+    override fun secureConnectStart(call: Call) {
+        inProgress = true
+    }
+
+    override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+        inProgress = false
+    }
+}
+
+/**
+ * Classifies an [SSLException]. During the TLS handshake, one is usually a certificate or protocol
+ * problem, such as a server that doesn't speak TLS. After it, Android reports a reset connection
+ * this way ("Read error: ssl=…: I/O error during system call, Connection reset by peer").
+ */
+private fun RequestExecutionErrorReason.Companion.sslFailure(
+    e: SSLException,
+    call: Call,
+    tlsHandshake: TlsHandshakeTracker,
+    networkAvailabilityProvider: NetworkAvailabilityProvider
+): RequestExecutionErrorReason = when {
+    call.isCanceled() -> RequestExecutionErrorReason.CancellationError
+    tlsHandshake.inProgress -> RequestExecutionErrorReason.GenericError(
+        errorMessage = e.localizedMessage ?: e.toString()
+    )
+    else -> connectionError(e, networkAvailabilityProvider)
+}
+
+// Leave the message empty so the library renders its own localized, translated offline string
+// (`device_is_offline`). The raw exception text is a socket or DNS diagnostic, not something to
+// show a user; iOS instead passes Apple's localized `URLError` description here, which the
+// library renders as-is.
+private fun RequestExecutionErrorReason.Companion.deviceIsOffline() =
+    RequestExecutionErrorReason.DeviceIsOfflineError(errorMessage = "")
 
 @Suppress("UNUSED_PARAMETER", "TooGenericExceptionCaught", "SwallowedException")
 private fun RequestExecutionErrorReason.Companion.invalidSSLError(

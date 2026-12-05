@@ -192,7 +192,7 @@ public final class WpRequestExecutor: SafeRequestExecutor {
         #endif
     }
 
-    private func handleHttpsError(
+    func handleHttpsError(
         _ error: Error,
         for request: NetworkRequestContent
     ) -> Result<WpNetworkResponse, RequestExecutionError> {
@@ -215,7 +215,13 @@ public final class WpRequestExecutor: SafeRequestExecutor {
                 redirects: executorDelegate.redirects(for: request.requestId()),
                 reason: RequestExecutionErrorReason.invalidSslError(
                     reason: .certificateNotValidForName(
-                        hostname: URL(string: request.url())?.host ?? "unknown host",
+                        // The host URLSession checked the certificate against, which is the redirect target
+                        // after a redirect. URLSession sets `failingURL`, but an error built by hand, such as
+                        // by an app's own `URLProtocol`, may not. The request's host is then read from the
+                        // address's RFC 3986 form, as `URL(string:)` rejects some addresses as given. See #1759.
+                        hostname: (error as? URLError)?.failingURL?.host
+                            ?? wpEndpointUrlRfc3986(url: request.url()).flatMap { URL(string: $0) }?.host
+                            ?? "unknown host",
                         presentedHostnames: siteCertificate.presentedHostnames()
                     )
                 ),
@@ -307,9 +313,8 @@ public final class WpRequestExecutor: SafeRequestExecutor {
     private func errorIsConnectionError(_ error: Error) -> Bool {
         // A failed connection: the host resolves, but nothing accepts the
         // connection (server down, wrong port, not listening, or no route). It
-        // maps to `ConnectionError` — the same classification the Kotlin
-        // (`ConnectException` / `NoRouteToHostException`) and reqwest (io-error)
-        // executors use. `isSiteUnreachable` covers it alongside a DNS failure.
+        // maps to `ConnectionError`, as a failed connect does on Kotlin and
+        // reqwest. `isSiteUnreachable` covers it alongside a DNS failure.
         [
             .cannotConnectToHost
         ]

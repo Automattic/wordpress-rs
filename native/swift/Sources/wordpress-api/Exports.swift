@@ -10,6 +10,8 @@ public typealias WpApiError = WordPressAPIInternal.WpApiError
 public typealias RequestExecutionError = WordPressAPIInternal.RequestExecutionError
 public typealias InvalidSslErrorReason = WordPressAPIInternal.InvalidSslErrorReason
 public typealias ParsedUrl = WordPressAPIInternal.ParsedUrl
+public typealias QueryPair = WordPressAPIInternal.QueryPair
+public typealias QueryPairError = WordPressAPIInternal.QueryPairError
 public typealias WpUuid = WordPressAPIInternal.WpUuid
 public typealias WpNetworkRequest = WordPressAPIInternal.WpNetworkRequest
 public typealias WpNetworkResponse = WordPressAPIInternal.WpNetworkResponse
@@ -306,6 +308,22 @@ public typealias WpComSiteIdentifier = WordPressAPIInternal.WpComSiteIdentifier
 // MARK: Languages
 public typealias WPComLanguage = WordPressAPIInternal.WpComLanguage
 
+// MARK: Reader Likes
+public typealias ReaderCommentLikeResponse = WordPressAPIInternal.ReaderCommentLikeResponse
+public typealias ReaderLike = WordPressAPIInternal.ReaderLike
+public typealias ReaderLikePreferredBlog = WordPressAPIInternal.ReaderLikePreferredBlog
+public typealias ReaderLiker = WordPressAPIInternal.ReaderLiker
+public typealias ReaderLikesParams = WordPressAPIInternal.ReaderLikesParams
+public typealias ReaderLikesRequestCommentLikesResponse = WordPressAPIInternal.ReaderLikesRequestCommentLikesResponse
+public typealias ReaderLikesRequestExecutor = WordPressAPIInternal.ReaderLikesRequestExecutor
+public typealias ReaderLikesRequestLikeCommentResponse = WordPressAPIInternal.ReaderLikesRequestLikeCommentResponse
+public typealias ReaderLikesRequestLikePostResponse = WordPressAPIInternal.ReaderLikesRequestLikePostResponse
+public typealias ReaderLikesRequestPostLikesResponse = WordPressAPIInternal.ReaderLikesRequestPostLikesResponse
+public typealias ReaderLikesRequestUnlikeCommentResponse = WordPressAPIInternal.ReaderLikesRequestUnlikeCommentResponse
+public typealias ReaderLikesRequestUnlikePostResponse = WordPressAPIInternal.ReaderLikesRequestUnlikePostResponse
+public typealias ReaderLikesResponse = WordPressAPIInternal.ReaderLikesResponse
+public typealias ReaderPostLikeResponse = WordPressAPIInternal.ReaderPostLikeResponse
+
 // MARK: Reader Saved Posts
 public typealias ReaderFeedId = WordPressAPIInternal.ReaderFeedId
 public typealias ReaderFeedItemId = WordPressAPIInternal.ReaderFeedItemId
@@ -375,6 +393,12 @@ public typealias CreateBotConversationFeedbackParams = WordPressAPIInternal.Crea
 // MARK: Support Tickets
 public typealias CreateSupportTicketParams = WordPressAPIInternal.CreateSupportTicketParams
 public typealias AddMessageToSupportConversationParams = WordPressAPIInternal.AddMessageToSupportConversationParams
+
+// MARK: Support Feedback
+public typealias FeedbackApplication = WordPressAPIInternal.FeedbackApplication
+public typealias SendFeedbackParams = WordPressAPIInternal.SendFeedbackParams
+public typealias SendSignedOutFeedbackParams = WordPressAPIInternal.SendSignedOutFeedbackParams
+public typealias SendFeedbackResponse = WordPressAPIInternal.SendFeedbackResponse
 
 // MARK: - Jetpack
 public typealias JetpackConnectionClient = WordPressAPIInternal.JetpackConnectionClient
