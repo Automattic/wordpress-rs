@@ -23,15 +23,18 @@ use crate::{
     wp_com::{
         WpComSiteId,
         me::WpComUserId,
-        reader_saved::{ReaderFeedId, deserialize_optional_text},
-        reader_subscriptions::{
-            ReaderSubscriptionDeliveryMethods, ReaderSubscriptionId, deserialize_object_or_none,
-        },
+        reader_saved::ReaderFeedId,
+        reader_subscriptions::{ReaderSubscriptionDeliveryMethods, ReaderSubscriptionId},
     },
 };
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::{LenientVec, deserialize_optional_bool_or_int};
+use wp_serde_helper::{
+    LenientVec, deserialize_bool_or_wp_error_as_none, deserialize_non_empty_string_or_none,
+    deserialize_nonzero_u64_or_string_or_none_as_t, deserialize_object_or_none,
+    deserialize_object_or_wp_error_as_none, deserialize_optional_bool_or_int,
+    deserialize_u64_or_string_or_none,
+};
 
 /// Query parameters for a site's Reader info.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
@@ -132,45 +135,45 @@ pub struct ReaderSiteOwner {
     #[serde(
         rename = "ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub id: Option<WpComUserId>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub login: Option<String>,
     /// Can carry character references such as `&amp;`. Decode it with
     /// `decode_html_entities` to show it as text.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub first_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub last_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub nice_name: Option<String>,
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub url: Option<String>,
     #[serde(
         rename = "avatar_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub avatar_url: Option<String>,
     #[serde(
         rename = "profile_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub profile_url: Option<String>,
@@ -187,32 +190,32 @@ struct RawReaderSite {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     feed_id: Option<ReaderFeedId>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     description: Option<String>,
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     url: Option<String>,
     #[serde(
         rename = "feed_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     feed_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
     icon: Option<RawIcon>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     lang: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     post_count: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     subscribers_count: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     is_private: Option<bool>,
@@ -226,33 +229,33 @@ struct RawReaderSite {
     is_multi_author: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     visible: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     organization_id: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     prefer_feed: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
     owner: Option<ReaderSiteOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     is_following: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     is_blocked: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     unseen_count: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
     subscription: Option<RawSubscription>,
 }
 
 #[derive(Deserialize)]
 struct RawIcon {
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     img: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     ico: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawSubscription {
-    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
     delivery_methods: Option<ReaderSubscriptionDeliveryMethods>,
 }
 
@@ -356,11 +359,11 @@ pub struct ReaderFeedOwner {
     #[serde(
         rename = "ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub id: Option<WpComUserId>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub name: Option<String>,
 }
@@ -376,37 +379,40 @@ struct RawReaderFeed {
     #[serde(
         rename = "blog_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     site_id: Option<WpComSiteId>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     description: Option<String>,
     #[serde(rename = "URL")]
     url: String,
     #[serde(rename = "feed_URL")]
     feed_url: String,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     resolved_feed_url: Option<String>,
     /// HTML-escaped: `&` arrives as `&amp;`.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     image: Option<String>,
     #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
     subscribers_count: u64,
     organization_id: u64,
-    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
     blog_owner: Option<ReaderFeedOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_update: Option<WpGmtDateTime>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_checked: Option<WpGmtDateTime>,
-    #[serde(deserialize_with = "deserialize_bool_unless_error")]
+    #[serde(deserialize_with = "deserialize_bool_or_wp_error_as_none")]
     marked_for_refresh: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     next_refresh_time: Option<WpGmtDateTime>,
     is_following: bool,
-    #[serde(default, deserialize_with = "deserialize_optional_nonzero_id")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
+    )]
     subscription_id: Option<ReaderSubscriptionId>,
     #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
     unseen_count: u64,
@@ -557,14 +563,14 @@ pub enum ReaderFeedSearchResponse {
 #[derive(Deserialize)]
 struct RawReaderFeedSearchResponse {
     feeds: Box<serde_json::value::RawValue>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     total: Option<u64>,
     #[serde(default)]
     algorithm: Option<String>,
     /// A query string. Sorted by relevance it holds the next `offset`, as
     /// `offset=10&algorithm=...`. Sorted by last update it's a handle to send back whole, as
     /// `last=...&algorithm=...&blog=...&feed=...`.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     next_page: Option<String>,
 }
 
@@ -673,22 +679,22 @@ struct RawReaderFeedSearchResult {
     url: String,
     #[serde(rename = "subscribe_URL")]
     subscribe_url: String,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     title: Option<String>,
     railcar: serde_json::Value,
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     feed_id: Option<ReaderFeedId>,
     #[serde(
         rename = "blog_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     site_id: Option<WpComSiteId>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     subscribers_count: Option<u64>,
     #[serde(default)]
     meta: Option<RawSearchResultMeta>,
@@ -700,7 +706,7 @@ struct RawReaderFeedLookupResult {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     feed_id: Option<ReaderFeedId>,
     #[serde(rename = "subscribe_URL")]
@@ -719,9 +725,9 @@ struct RawSearchResultMeta {
 /// an error in its place, which reads as no site.
 #[derive(Deserialize)]
 struct RawSearchResultMetaData {
-    #[serde(default, deserialize_with = "deserialize_object_unless_error")]
+    #[serde(default, deserialize_with = "deserialize_object_or_wp_error_as_none")]
     site: Option<ReaderSite>,
-    #[serde(default, deserialize_with = "deserialize_object_unless_error")]
+    #[serde(default, deserialize_with = "deserialize_object_or_wp_error_as_none")]
     feed: Option<ReaderFeed>,
 }
 
@@ -759,86 +765,6 @@ impl From<RawReaderFeedLookupResult> for ReaderFeedLookupResult {
             site,
             feed,
         }
-    }
-}
-
-/// An ID the API can send as a number or a string. `0`, `"0"`, `""`, `false` and `null` all mean
-/// there isn't one.
-pub(crate) fn deserialize_optional_nonzero_id<'de, D, T>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: From<u64>,
-{
-    let id = match Option::<serde_json::Value>::deserialize(deserializer)? {
-        Some(serde_json::Value::Number(number)) => number.as_u64(),
-        Some(serde_json::Value::String(text)) => text.parse().ok(),
-        _ => None,
-    };
-    Ok(id.filter(|id| *id != 0).map(T::from))
-}
-
-/// A count the API can send as a number or a string. Anything that isn't a count, such as `null`
-/// or a negative number, reads as `None`.
-pub(crate) fn deserialize_optional_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::Number(number)) => number.as_u64(),
-            Some(serde_json::Value::String(text)) => text.parse().ok(),
-            _ => None,
-        },
-    )
-}
-
-/// An object, or `None` for anything else: `null`, `false`, an empty array, or an object that
-/// can't be read.
-fn deserialize_object_or_none_if_unreadable<'de, D, T>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(value @ serde_json::Value::Object(_)) => serde_json::from_value(value).ok(),
-            _ => None,
-        },
-    )
-}
-
-/// An object. `None` for `null`, for anything that isn't an object, and for the error the API sends
-/// in place of something it can't read: an object with `errors`. Any other object that can't be read
-/// is an error.
-fn deserialize_object_unless_error<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    match Option::<serde_json::Value>::deserialize(deserializer)? {
-        Some(serde_json::Value::Object(object)) if object.contains_key("errors") => Ok(None),
-        value => {
-            deserialize_object_or_none(value.unwrap_or_default()).map_err(serde::de::Error::custom)
-        }
-    }
-}
-
-/// A flag the API always sends: a bool, or in its place an error, an object with `errors`, which
-/// reads as `None`. Anything else is an error.
-fn deserialize_bool_unless_error<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::Bool(value) => Ok(Some(value)),
-        serde_json::Value::Object(object) if object.contains_key("errors") => Ok(None),
-        other => Err(serde::de::Error::custom(format!(
-            "expected a bool or an error, got {other}"
-        ))),
     }
 }
 
