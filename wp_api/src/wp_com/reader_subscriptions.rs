@@ -1029,7 +1029,7 @@ mod tests {
             source: Some("ios".to_string()),
         };
         assert_eq!(
-            serde_json::to_value(&with_source).unwrap(),
+            serde_json::to_value(&with_source).expect("it serializes"),
             json!({ "url": "https://example.wordpress.com", "source": "ios" })
         );
 
@@ -1038,7 +1038,7 @@ mod tests {
             source: None,
         };
         assert_eq!(
-            serde_json::to_value(&without).unwrap(),
+            serde_json::to_value(&without).expect("it serializes"),
             json!({ "url": "https://example.wordpress.com/feed/" })
         );
     }
@@ -1050,7 +1050,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            serde_json::to_value(&by_url).unwrap(),
+            serde_json::to_value(&by_url).expect("it serializes"),
             json!({ "url": "https://example.wordpress.com" })
         );
 
@@ -1059,7 +1059,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            serde_json::to_value(&by_subscription).unwrap(),
+            serde_json::to_value(&by_subscription).expect("it serializes"),
             json!({ "sub_id": 900000005 })
         );
 
@@ -1070,7 +1070,7 @@ mod tests {
             email_id: Some("abc123".to_string()),
         };
         assert_eq!(
-            serde_json::to_value(&everything).unwrap(),
+            serde_json::to_value(&everything).expect("it serializes"),
             json!({
                 "sub_id": 900000005,
                 "url": "https://example.wordpress.com",
@@ -1098,7 +1098,7 @@ mod tests {
                 delivery_frequency: Some(ReaderSubscriptionEmailFrequency::Daily),
                 status: "active".to_string(),
                 // Sent as `2026-11-19 07:14:48`, without an offset, and read as UTC.
-                date_subscribed: "2026-11-19T07:14:48+00:00".parse().unwrap(),
+                date_subscribed: "2026-11-19T07:14:48+00:00".parse().expect("a date"),
             })
         );
     }
@@ -1160,7 +1160,7 @@ mod tests {
             answer.subscription,
             Some(ReaderCommentEmailSubscription {
                 blog_id: WpComSiteId(100000001),
-                date_subscribed: "2026-11-19T07:14:51+00:00".parse().unwrap(),
+                date_subscribed: "2026-11-19T07:14:51+00:00".parse().expect("a date"),
             })
         );
     }
@@ -1204,7 +1204,8 @@ mod tests {
     fn test_the_body_to_start_or_stop_post_emails() {
         // With nothing set it's an empty object, which is what the trials sent.
         assert_eq!(
-            serde_json::to_value(ReaderPostEmailSubscriptionParams::default()).unwrap(),
+            serde_json::to_value(ReaderPostEmailSubscriptionParams::default())
+                .expect("it serializes"),
             json!({})
         );
 
@@ -1214,7 +1215,7 @@ mod tests {
             email_id: Some("abc123".to_string()),
         };
         assert_eq!(
-            serde_json::to_value(&everything).unwrap(),
+            serde_json::to_value(&everything).expect("it serializes"),
             json!({ "delivery_frequency": "weekly", "track_source": "reader", "email_id": "abc123" })
         );
     }
@@ -1226,7 +1227,7 @@ mod tests {
             track_source: None,
         };
         assert_eq!(
-            serde_json::to_value(&daily).unwrap(),
+            serde_json::to_value(&daily).expect("it serializes"),
             json!({ "delivery_frequency": "daily" })
         );
 
@@ -1235,7 +1236,7 @@ mod tests {
             track_source: Some("reader".to_string()),
         };
         assert_eq!(
-            serde_json::to_value(&with_source).unwrap(),
+            serde_json::to_value(&with_source).expect("it serializes"),
             json!({ "delivery_frequency": "instantly", "track_source": "reader" })
         );
     }
