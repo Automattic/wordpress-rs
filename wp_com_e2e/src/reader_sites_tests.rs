@@ -281,11 +281,12 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         }
                     };
                     // Paging by offset: the next page is other results. A result that moves up
-                    // the ranking between the two requests is on both, so two pages that share
-                    // one are asked for again before that fails the trial.
+                    // the ranking between the two requests is on both, and a page can be empty
+                    // when the API filters out every result on it, so both pages are asked for
+                    // again before either fails the trial.
                     for _ in 0..3 {
                         let first = search(None).await?;
-                        if first.results.is_empty() || first.total <= 5 {
+                        if first.total <= 5 {
                             return Err("The search should find more than a page of results".into());
                         }
                         // A feed's title is up to its owner and can be empty, and a search leaves
@@ -303,14 +304,14 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
 
                         let offset = first.next_offset.ok_or("There should be a next offset")?;
                         let second = search(Some(offset)).await?;
-                        if second.results.is_empty() {
-                            return Err("The second page should have results".into());
+                        if first.results.is_empty() || second.results.is_empty() {
+                            continue;
                         }
                         if keys(&first.results).is_disjoint(&keys(&second.results)) {
                             return Ok(());
                         }
                     }
-                    Err("Three times, the second page had a result of the first".into())
+                    Err("Three times, a page was empty or the second page had a result of the first".into())
                 })
             }
         }),

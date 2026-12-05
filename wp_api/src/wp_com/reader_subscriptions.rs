@@ -550,7 +550,7 @@ pub struct ReaderNotificationSubscriptionResponse {
 }
 
 /// An object, or `None` for `null`, `false`, or an empty list, which PHP sends for an empty object.
-fn deserialize_object_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn deserialize_object_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -708,7 +708,7 @@ mod tests {
     // The API answers a page after 75 with page 75, so there's no page after it.
     #[case::the_last_page_sent(json!({ "page": 75, "number": 100, "total": 9000 }), 100, false)]
     #[case::the_page_before_it(json!({ "page": 74, "number": 100, "total": 9000 }), 100, true)]
-    fn test_has_next_page(
+    fn test_next_page_params(
         #[case] sent: serde_json::Value,
         #[case] number_asked_for: u32,
         #[case] expected: bool,

@@ -24,7 +24,9 @@ use crate::{
         WpComSiteId,
         me::WpComUserId,
         reader_saved::{ReaderFeedId, deserialize_optional_text},
-        reader_subscriptions::{ReaderSubscriptionDeliveryMethods, ReaderSubscriptionId},
+        reader_subscriptions::{
+            ReaderSubscriptionDeliveryMethods, ReaderSubscriptionId, deserialize_object_or_none,
+        },
     },
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -204,7 +206,7 @@ struct RawReaderSite {
         deserialize_with = "deserialize_optional_text"
     )]
     feed_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
     icon: Option<RawIcon>,
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     lang: Option<String>,
@@ -228,7 +230,7 @@ struct RawReaderSite {
     organization_id: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     prefer_feed: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
     owner: Option<ReaderSiteOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     is_following: Option<bool>,
@@ -236,7 +238,7 @@ struct RawReaderSite {
     is_blocked: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]
     unseen_count: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
     subscription: Option<RawSubscription>,
 }
 
@@ -250,7 +252,7 @@ struct RawIcon {
 
 #[derive(Deserialize)]
 struct RawSubscription {
-    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
     delivery_methods: Option<ReaderSubscriptionDeliveryMethods>,
 }
 
@@ -393,7 +395,7 @@ struct RawReaderFeed {
     #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
     subscribers_count: u64,
     organization_id: u64,
-    #[serde(default, deserialize_with = "deserialize_object_ignoring_errors")]
+    #[serde(default, deserialize_with = "deserialize_object_or_none_if_unreadable")]
     blog_owner: Option<ReaderFeedOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_update: Option<WpGmtDateTime>,
@@ -793,8 +795,10 @@ where
 }
 
 /// An object, or `None` for anything else: `null`, `false`, an empty array, or an object that
-/// can't be read, such as the error the API sends in place of a site it can't read.
-fn deserialize_object_ignoring_errors<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+/// can't be read.
+fn deserialize_object_or_none_if_unreadable<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
@@ -808,8 +812,8 @@ where
 }
 
 /// An object. `None` for `null`, for anything that isn't an object, and for the error the API sends
-/// in place of something it can't read: an object with `errors` and `error_data`. Any other object
-/// that can't be read is an error.
+/// in place of something it can't read: an object with `errors`. Any other object that can't be read
+/// is an error.
 fn deserialize_object_unless_error<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -817,15 +821,14 @@ where
 {
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         Some(serde_json::Value::Object(object)) if object.contains_key("errors") => Ok(None),
-        Some(value @ serde_json::Value::Object(_)) => serde_json::from_value(value)
-            .map(Some)
-            .map_err(serde::de::Error::custom),
-        _ => Ok(None),
+        value => {
+            deserialize_object_or_none(value.unwrap_or_default()).map_err(serde::de::Error::custom)
+        }
     }
 }
 
-/// A flag the API always sends: a bool, or in its place an error, an object with `errors` and
-/// `error_data`, which reads as `None`. Anything else is an error.
+/// A flag the API always sends: a bool, or in its place an error, an object with `errors`, which
+/// reads as `None`. Anything else is an error.
 fn deserialize_bool_unless_error<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: Deserializer<'de>,

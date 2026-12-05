@@ -447,7 +447,9 @@ public typealias ReaderUnreadableSubscription = WordPressAPIInternal.ReaderUnrea
 
 // MARK: Reader Users
 public typealias ReaderUsersRequestExecutor = WordPressAPIInternal.ReaderUsersRequestExecutor
-public typealias ReaderUsersRequestProfileResponse = WordPressAPIInternal.ReaderUsersRequestProfileResponse
+public typealias ReaderUsersRequestProfileByIdResponse = WordPressAPIInternal.ReaderUsersRequestProfileByIdResponse
+public typealias ReaderUsersRequestProfileByLoginResponse =
+    WordPressAPIInternal.ReaderUsersRequestProfileByLoginResponse
 public typealias ReaderUsersRequestSuggestionsResponse = WordPressAPIInternal.ReaderUsersRequestSuggestionsResponse
 public typealias ReaderUserProfile = WordPressAPIInternal.ReaderUserProfile
 public typealias ReaderUserSuggestionsParams = WordPressAPIInternal.ReaderUserSuggestionsParams
