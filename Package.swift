@@ -3,7 +3,7 @@
 import Foundation
 import PackageDescription
 
-let libwordpressFFIVersion: WordPressRSVersion = .local
+let libwordpressFFIVersion: WordPressRSVersion = .release(version: "pr-builds/1847/7288", checksum: "b64e6148b054f0b481bf57ebec53782f1879a5f56a87e8f743511516e29bdc61")
 
 #if os(Linux)
 let libwordpressFFI: Target = .systemLibrary(
