@@ -29,7 +29,7 @@ use crate::{
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::deserialize_optional_bool_or_int;
+use wp_serde_helper::{LenientVec, deserialize_optional_bool_or_int};
 
 /// Query parameters for a site's Reader info.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
@@ -307,23 +307,20 @@ pub struct ReaderFeed {
     /// show it as text.
     #[uniffi(default = None)]
     pub description: Option<String>,
-    /// The address of the site the feed is for.
-    #[uniffi(default = None)]
-    pub url: Option<String>,
+    /// The address of the site the feed is for. Empty when the feed doesn't say.
+    pub url: String,
     /// The address the feed was followed by.
-    #[uniffi(default = None)]
-    pub feed_url: Option<String>,
+    pub feed_url: String,
     /// The address the feed is fetched from, after any redirect. Sites often have none.
     #[uniffi(default = None)]
     pub resolved_feed_url: Option<String>,
     /// The feed's image, small. Many feeds have none.
     #[uniffi(default = None)]
     pub image_url: Option<String>,
-    #[uniffi(default = None)]
-    pub subscribers_count: Option<u64>,
+    /// The site's subscribers, for a feed that belongs to a site, else the feed's.
+    pub subscribers_count: u64,
     /// `1` for an Automattic site's feed and `2` for a P2's, else `0`.
-    #[uniffi(default = None)]
-    pub organization_id: Option<u64>,
+    pub organization_id: u64,
     /// The owner of the feed's site. `None` when the feed belongs to no site.
     #[uniffi(default = None)]
     pub owner: Option<ReaderFeedOwner>,
@@ -333,21 +330,18 @@ pub struct ReaderFeed {
     /// When the feed was last fetched.
     #[uniffi(default = None)]
     pub last_checked: Option<WpGmtDateTime>,
-    #[uniffi(default = None)]
-    pub marked_for_refresh: Option<bool>,
+    pub marked_for_refresh: bool,
     /// When the feed is next fetched. Most feeds have none.
     #[uniffi(default = None)]
     pub next_refresh_time: Option<WpGmtDateTime>,
     /// Whether the user follows the feed. `false` signed out.
-    #[uniffi(default = None)]
-    pub is_following: Option<bool>,
+    pub is_following: bool,
     /// The user's subscription to the feed. `None` when they don't follow it.
     #[uniffi(default = None)]
     pub subscription_id: Option<ReaderSubscriptionId>,
     /// How many of the feed's posts the user hasn't seen. Signed in, it counts for a feed the user
     /// doesn't follow too. `0` signed out.
-    #[uniffi(default = None)]
-    pub unseen_count: Option<u64>,
+    pub unseen_count: u64,
 }
 
 /// The owner of the site a [`ReaderFeed`] belongs to.
@@ -383,43 +377,33 @@ struct RawReaderFeed {
     name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     description: Option<String>,
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    url: Option<String>,
-    #[serde(
-        rename = "feed_URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    feed_url: Option<String>,
+    #[serde(rename = "URL")]
+    url: String,
+    #[serde(rename = "feed_URL")]
+    feed_url: String,
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     resolved_feed_url: Option<String>,
     /// HTML-escaped: `&` arrives as `&amp;`.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     image: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
-    subscribers_count: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
-    organization_id: Option<u64>,
+    #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
+    subscribers_count: u64,
+    organization_id: u64,
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     blog_owner: Option<ReaderFeedOwner>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_update: Option<WpGmtDateTime>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_checked: Option<WpGmtDateTime>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    marked_for_refresh: Option<bool>,
+    #[serde(deserialize_with = "wp_serde_helper::deserialize_bool_or_int")]
+    marked_for_refresh: bool,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     next_refresh_time: Option<WpGmtDateTime>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    is_following: Option<bool>,
+    is_following: bool,
     #[serde(default, deserialize_with = "deserialize_optional_nonzero_id")]
     subscription_id: Option<ReaderSubscriptionId>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
-    unseen_count: Option<u64>,
+    #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
+    unseen_count: u64,
 }
 
 impl From<RawReaderFeed> for ReaderFeed {
@@ -528,8 +512,12 @@ pub struct ReaderFeedSearchParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderFeedSearchResponse")]
 pub struct ReaderFeedSearchResponse {
-    /// The results. Empty for a search that finds nothing.
+    /// The results, without any in [`Self::unreadable_feeds`]. Empty for a search that finds
+    /// nothing.
     pub feeds: Vec<ReaderFeedSearchResult>,
+    /// Why each result that couldn't be read couldn't be. Almost always empty.
+    #[uniffi(default = [])]
+    pub unreadable_feeds: Vec<String>,
     /// How many results the search has. `None` for a lookup by address.
     #[uniffi(default = None)]
     pub total: Option<u64>,
@@ -550,8 +538,7 @@ pub struct ReaderFeedSearchResponse {
 
 #[derive(Deserialize)]
 struct RawReaderFeedSearchResponse {
-    #[serde(default, deserialize_with = "deserialize_list_or_none")]
-    feeds: Vec<ReaderFeedSearchResult>,
+    feeds: LenientVec<ReaderFeedSearchResult>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]
     total: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_text")]
@@ -571,7 +558,13 @@ impl From<RawReaderFeedSearchResponse> for ReaderFeedSearchResponse {
                 .and_then(|(_, offset)| offset.parse().ok())
         });
         Self {
-            feeds: raw.feeds,
+            unreadable_feeds: raw
+                .feeds
+                .invalid
+                .into_iter()
+                .map(|result| result.error.to_string())
+                .collect(),
+            feeds: raw.feeds.valid,
             total: raw.total,
             algorithm: raw.algorithm,
             next_offset,
@@ -740,20 +733,6 @@ where
     )
 }
 
-/// A list, or an empty one for `null`. An item that can't be read is left out, so one odd result
-/// doesn't fail the page.
-fn deserialize_list_or_none<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    Ok(Option::<Vec<serde_json::Value>>::deserialize(deserializer)?
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,6 +890,30 @@ mod tests {
         );
     }
 
+    /// A feed with every field the API always sends, and `fields` on top. A `null` in `fields`
+    /// leaves that field out.
+    fn feed_json(fields: serde_json::Value) -> serde_json::Value {
+        let mut feed = json!({
+            "feed_ID": "3001",
+            "blog_ID": "0",
+            "URL": "https://example.com/",
+            "feed_URL": "https://example.com/feed/",
+            "subscribers_count": 0,
+            "organization_id": 0,
+            "is_following": false,
+            "marked_for_refresh": false,
+            "unseen_count": 0,
+        });
+        let object = feed.as_object_mut().expect("an object");
+        for (name, value) in fields.as_object().expect("an object") {
+            match value {
+                serde_json::Value::Null => object.remove(name),
+                value => object.insert(name.clone(), value.clone()),
+            };
+        }
+        feed
+    }
+
     /// A recording of an RSS feed that belongs to no site, which the user doesn't follow, with
     /// its details replaced. `feed_ID` and `blog_ID` are strings, and `blog_ID` is `"0"`.
     #[test]
@@ -922,23 +925,23 @@ mod tests {
         assert_eq!(feed.site_id, None);
         assert_eq!(feed.owner, None);
         assert_eq!(feed.name.as_deref(), Some("Example Feed"));
-        assert_eq!(feed.url.as_deref(), Some("https://example.com/"));
-        assert_eq!(feed.feed_url.as_deref(), Some("https://example.com/feed/"));
+        assert_eq!(feed.url, "https://example.com/");
+        assert_eq!(feed.feed_url, "https://example.com/feed/");
         assert_eq!(
             feed.resolved_feed_url.as_deref(),
             Some("https://example.com/feed/")
         );
         assert_eq!(feed.image_url, None);
-        assert_eq!(feed.subscribers_count, Some(1234));
-        assert_eq!(feed.is_following, Some(false));
+        assert_eq!(feed.subscribers_count, 1234);
+        assert!(!feed.is_following);
         assert_eq!(feed.subscription_id, None);
-        assert_eq!(feed.unseen_count, Some(7));
+        assert_eq!(feed.unseen_count, 7);
         assert_eq!(
             feed.last_update,
-            Some("2026-11-18T00:00:00Z".parse().unwrap())
+            Some("2026-11-18T00:00:00Z".parse().expect("a date"))
         );
         assert!(feed.last_checked.is_some());
-        assert_eq!(feed.marked_for_refresh, Some(false));
+        assert!(!feed.marked_for_refresh);
         assert_eq!(feed.next_refresh_time, None);
     }
 
@@ -958,7 +961,7 @@ mod tests {
                 name: Some("Example Name".to_string()),
             })
         );
-        assert_eq!(feed.is_following, Some(true));
+        assert!(feed.is_following);
         assert_eq!(feed.subscription_id, Some(ReaderSubscriptionId(8001)));
         assert_eq!(
             feed.image_url.as_deref(),
@@ -976,22 +979,21 @@ mod tests {
     /// What real feeds send where another has a value.
     #[test]
     fn test_feed_fields_that_vary_in_shape() {
-        let feed: ReaderFeed = serde_json::from_value(json!({
+        let feed: ReaderFeed = serde_json::from_value(feed_json(json!({
             "feed_ID": 3001,
             "blog_ID": 2001,
-            "name": null,
+            "name": "",
             "URL": "",
-            "last_update": null,
-            "last_checked": null,
+            "subscribers_count": "12",
             "next_refresh_time": "2026-11-19T05:20:11+00:00",
-            "blog_owner": null,
-        }))
+        })))
         .expect("the feed parses");
 
         assert_eq!(feed.feed_id, ReaderFeedId(3001));
         assert_eq!(feed.site_id, Some(WpComSiteId(2001)));
         assert_eq!(feed.name, None);
-        assert_eq!(feed.url, None);
+        assert_eq!(feed.url, "");
+        assert_eq!(feed.subscribers_count, 12);
         assert_eq!(feed.last_update, None);
         assert_eq!(feed.last_checked, None);
         assert!(feed.next_refresh_time.is_some());
@@ -1003,17 +1005,26 @@ mod tests {
     #[case(json!("0"))]
     #[case(json!(0))]
     #[case(json!(false))]
-    #[case(json!(null))]
     #[case(json!(""))]
     fn test_a_feed_that_belongs_to_no_site(#[case] blog_id: serde_json::Value) {
-        let feed: ReaderFeed =
-            serde_json::from_value(json!({ "feed_ID": "3001", "blog_ID": blog_id })).unwrap();
+        let feed: ReaderFeed = serde_json::from_value(feed_json(json!({ "blog_ID": blog_id })))
+            .expect("the feed parses");
         assert_eq!(feed.site_id, None);
     }
 
-    #[test]
-    fn test_a_feed_without_an_id_is_an_error() {
-        assert!(serde_json::from_value::<ReaderFeed>(json!({ "blog_ID": "2001" })).is_err());
+    /// The API always sends these, so a feed without one can't be read.
+    #[rstest]
+    #[case::feed_id("feed_ID")]
+    #[case::url("URL")]
+    #[case::feed_url("feed_URL")]
+    #[case::subscribers_count("subscribers_count")]
+    #[case::organization_id("organization_id")]
+    #[case::is_following("is_following")]
+    #[case::marked_for_refresh("marked_for_refresh")]
+    #[case::unseen_count("unseen_count")]
+    fn test_a_feed_without_a_field_the_api_sends_is_an_error(#[case] field: &str) {
+        let feed = feed_json(json!({ field: null }));
+        assert!(serde_json::from_value::<ReaderFeed>(feed).is_err());
     }
 
     /// A recording of a search by text, with the results' details replaced.
@@ -1147,7 +1158,7 @@ mod tests {
         assert_eq!(page.next_page_handle.as_deref(), next_page_handle);
     }
 
-    /// One result that can't be read doesn't fail the page.
+    /// One result that can't be read doesn't fail the page: it's listed in `unreadable_feeds`.
     #[test]
     fn test_a_search_keeps_its_results_when_one_cannot_be_read() {
         let page: ReaderFeedSearchResponse = serde_json::from_value(json!({
@@ -1159,5 +1170,13 @@ mod tests {
             feed_ids,
             [Some(ReaderFeedId(3001)), Some(ReaderFeedId(3002))]
         );
+        assert_eq!(page.unreadable_feeds.len(), 1);
+    }
+
+    #[rstest]
+    #[case::left_out(json!({}))]
+    #[case::null(json!({ "feeds": null }))]
+    fn test_a_page_without_its_results_is_an_error(#[case] page: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderFeedSearchResponse>(page).is_err());
     }
 }
