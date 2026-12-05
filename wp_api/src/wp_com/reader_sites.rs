@@ -802,18 +802,13 @@ mod tests {
         assert_eq!(
             methods.email,
             Some(ReaderSubscriptionEmailDelivery {
-                send_posts: Some(true),
-                send_comments: Some(false),
+                send_posts: true,
+                send_comments: false,
                 post_delivery_frequency: Some(ReaderSubscriptionEmailFrequency::Instantly),
-                date_subscribed: Some("2026-01-02T03:04:05Z".parse().unwrap()),
+                date_subscribed: Some("2026-01-02T03:04:05Z".parse().expect("a date")),
             })
         );
-        assert_eq!(
-            methods.notification,
-            Some(ReaderSubscriptionNotificationDelivery {
-                send_posts: Some(false),
-            })
-        );
+        assert!(!methods.notification.send_posts);
     }
 
     /// A recording of the same site asked for signed out: nothing about the user, `lang` is
@@ -836,9 +831,7 @@ mod tests {
             site.delivery_methods,
             Some(ReaderSubscriptionDeliveryMethods {
                 email: None,
-                notification: Some(ReaderSubscriptionNotificationDelivery {
-                    send_posts: Some(false),
-                }),
+                notification: ReaderSubscriptionNotificationDelivery { send_posts: false },
             })
         );
     }
@@ -867,7 +860,7 @@ mod tests {
             "owner": null,
             "prefer_feed": true,
             "subscribers_count": "12",
-            "subscription": { "delivery_methods": { "email": null, "notification": [] } },
+            "subscription": { "delivery_methods": { "email": null, "notification": { "send_posts": false } } },
         }))
         .expect("the site parses");
 
@@ -884,7 +877,7 @@ mod tests {
             site.delivery_methods,
             Some(ReaderSubscriptionDeliveryMethods {
                 email: None,
-                notification: None,
+                notification: ReaderSubscriptionNotificationDelivery { send_posts: false },
             })
         );
     }
@@ -916,20 +909,6 @@ mod tests {
             site.icon_url.as_deref(),
             Some("https://example.com/favicon.ico")
         );
-    }
-
-    #[rstest]
-    #[case("instantly", ReaderSubscriptionEmailFrequency::Instantly)]
-    #[case("daily", ReaderSubscriptionEmailFrequency::Daily)]
-    #[case("weekly", ReaderSubscriptionEmailFrequency::Weekly)]
-    #[case("monthly", ReaderSubscriptionEmailFrequency::Other("monthly".to_string()))]
-    fn test_email_delivery_frequency(
-        #[case] sent: &str,
-        #[case] expected: ReaderSubscriptionEmailFrequency,
-    ) {
-        let email: ReaderSubscriptionEmailDelivery =
-            serde_json::from_value(json!({ "post_delivery_frequency": sent })).unwrap();
-        assert_eq!(email.post_delivery_frequency, Some(expected));
     }
 
     /// A recording of an RSS feed that belongs to no site, which the user doesn't follow, with

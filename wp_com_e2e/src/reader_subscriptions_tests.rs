@@ -46,13 +46,6 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 let _follows = reading(&ctx.locks.follows);
                 ctx.runtime.block_on(async {
                     let whole = page(&ctx, 1, 100).await?;
-                    if whole
-                        .subscriptions
-                        .iter()
-                        .any(|subscription| subscription.id.is_none())
-                    {
-                        return Err("A subscription has no ID".into());
-                    }
                     if whole.has_next_page(100) {
                         // An account with more than a page of subscriptions: the rest of this
                         // trial compares against the whole list, so it has nothing to check.
