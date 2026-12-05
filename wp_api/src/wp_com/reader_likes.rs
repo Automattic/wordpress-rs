@@ -7,10 +7,11 @@ use crate::{
     date::{WpGmtDateTime, deserialize_optional_wp_gmt_date_time},
     posts::PostId,
     url_query::{AppendUrlQueryPairs, QueryPairs, QueryPairsExtension},
-    wp_com::{WpComSiteId, me::WpComUserId, reader_saved::deserialize_optional_text},
+    wp_com::{WpComSiteId, me::WpComUserId},
 };
 use chrono::Duration;
 use serde::{Deserialize, Serialize};
+use wp_serde_helper::deserialize_non_empty_string_or_none;
 
 /// Query parameters for the users who liked something. For the next page, use
 /// [`ReaderLikesResponse::next_page_params`].
@@ -121,11 +122,11 @@ pub struct ReaderLike {
     #[uniffi(default = None)]
     pub date_liked: Option<WpGmtDateTime>,
     /// What the user says about themselves. `None` when it's empty.
-    #[serde(deserialize_with = "deserialize_optional_text")]
+    #[serde(deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub bio: Option<String>,
     /// The address of the user's main site. `None` unless [`ReaderLiker::site_visible`] is true.
-    #[serde(deserialize_with = "deserialize_optional_text")]
+    #[serde(deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub primary_blog: Option<String>,
     /// The user's preferred site. Some users have none.
@@ -147,17 +148,20 @@ pub struct ReaderLiker {
     pub name: String,
     /// `None` when it's empty. Can carry character references such as `&amp;`. Decode it with
     /// `decode_html_entities` to show it as text.
-    #[serde(deserialize_with = "deserialize_optional_text")]
+    #[serde(deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub first_name: Option<String>,
     /// `None` when it's empty. Can carry character references such as `&amp;`. Decode it with
     /// `decode_html_entities` to show it as text.
-    #[serde(deserialize_with = "deserialize_optional_text")]
+    #[serde(deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub last_name: Option<String>,
     pub nice_name: String,
     /// The user's website, as they gave it. `None` when it's empty.
-    #[serde(rename = "URL", deserialize_with = "deserialize_optional_text")]
+    #[serde(
+        rename = "URL",
+        deserialize_with = "deserialize_non_empty_string_or_none"
+    )]
     #[uniffi(default = None)]
     pub url: Option<String>,
     #[serde(rename = "avatar_URL")]

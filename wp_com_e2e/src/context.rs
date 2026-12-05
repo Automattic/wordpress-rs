@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use integration_test_credentials::WpComTestCredentials;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use wp_api::{
@@ -18,6 +18,24 @@ pub struct TestContext {
     pub site_id: WpComSiteId,
     pub token: String,
     pub runtime: Runtime,
+    pub locks: AccountLocks,
+}
+
+/// Account state that some trials change and then restore, while others read it and expect exact
+/// values. CI runs all trials at once, so a trial that changes some state holds its lock for
+/// writing for the whole trial, and a trial whose checks that change would break holds it for
+/// reading. A trial that needs several locks takes them at its start, in the order of these
+/// fields, so no two trials wait on each other.
+#[derive(Default)]
+pub struct AccountLocks {
+    /// The sites the account follows, which make up the Following stream.
+    pub follows: RwLock<()>,
+}
+
+/// Locks account state for a trial that reads it and expects it not to change. A lock left
+/// poisoned by a trial that panicked says nothing about the next trial, so it's taken anyway.
+pub fn reading(lock: &RwLock<()>) -> RwLockReadGuard<'_, ()> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Debug)]
@@ -72,6 +90,7 @@ impl TestContext {
             site_id: WpComSiteId(site_id),
             token,
             runtime,
+            locks: AccountLocks::default(),
         }
     }
 }
