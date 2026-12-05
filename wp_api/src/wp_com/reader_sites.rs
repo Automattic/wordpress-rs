@@ -463,9 +463,9 @@ impl_as_query_value_from_to_string!(ReaderFeedSearchSort);
 /// A search pages two ways, depending on [`Self::sort`]:
 ///
 /// - By relevance, with [`Self::offset`]: pass the page's
-///   [`ReaderFeedSearchResponse::next_offset`]. The API ignores a `page_handle`.
+///   `next_offset` of a [`ReaderFeedSearchResponse::Search`]. The API ignores a `page_handle`.
 /// - By last update, with [`Self::page_handle`]: pass the page's
-///   [`ReaderFeedSearchResponse::next_page_handle`], and the same `sort`.
+///   `next_page_handle`, and the same `sort`.
 ///
 /// Either way, stop when the page has neither, or has no results. Only the first 200 results of a
 /// search can be reached by offset.
@@ -494,7 +494,7 @@ pub struct ReaderFeedSearchParams {
     /// The order of the results. The API's default is [`ReaderFeedSearchSort::Relevance`].
     #[uniffi(default = None)]
     pub sort: Option<ReaderFeedSearchSort>,
-    /// The previous page's [`ReaderFeedSearchResponse::next_page_handle`], when sorting by
+    /// The previous page's `next_page_handle`, when sorting by
     /// [`ReaderFeedSearchSort::LastUpdated`].
     #[uniffi(default = None)]
     pub page_handle: Option<String>,
@@ -502,46 +502,58 @@ pub struct ReaderFeedSearchParams {
     /// doesn't know still returns results.
     #[uniffi(default = None)]
     pub algorithm: Option<String>,
-    /// Extra data to include, comma-separated: `site` sends each result's
-    /// [`ReaderFeedSearchResult::site`] and `feed` its [`ReaderFeedSearchResult::feed`].
+    /// Extra data to include, comma-separated: `site` fills in each result's `site`, and `feed`
+    /// its `feed`.
     #[uniffi(default = None)]
     pub meta: Option<String>,
 }
 
-/// A page of a search for sites and feeds, or the feeds found at an address.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(from = "RawReaderFeedSearchResponse")]
-pub struct ReaderFeedSearchResponse {
-    /// The results, without any in [`Self::unreadable_feeds`]. Empty for a search that finds
-    /// nothing.
-    pub feeds: Vec<ReaderFeedSearchResult>,
-    /// Why each result that couldn't be read couldn't be. Almost always empty.
-    #[uniffi(default = [])]
-    pub unreadable_feeds: Vec<String>,
-    /// How many results the search has. `None` for a lookup by address.
-    #[uniffi(default = None)]
-    pub total: Option<u64>,
-    /// The algorithm that searched. `None` for a lookup by address.
-    #[uniffi(default = None)]
-    pub algorithm: Option<String>,
-    /// Pass it as `offset` for the next page of a search sorted by relevance. `None` when there's
-    /// no next page, and when the next page is asked for with [`Self::next_page_handle`].
-    ///
-    /// The API sends one after a page that used up the results, so the next page can be empty.
-    #[uniffi(default = None)]
-    pub next_offset: Option<u32>,
-    /// Pass it as `page_handle` for the next page of a search sorted by last update. `None` when
-    /// there's no next page, and when the next page is asked for with [`Self::next_offset`].
-    #[uniffi(default = None)]
-    pub next_page_handle: Option<String>,
+/// The answer to a search for sites and feeds, or to a lookup of the feeds at an address.
+///
+/// Which one comes back depends on the answer, not only on what was asked: a [`ReaderFeedSearchParams::q`]
+/// that looks like an address, such as `example.com`, is looked up as one, and when that finds
+/// feeds the answer is a [`Self::Lookup`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(try_from = "RawReaderFeedSearchResponse")]
+pub enum ReaderFeedSearchResponse {
+    /// A page of a search for some text.
+    Search {
+        /// The results, without any in `unreadable_results`. Empty for a search that finds
+        /// nothing.
+        results: Vec<ReaderFeedSearchResult>,
+        /// Why each result that couldn't be read couldn't be. Almost always empty.
+        unreadable_results: Vec<String>,
+        /// How many results the search has.
+        total: u64,
+        /// The algorithm that searched.
+        algorithm: String,
+        /// Pass it as `offset` for the next page of a search sorted by relevance. `None` when
+        /// there's no next page, and when the next page is asked for with `next_page_handle`.
+        ///
+        /// The API sends one after a page that used up the results, so the next page can be
+        /// empty.
+        next_offset: Option<u32>,
+        /// Pass it as `page_handle` for the next page of a search sorted by last update. `None`
+        /// when there's no next page, and when the next page is asked for with `next_offset`.
+        next_page_handle: Option<String>,
+    },
+    /// The feeds found at an address. It has no next page.
+    Lookup {
+        /// The feeds, without any in `unreadable_feeds`.
+        feeds: Vec<ReaderFeedLookupResult>,
+        /// Why each feed that couldn't be read couldn't be. Almost always empty.
+        unreadable_feeds: Vec<String>,
+    },
 }
 
+/// A search answers with a total and the algorithm it used, and a lookup with neither. `feeds` is
+/// read once that's known, as one kind of result or the other.
 #[derive(Deserialize)]
 struct RawReaderFeedSearchResponse {
-    feeds: LenientVec<ReaderFeedSearchResult>,
+    feeds: Box<serde_json::value::RawValue>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]
     total: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default)]
     algorithm: Option<String>,
     /// A query string. Sorted by relevance it holds the next `offset`, as
     /// `offset=10&algorithm=...`. Sorted by last update it's a handle to send back whole, as
@@ -550,59 +562,76 @@ struct RawReaderFeedSearchResponse {
     next_page: Option<String>,
 }
 
-impl From<RawReaderFeedSearchResponse> for ReaderFeedSearchResponse {
-    fn from(raw: RawReaderFeedSearchResponse) -> Self {
-        let next_offset = raw.next_page.as_deref().and_then(|next_page| {
-            url::form_urlencoded::parse(next_page.as_bytes())
-                .find(|(name, _)| name == "offset")
-                .and_then(|(_, offset)| offset.parse().ok())
-        });
-        Self {
-            unreadable_feeds: raw
-                .feeds
-                .invalid
-                .into_iter()
-                .map(|result| result.error.to_string())
-                .collect(),
-            feeds: raw.feeds.valid,
-            total: raw.total,
-            algorithm: raw.algorithm,
-            next_offset,
-            next_page_handle: raw.next_page.filter(|_| next_offset.is_none()),
+fn unreadable<T>(list: LenientVec<T>) -> (Vec<T>, Vec<String>) {
+    let errors = list
+        .invalid
+        .into_iter()
+        .map(|item| item.error.to_string())
+        .collect();
+    (list.valid, errors)
+}
+
+impl TryFrom<RawReaderFeedSearchResponse> for ReaderFeedSearchResponse {
+    type Error = String;
+
+    fn try_from(raw: RawReaderFeedSearchResponse) -> Result<Self, Self::Error> {
+        let feeds = raw.feeds.get();
+        match (raw.total, raw.algorithm) {
+            (Some(total), Some(algorithm)) => {
+                let next_offset = raw.next_page.as_deref().and_then(|next_page| {
+                    url::form_urlencoded::parse(next_page.as_bytes())
+                        .find(|(name, _)| name == "offset")
+                        .and_then(|(_, offset)| offset.parse().ok())
+                });
+                let (results, unreadable_results) =
+                    unreadable(serde_json::from_str(feeds).map_err(|e| e.to_string())?);
+                Ok(Self::Search {
+                    results,
+                    unreadable_results,
+                    total,
+                    algorithm,
+                    next_offset,
+                    next_page_handle: raw.next_page.filter(|_| next_offset.is_none()),
+                })
+            }
+            (None, None) => {
+                let (feeds, unreadable_feeds) =
+                    unreadable(serde_json::from_str(feeds).map_err(|e| e.to_string())?);
+                Ok(Self::Lookup {
+                    feeds,
+                    unreadable_feeds,
+                })
+            }
+            _ => Err("A search answer needs both `total` and `algorithm`".to_string()),
         }
     }
 }
 
-/// A site or feed a search found.
-///
-/// A search by text and a lookup by address send different fields. A lookup sends only
-/// [`Self::feed_id`] and [`Self::subscribe_url`]: ask for `meta=feed` to get the rest, including
-/// the feed's site, from [`Self::feed`].
+/// A site or feed a search for some text found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderFeedSearchResult")]
 pub struct ReaderFeedSearchResult {
-    /// `None` when the API leaves it out, which it does for some sites, more often in a search by
-    /// last update. The site can still have a feed: `meta=site` sends it as the
-    /// [`ReaderSite::feed_id`] of [`Self::site`].
-    #[uniffi(default = None)]
-    pub feed_id: Option<ReaderFeedId>,
-    /// The WordPress.com or Jetpack site the result is, or the feed belongs to. `None` when it
-    /// belongs to no site, and for a lookup by address, which leaves it out.
-    #[uniffi(default = None)]
-    pub site_id: Option<WpComSiteId>,
+    /// The address of the site the result is, or the feed is for.
+    pub url: String,
+    /// The address to follow the result by.
+    pub subscribe_url: String,
+    /// `None` when the API has no title for it.
     #[uniffi(default = None)]
     pub title: Option<String>,
-    #[uniffi(default = None)]
-    pub url: Option<String>,
-    /// The address to follow the result by.
-    #[uniffi(default = None)]
-    pub subscribe_url: Option<String>,
-    #[uniffi(default = None)]
-    pub subscribers_count: Option<u64>,
     /// The analytics context of where the result was shown, as raw JSON, to send back with
     /// events.
+    pub railcar: String,
+    /// The result's feed. `None` for a site the API found no feed for, which happens more often
+    /// in a search by last update. `meta=site` can still send the site's
+    /// [`ReaderSite::feed_id`] in [`Self::site`].
     #[uniffi(default = None)]
-    pub railcar: Option<String>,
+    pub feed_id: Option<ReaderFeedId>,
+    /// The WordPress.com or Jetpack site the result is. `None` when the API leaves it out.
+    #[uniffi(default = None)]
+    pub site_id: Option<WpComSiteId>,
+    /// `None` for a site the API found no feed for.
+    #[uniffi(default = None)]
+    pub subscribers_count: Option<u64>,
     /// The result's site, when asked for with `meta=site` and the result has one the user can
     /// read.
     #[uniffi(default = None)]
@@ -612,9 +641,35 @@ pub struct ReaderFeedSearchResult {
     pub feed: Option<ReaderFeed>,
 }
 
-/// The API sends `feed_ID` as a number in a search and as a string in a lookup by address.
+/// A feed found at an address. Ask for `meta=feed` to get the feed's details, including its
+/// site, in [`Self::feed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(from = "RawReaderFeedLookupResult")]
+pub struct ReaderFeedLookupResult {
+    /// The feed. `None` when the API sends an empty one, which it does for a feed it hasn't
+    /// stored yet.
+    #[uniffi(default = None)]
+    pub feed_id: Option<ReaderFeedId>,
+    /// The address to follow the feed by.
+    pub subscribe_url: String,
+    /// The feed's site, when asked for with `meta=site` and the feed has one the user can read.
+    #[uniffi(default = None)]
+    pub site: Option<ReaderSite>,
+    /// The feed's details, when asked for with `meta=feed`.
+    #[uniffi(default = None)]
+    pub feed: Option<ReaderFeed>,
+}
+
+/// The API sends `feed_ID` as a number here.
 #[derive(Deserialize)]
 struct RawReaderFeedSearchResult {
+    #[serde(rename = "URL")]
+    url: String,
+    #[serde(rename = "subscribe_URL")]
+    subscribe_url: String,
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    title: Option<String>,
+    railcar: serde_json::Value,
     #[serde(
         rename = "feed_ID",
         default,
@@ -627,24 +682,23 @@ struct RawReaderFeedSearchResult {
         deserialize_with = "deserialize_optional_nonzero_id"
     )]
     site_id: Option<WpComSiteId>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
-    title: Option<String>,
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    url: Option<String>,
-    #[serde(
-        rename = "subscribe_URL",
-        default,
-        deserialize_with = "deserialize_optional_text"
-    )]
-    subscribe_url: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]
     subscribers_count: Option<u64>,
-    #[serde(default)]
-    railcar: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_object_or_none")]
+    meta: Option<RawSearchResultMeta>,
+}
+
+/// The API sends `feed_ID` as a string here.
+#[derive(Deserialize)]
+struct RawReaderFeedLookupResult {
+    #[serde(
+        rename = "feed_ID",
+        default,
+        deserialize_with = "deserialize_optional_nonzero_id"
+    )]
+    feed_id: Option<ReaderFeedId>,
+    #[serde(rename = "subscribe_URL")]
+    subscribe_url: String,
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     meta: Option<RawSearchResultMeta>,
 }
@@ -665,21 +719,37 @@ struct RawSearchResultMetaData {
     feed: Option<ReaderFeed>,
 }
 
+impl RawSearchResultMeta {
+    fn site_and_feed(meta: Option<Self>) -> (Option<ReaderSite>, Option<ReaderFeed>) {
+        meta.and_then(|meta| meta.data)
+            .map(|data| (data.site, data.feed))
+            .unwrap_or_default()
+    }
+}
+
 impl From<RawReaderFeedSearchResult> for ReaderFeedSearchResult {
     fn from(raw: RawReaderFeedSearchResult) -> Self {
-        let data = raw.meta.and_then(|meta| meta.data);
-        let (site, feed) = data.map(|data| (data.site, data.feed)).unwrap_or_default();
+        let (site, feed) = RawSearchResultMeta::site_and_feed(raw.meta);
         Self {
-            feed_id: raw.feed_id,
-            site_id: raw.site_id,
-            title: raw.title,
             url: raw.url,
             subscribe_url: raw.subscribe_url,
+            title: raw.title,
+            railcar: raw.railcar.to_string(),
+            feed_id: raw.feed_id,
+            site_id: raw.site_id,
             subscribers_count: raw.subscribers_count,
-            railcar: raw
-                .railcar
-                .filter(|value| !value.is_null())
-                .map(|value| value.to_string()),
+            site,
+            feed,
+        }
+    }
+}
+
+impl From<RawReaderFeedLookupResult> for ReaderFeedLookupResult {
+    fn from(raw: RawReaderFeedLookupResult) -> Self {
+        let (site, feed) = RawSearchResultMeta::site_and_feed(raw.meta);
+        Self {
+            feed_id: raw.feed_id,
+            subscribe_url: raw.subscribe_url,
             site,
             feed,
         }
@@ -1027,35 +1097,52 @@ mod tests {
         assert!(serde_json::from_value::<ReaderFeed>(feed).is_err());
     }
 
+    /// A search result with the fields every one has, and this feed.
+    fn search_result_json(feed_id: serde_json::Value) -> serde_json::Value {
+        json!({
+            "URL": "https://example.com",
+            "subscribe_URL": "https://example.com/feed/",
+            "feed_ID": feed_id,
+            "title": "Example",
+            "railcar": { "fetch_algo": "reader/manage/search:0" },
+        })
+    }
+
     /// A recording of a search by text, with the results' details replaced.
     #[test]
     fn test_deserialize_feed_search() {
         let json = include_str!("../../tests/wpcom/reader_sites/feed_search.json");
         let page: ReaderFeedSearchResponse = serde_json::from_str(json).expect("the page parses");
+        let ReaderFeedSearchResponse::Search {
+            results,
+            unreadable_results,
+            total,
+            algorithm,
+            next_offset,
+            next_page_handle,
+        } = page
+        else {
+            panic!("Expected a search: {page:?}");
+        };
 
-        assert_eq!(page.total, Some(12345));
-        assert_eq!(page.algorithm.as_deref(), Some("reader/manage/search:0"));
-        assert_eq!(page.next_offset, Some(2));
-        assert_eq!(page.next_page_handle, None);
-        assert_eq!(page.feeds.len(), 2);
+        assert_eq!(total, 12345);
+        assert_eq!(algorithm, "reader/manage/search:0");
+        assert_eq!(next_offset, Some(2));
+        assert_eq!(next_page_handle, None);
+        assert!(unreadable_results.is_empty());
+        assert_eq!(results.len(), 2);
 
-        let result = &page.feeds[0];
+        let result = &results[0];
         assert_eq!(result.feed_id, Some(ReaderFeedId(3001)));
         assert_eq!(result.site_id, Some(WpComSiteId(2001)));
         assert_eq!(result.title.as_deref(), Some("Example Site 1"));
-        assert_eq!(
-            result.url.as_deref(),
-            Some("https://example1.wordpress.com")
-        );
-        assert_eq!(
-            result.subscribe_url.as_deref(),
-            Some("https://example1.wordpress.com")
-        );
+        assert_eq!(result.url, "https://example1.wordpress.com");
+        assert_eq!(result.subscribe_url, "https://example1.wordpress.com");
         assert_eq!(result.subscribers_count, Some(100));
         assert_eq!(result.site, None, "Not asked for with meta=site");
         assert_eq!(result.feed, None, "Not asked for with meta=feed");
         let railcar: serde_json::Value =
-            serde_json::from_str(result.railcar.as_deref().unwrap()).unwrap();
+            serde_json::from_str(&result.railcar).expect("the railcar is JSON");
         assert_eq!(railcar["fetch_algo"], "reader/manage/search:0");
     }
 
@@ -1066,15 +1153,24 @@ mod tests {
     fn test_deserialize_feed_search_by_last_update() {
         let json = include_str!("../../tests/wpcom/reader_sites/feed_search_by_last_update.json");
         let page: ReaderFeedSearchResponse = serde_json::from_str(json).expect("the page parses");
+        let ReaderFeedSearchResponse::Search {
+            results,
+            next_offset,
+            next_page_handle,
+            ..
+        } = page
+        else {
+            panic!("Expected a search: {page:?}");
+        };
 
-        assert_eq!(page.next_offset, None);
+        assert_eq!(next_offset, None);
         assert_eq!(
-            page.next_page_handle.as_deref(),
+            next_page_handle.as_deref(),
             Some("last=1795060447&algorithm=reader/manage/search:0&blog=2003&feed=0")
         );
-        assert_eq!(page.feeds.len(), 3);
+        assert_eq!(results.len(), 3);
 
-        let without_feed_id = &page.feeds[0];
+        let without_feed_id = &results[0];
         assert_eq!(without_feed_id.feed_id, None);
         assert_eq!(without_feed_id.site_id, Some(WpComSiteId(2001)));
         assert_eq!(without_feed_id.subscribers_count, None);
@@ -1087,11 +1183,11 @@ mod tests {
             "The site has a feed all the same"
         );
 
-        let unreadable_site = &page.feeds[1];
+        let unreadable_site = &results[1];
         assert_eq!(unreadable_site.site_id, Some(WpComSiteId(2002)));
         assert_eq!(unreadable_site.site, None, "An error was sent in its place");
 
-        let whole = &page.feeds[2];
+        let whole = &results[2];
         assert_eq!(whole.feed_id, Some(ReaderFeedId(3003)));
         let site = whole.site.as_ref().expect("its site was sent");
         let feed = whole.feed.as_ref().expect("its feed was sent");
@@ -1105,24 +1201,35 @@ mod tests {
     fn test_deserialize_feed_lookup_by_address() {
         let json = include_str!("../../tests/wpcom/reader_sites/feed_lookup_by_address.json");
         let page: ReaderFeedSearchResponse = serde_json::from_str(json).expect("the page parses");
+        let ReaderFeedSearchResponse::Lookup {
+            feeds,
+            unreadable_feeds,
+        } = page
+        else {
+            panic!("Expected a lookup: {page:?}");
+        };
 
-        assert_eq!(page.total, None);
-        assert_eq!(page.algorithm, None);
-        assert_eq!(page.next_offset, None);
-        assert_eq!(page.next_page_handle, None);
-        let feed_ids: Vec<_> = page.feeds.iter().map(|result| result.feed_id).collect();
+        assert!(unreadable_feeds.is_empty());
+        let feed_ids: Vec<_> = feeds.iter().map(|result| result.feed_id).collect();
         assert_eq!(
             feed_ids,
             [Some(ReaderFeedId(3001)), Some(ReaderFeedId(3002))]
         );
-        let first = &page.feeds[0];
-        assert_eq!(
-            first.subscribe_url.as_deref(),
-            Some("https://example.com/atom.xml")
-        );
-        assert_eq!(first.site_id, None);
-        assert_eq!(first.title, None);
-        assert_eq!(first.railcar, None);
+        assert_eq!(feeds[0].subscribe_url, "https://example.com/atom.xml");
+        assert_eq!(feeds[0].feed, None, "Not asked for with meta=feed");
+    }
+
+    /// A lookup sends an empty `feed_ID` for a feed it hasn't stored yet.
+    #[test]
+    fn test_a_lookup_of_a_feed_without_an_id() {
+        let page: ReaderFeedSearchResponse = serde_json::from_value(json!({
+            "feeds": [{ "subscribe_URL": "https://example.com/feed/", "feed_ID": "" }],
+        }))
+        .expect("the page parses");
+        let ReaderFeedSearchResponse::Lookup { feeds, .. } = page else {
+            panic!("Expected a lookup: {page:?}");
+        };
+        assert_eq!(feeds[0].feed_id, None);
     }
 
     /// What the API sends for a search that finds nothing: no `next_page`.
@@ -1134,10 +1241,17 @@ mod tests {
             "algorithm": "reader/manage/search:0",
         }))
         .expect("the page parses");
-        assert!(page.feeds.is_empty());
-        assert_eq!(page.total, Some(0));
-        assert_eq!(page.next_offset, None);
-        assert_eq!(page.next_page_handle, None);
+        assert_eq!(
+            page,
+            ReaderFeedSearchResponse::Search {
+                results: vec![],
+                unreadable_results: vec![],
+                total: 0,
+                algorithm: "reader/manage/search:0".to_string(),
+                next_offset: None,
+                next_page_handle: None,
+            }
+        );
     }
 
     #[rstest]
@@ -1149,34 +1263,59 @@ mod tests {
     )]
     fn test_next_page(
         #[case] next_page: &str,
-        #[case] next_offset: Option<u32>,
-        #[case] next_page_handle: Option<&str>,
+        #[case] expected_offset: Option<u32>,
+        #[case] expected_handle: Option<&str>,
     ) {
-        let page: ReaderFeedSearchResponse =
-            serde_json::from_value(json!({ "feeds": [], "next_page": next_page })).unwrap();
-        assert_eq!(page.next_offset, next_offset);
-        assert_eq!(page.next_page_handle.as_deref(), next_page_handle);
+        let page: ReaderFeedSearchResponse = serde_json::from_value(json!({
+            "feeds": [],
+            "total": 100,
+            "algorithm": "reader/manage/search:0",
+            "next_page": next_page,
+        }))
+        .expect("the page parses");
+        let ReaderFeedSearchResponse::Search {
+            next_offset,
+            next_page_handle,
+            ..
+        } = page
+        else {
+            panic!("Expected a search: {page:?}");
+        };
+        assert_eq!(next_offset, expected_offset);
+        assert_eq!(next_page_handle.as_deref(), expected_handle);
     }
 
-    /// One result that can't be read doesn't fail the page: it's listed in `unreadable_feeds`.
+    /// One result that can't be read doesn't fail the page: it's listed in `unreadable_results`.
     #[test]
     fn test_a_search_keeps_its_results_when_one_cannot_be_read() {
         let page: ReaderFeedSearchResponse = serde_json::from_value(json!({
-            "feeds": [{ "feed_ID": 3001 }, "not a result", { "feed_ID": "3002" }],
+            "feeds": [search_result_json(json!(3001)), "not a result", search_result_json(json!("3002"))],
+            "total": 3,
+            "algorithm": "reader/manage/search:0",
         }))
         .expect("the page parses");
-        let feed_ids: Vec<_> = page.feeds.iter().map(|result| result.feed_id).collect();
+        let ReaderFeedSearchResponse::Search {
+            results,
+            unreadable_results,
+            ..
+        } = page
+        else {
+            panic!("Expected a search: {page:?}");
+        };
+        let feed_ids: Vec<_> = results.iter().map(|result| result.feed_id).collect();
         assert_eq!(
             feed_ids,
             [Some(ReaderFeedId(3001)), Some(ReaderFeedId(3002))]
         );
-        assert_eq!(page.unreadable_feeds.len(), 1);
+        assert_eq!(unreadable_results.len(), 1);
     }
 
     #[rstest]
     #[case::left_out(json!({}))]
     #[case::null(json!({ "feeds": null }))]
-    fn test_a_page_without_its_results_is_an_error(#[case] page: serde_json::Value) {
+    #[case::null_with_a_total(json!({ "feeds": null, "total": 0, "algorithm": "a" }))]
+    #[case::a_total_without_an_algorithm(json!({ "feeds": [], "total": 0 }))]
+    fn test_an_answer_without_its_results_is_an_error(#[case] page: serde_json::Value) {
         assert!(serde_json::from_value::<ReaderFeedSearchResponse>(page).is_err());
     }
 }
