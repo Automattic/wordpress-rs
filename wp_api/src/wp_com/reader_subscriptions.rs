@@ -382,8 +382,8 @@ pub struct ReaderFollowUrlResponse {
     /// when the address wasn't followed: [`Self::info`] then says why.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// The subscription. `None` when the address wasn't followed, and can be `None` after a follow
-    /// too, when the API doesn't find the subscription it made.
+    /// The subscription. `None` when the address wasn't followed, and sometimes after a follow, when
+    /// the API doesn't find the subscription it made.
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
     pub subscription: Option<ReaderFollowedSubscription>,

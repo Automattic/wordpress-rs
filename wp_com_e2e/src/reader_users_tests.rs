@@ -72,8 +72,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // A user's login is `5`. Asked for by ID, 5 is user 5, or no one if user 5
-                    // isn't there, but never the user whose login is `5`.
+                    // A user's login is `5`. Asked for by ID, 5 finds user 5, or no one if there's
+                    // no user 5, but never the user whose login is `5`.
                     let asked_for = WpComUserId(5);
                     let result = ctx.client.reader_users().profile_by_id(&asked_for).await;
                     match result {
