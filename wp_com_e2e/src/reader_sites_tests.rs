@@ -484,5 +484,37 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 })
             }
         }),
+        Trial::test("reader_sites::search_feeds_for_text_that_is_an_address", {
+            let ctx = Arc::clone(&ctx);
+            move || {
+                ctx.runtime.block_on(async {
+                    // Text that looks like an address is looked up as one, and when that finds
+                    // feeds, the answer is a lookup rather than a search.
+                    let params = ReaderFeedSearchParams {
+                        q: Some(SITE_DOMAIN.to_string()),
+                        meta: Some("feed".to_string()),
+                        ..Default::default()
+                    };
+                    let feeds = lookup_feeds(
+                        signed_out_client(&ctx)
+                            .reader_sites()
+                            .search_feeds(&params)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .data,
+                    )?;
+                    let finds_the_site = feeds.iter().any(|result| {
+                        result
+                            .feed
+                            .as_ref()
+                            .is_some_and(|feed| feed.site_id == Some(SITE))
+                    });
+                    if !finds_the_site {
+                        return Err("The site's address should find a feed of the site".into());
+                    }
+                    Ok(())
+                })
+            }
+        }),
     ]
 }
