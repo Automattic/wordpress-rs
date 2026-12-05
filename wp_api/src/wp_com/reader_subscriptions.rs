@@ -209,12 +209,12 @@ pub struct ReaderSubscription {
     pub is_owner: bool,
     /// Whether it's an RSS feed rather than a site.
     pub is_rss: bool,
-    /// Whether the site is a P2. The API sends `null` when it doesn't know.
+    /// Whether the site is a P2. `None` when the API sends `null` for it.
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     #[uniffi(default = None)]
     pub is_wpforteams_site: Option<bool>,
-    /// Whether the user pays for the subscription. The API sends `null` when it doesn't know, and
-    /// `false` for every subscription seen.
+    /// Whether the user pays for the subscription. `None` when the API sends `null` for it.
+    /// `false` for every subscription seen that had a value.
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     #[uniffi(default = None)]
     pub is_paid_subscription: Option<bool>,
