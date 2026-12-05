@@ -39,7 +39,7 @@ pub struct ReaderSiteParams {
     /// Without it the site arrives with every field, which for a site the user can manage is
     /// about 75 kB.
     ///
-    /// `ID` has to be among them, or the request fails.
+    /// Keep `ID` among them: a [`ReaderSite`] can't be read without it.
     #[uniffi(default = None)]
     pub fields: Option<String>,
     /// Which of the site's options to return, comma-separated, such as

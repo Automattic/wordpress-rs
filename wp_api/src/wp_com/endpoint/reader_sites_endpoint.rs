@@ -21,8 +21,8 @@ enum ReaderSitesRequest {
     #[get(url = "/read/sites/<wp_com_site_identifier>", params = &ReaderSiteParams, output = ReaderSite)]
     Site,
     // A feed's Reader info. Answers signed out for a public feed, with nothing about the user. A
-    // feed that isn't there is a 404 `no_such_feed`, and the feed of a private site the user
-    // can't read a 403 `unauthorized`.
+    // feed that isn't there is a 404 `no_such_feed`, the feed of a deleted WordPress.com site a 410
+    // `feed_gone`, and the feed of a private site the user can't read a 403 `unauthorized`.
     #[get(url = "/read/feed/<reader_feed_id>", output = ReaderFeed)]
     Feed,
     // Searches sites and feeds for some text, or finds the feeds at an address. Answers signed

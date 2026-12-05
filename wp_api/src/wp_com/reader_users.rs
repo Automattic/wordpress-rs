@@ -164,9 +164,8 @@ pub struct ReaderUserSuggestionsParams {
     /// The site by its domain, instead of `site_id`, which it overrides.
     #[uniffi(default = None)]
     pub site: Option<String>,
-    /// Only the people whose login or name matches it: on the WordPress.com Blog, `j` left 30 of
-    /// its 175 and `ja` left 4, not all of them starting with it. Without it, all of them. Both
-    /// WordPress apps fetch them all and filter as the reader types.
+    /// Only the people whose login or display name contains it, in the same case. Without it, all
+    /// of them. Both WordPress apps fetch them all and filter as the reader types.
     #[uniffi(default = None)]
     pub filter: Option<String>,
     /// The size of the avatars in [`ReaderUserSuggestion::image_url`], in pixels: 96 by default,
@@ -183,7 +182,7 @@ pub struct ReaderUserSuggestionsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderUserSuggestionsResponse")]
 pub struct ReaderUserSuggestionsResponse {
-    /// Ordered as the server sent them, without any in [`Self::unreadable_suggestions`].
+    /// Sorted by display name, ignoring case, without any in [`Self::unreadable_suggestions`].
     pub suggestions: Vec<ReaderUserSuggestion>,
     /// Why each suggestion that couldn't be read couldn't be. Almost always empty.
     #[uniffi(default = [])]
@@ -192,13 +191,12 @@ pub struct ReaderUserSuggestionsResponse {
 
 #[derive(Deserialize)]
 struct RawReaderUserSuggestionsResponse {
-    #[serde(default)]
-    suggestions: Option<LenientVec<ReaderUserSuggestion>>,
+    suggestions: LenientVec<ReaderUserSuggestion>,
 }
 
 impl From<RawReaderUserSuggestionsResponse> for ReaderUserSuggestionsResponse {
     fn from(raw: RawReaderUserSuggestionsResponse) -> Self {
-        let suggestions = raw.suggestions.unwrap_or_default();
+        let suggestions = raw.suggestions;
         Self {
             unreadable_suggestions: suggestions
                 .invalid
@@ -324,6 +322,13 @@ mod tests {
         assert_eq!(mixed.suggestions[0].display_name, None);
         assert!(mixed.suggestions[0].source.is_empty());
         assert_eq!(mixed.unreadable_suggestions.len(), 1);
+    }
+
+    #[rstest]
+    #[case::left_out(json!({}))]
+    #[case::null(json!({ "suggestions": null }))]
+    fn test_an_answer_without_its_suggestions_is_an_error(#[case] answer: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderUserSuggestionsResponse>(answer).is_err());
     }
 
     #[test]
