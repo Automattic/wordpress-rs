@@ -331,7 +331,10 @@ pub struct ReaderFeed {
     /// When the feed was last fetched.
     #[uniffi(default = None)]
     pub last_checked: Option<WpGmtDateTime>,
-    pub marked_for_refresh: bool,
+    /// Whether the feed is waiting to be fetched again. `None` when the API sends an error in its
+    /// place, which it does when it can't find the feed by its address.
+    #[uniffi(default = None)]
+    pub marked_for_refresh: Option<bool>,
     /// When the feed is next fetched. Most feeds have none.
     #[uniffi(default = None)]
     pub next_refresh_time: Option<WpGmtDateTime>,
@@ -396,8 +399,8 @@ struct RawReaderFeed {
     last_update: Option<WpGmtDateTime>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     last_checked: Option<WpGmtDateTime>,
-    #[serde(deserialize_with = "wp_serde_helper::deserialize_bool_or_int")]
-    marked_for_refresh: bool,
+    #[serde(deserialize_with = "deserialize_bool_unless_error")]
+    marked_for_refresh: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     next_refresh_time: Option<WpGmtDateTime>,
     is_following: bool,
@@ -821,6 +824,21 @@ where
     }
 }
 
+/// A flag the API always sends, as a bool, or as the error it sends in its place, an object with
+/// `errors` and `error_data`, which reads as `None`. Anything else is an error.
+fn deserialize_bool_unless_error<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Bool(value) => Ok(Some(value)),
+        serde_json::Value::Object(object) if object.contains_key("errors") => Ok(None),
+        other => Err(serde::de::Error::custom(format!(
+            "expected a bool or an error, got {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1029,7 +1047,7 @@ mod tests {
             Some("2026-11-18T00:00:00Z".parse().expect("a date"))
         );
         assert!(feed.last_checked.is_some());
-        assert!(!feed.marked_for_refresh);
+        assert_eq!(feed.marked_for_refresh, Some(false));
         assert_eq!(feed.next_refresh_time, None);
     }
 
@@ -1098,6 +1116,17 @@ mod tests {
         let feed: ReaderFeed = serde_json::from_value(feed_json(json!({ "blog_ID": blog_id })))
             .expect("the feed parses");
         assert_eq!(feed.site_id, None);
+    }
+
+    /// The API can send an error where `marked_for_refresh` goes.
+    #[rstest]
+    #[case::true_(json!(true), Some(true))]
+    #[case::an_error(json!({ "errors": { "no_such_feed": ["No feed"] }, "error_data": [] }), None)]
+    fn test_marked_for_refresh(#[case] sent: serde_json::Value, #[case] expected: Option<bool>) {
+        let feed: ReaderFeed =
+            serde_json::from_value(feed_json(json!({ "marked_for_refresh": sent })))
+                .expect("the feed parses");
+        assert_eq!(feed.marked_for_refresh, expected);
     }
 
     /// The API always sends these, so a feed without one can't be read.
