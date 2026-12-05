@@ -17,16 +17,16 @@ use crate::{
     url_query::{
         AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
     },
-    wp_com::{
-        WpComSiteId,
-        reader_saved::{ReaderFeedId, deserialize_optional_text},
-        reader_sites::deserialize_optional_nonzero_id,
-    },
+    wp_com::{WpComSiteId, reader_saved::ReaderFeedId},
     wp_content_u64_id,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::{LenientVec, deserialize_bool_or_int, deserialize_optional_bool_or_int};
+use wp_serde_helper::{
+    LenientVec, deserialize_bool_or_int, deserialize_non_empty_string_or_none,
+    deserialize_nonzero_u64_or_string_or_none_as_t, deserialize_object_or_none,
+    deserialize_optional_bool_or_int,
+};
 
 wp_content_u64_id!(ReaderSubscriptionId);
 
@@ -159,7 +159,7 @@ struct SubscriptionIdOnly {
     #[serde(
         rename = "ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     id: Option<ReaderSubscriptionId>,
 }
@@ -193,7 +193,7 @@ pub struct ReaderSubscription {
     #[serde(
         rename = "blog_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub blog_id: Option<WpComSiteId>,
@@ -201,7 +201,7 @@ pub struct ReaderSubscription {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
@@ -215,7 +215,7 @@ pub struct ReaderSubscription {
     /// The site's or feed's name, as plain text. Can be empty.
     pub name: String,
     /// The address of the site's icon, or of the feed's image. `None` when there's neither.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub site_icon: Option<String>,
     /// When the user subscribed.
@@ -267,7 +267,7 @@ pub struct ReaderFollowedSubscription {
     #[serde(
         rename = "blog_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub blog_id: Option<WpComSiteId>,
@@ -275,7 +275,7 @@ pub struct ReaderFollowedSubscription {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
@@ -390,7 +390,7 @@ pub struct ReaderFollowUrlResponse {
     /// `already_subscribed`, with [`Self::subscribed`] `true`, when the user already followed the
     /// address. Otherwise why the address wasn't followed, such as `invalid_feed` for one with no
     /// feed, like a host that doesn't exist. `None` for a new follow.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub info: Option<String>,
 }
@@ -433,7 +433,7 @@ pub struct ReaderUnfollowUrlResponse {
     /// `are_not_subscribed` when the user didn't follow the address, and [`Self::subscribed`] is
     /// `false`. Otherwise the error the unfollow failed with, and `subscribed` is `true`. `None`
     /// when the unfollow went through, and when it failed without an error.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub info: Option<String>,
 }
@@ -549,20 +549,6 @@ pub struct ReaderNotificationSubscriptionResponse {
     pub success: bool,
 }
 
-/// An object, or `None` for `null`, `false`, or an empty list, which PHP sends for an empty object.
-pub(crate) fn deserialize_object_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    match Option::<serde_json::Value>::deserialize(deserializer)? {
-        Some(value @ serde_json::Value::Object(_)) => serde_json::from_value(value)
-            .map(Some)
-            .map_err(serde::de::Error::custom),
-        _ => Ok(None),
-    }
-}
-
 fn deserialize_optional_frequency<'de, D>(
     deserializer: D,
 ) -> Result<Option<ReaderSubscriptionEmailFrequency>, D::Error>
@@ -570,11 +556,13 @@ where
     D: Deserializer<'de>,
 {
     Ok(
-        deserialize_optional_text(deserializer)?.map(|frequency| match frequency.as_str() {
-            "instantly" => ReaderSubscriptionEmailFrequency::Instantly,
-            "daily" => ReaderSubscriptionEmailFrequency::Daily,
-            "weekly" => ReaderSubscriptionEmailFrequency::Weekly,
-            _ => ReaderSubscriptionEmailFrequency::Other(frequency),
+        deserialize_non_empty_string_or_none(deserializer)?.map(|frequency| {
+            match frequency.as_str() {
+                "instantly" => ReaderSubscriptionEmailFrequency::Instantly,
+                "daily" => ReaderSubscriptionEmailFrequency::Daily,
+                "weekly" => ReaderSubscriptionEmailFrequency::Weekly,
+                _ => ReaderSubscriptionEmailFrequency::Other(frequency),
+            }
         }),
     )
 }
@@ -771,7 +759,6 @@ mod tests {
     #[case::zero_string(json!("0"), None)]
     #[case::false_(json!(false), None)]
     #[case::empty(json!(""), None)]
-    #[case::negative(json!(-1), None)]
     fn test_site_and_feed_ids_that_vary_in_shape(
         #[case] sent: serde_json::Value,
         #[case] expected: Option<u64>,

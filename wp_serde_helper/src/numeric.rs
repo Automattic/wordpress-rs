@@ -411,11 +411,87 @@ impl de::Visitor<'_> for DeserializeBoolOrIntVisitor {
     }
 }
 
+/// Deserialize an optional ID the API may send as a number or a string, and as
+/// `0`, `"0"`, `""`, `false`, or `null` when there isn't one, converting it to a
+/// type that implements `From<u64>`.
+///
+/// Accepts:
+/// - `123` or `"123"` → `Some(123)`
+/// - `0`, `"0"`, `""`, `false`, or `null` → `None`
+///
+/// # Errors
+///
+/// Returns an error for `true`, negative numbers, non-numeric strings, arrays,
+/// or objects.
+pub fn deserialize_nonzero_u64_or_string_or_none_as_t<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<u64>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumberStringOrFalse {
+        Number(u64),
+        String(String),
+        Bool(bool),
+    }
+
+    let id = match Option::<NumberStringOrFalse>::deserialize(deserializer)? {
+        None | Some(NumberStringOrFalse::Bool(false)) => None,
+        Some(NumberStringOrFalse::Bool(true)) => {
+            return Err(de::Error::custom("expected an ID, got `true`"));
+        }
+        Some(NumberStringOrFalse::Number(number)) => Some(number),
+        Some(NumberStringOrFalse::String(string)) if string.is_empty() => None,
+        Some(NumberStringOrFalse::String(string)) => {
+            Some(string.parse().map_err(de::Error::custom)?)
+        }
+    };
+    Ok(id.filter(|id| *id != 0).map(T::from))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::*;
     use serde::Deserialize;
+
+    #[derive(Debug, Deserialize)]
+    struct NonzeroId {
+        #[serde(
+            default,
+            deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
+        )]
+        value: Option<u64>,
+    }
+
+    #[rstest]
+    #[case(r#"{"value": 123}"#, Some(123))]
+    #[case(r#"{"value": "123"}"#, Some(123))]
+    #[case(r#"{"value": 0}"#, None)]
+    #[case(r#"{"value": "0"}"#, None)]
+    #[case(r#"{"value": ""}"#, None)]
+    #[case(r#"{"value": false}"#, None)]
+    #[case(r#"{"value": null}"#, None)]
+    #[case(r#"{}"#, None)]
+    fn test_deserialize_nonzero_u64_or_string_or_none_as_t(
+        #[case] json: &str,
+        #[case] expected: Option<u64>,
+    ) {
+        let result: NonzeroId = serde_json::from_str(json).expect("it parses");
+        assert_eq!(result.value, expected);
+    }
+
+    #[rstest]
+    #[case(r#"{"value": true}"#)]
+    #[case(r#"{"value": -1}"#)]
+    #[case(r#"{"value": "abc"}"#)]
+    #[case(r#"{"value": {}}"#)]
+    fn test_deserialize_nonzero_u64_or_string_or_none_as_t_errors(#[case] json: &str) {
+        assert!(serde_json::from_str::<NonzeroId>(json).is_err());
+    }
 
     #[derive(Debug, Deserialize)]
     pub struct Foo {

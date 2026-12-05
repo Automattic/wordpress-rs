@@ -7,16 +7,14 @@
 use crate::url_query::{
     AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
 };
-use crate::wp_com::{
-    WpComSiteId,
-    me::WpComUserId,
-    reader_saved::{ReaderFeedId, deserialize_optional_text},
-    reader_sites::deserialize_optional_nonzero_id,
-};
+use crate::wp_com::{WpComSiteId, me::WpComUserId, reader_saved::ReaderFeedId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::LenientVec;
+use wp_serde_helper::{
+    LenientVec, deserialize_non_empty_string_or_none,
+    deserialize_nonzero_u64_or_string_or_none_as_t,
+};
 
 uniffi::custom_newtype!(WpComUserLogin, String);
 /// A WordPress.com user's login, in upper or lower case.
@@ -44,11 +42,11 @@ pub struct ReaderUserProfile {
     /// `decode_html_entities` to show it as text.
     pub display_name: String,
     /// Only sent on the signed-in user's own profile.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub first_name: Option<String>,
     /// Only sent on the signed-in user's own profile.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub last_name: Option<String>,
     /// The login as it appears in an address.
@@ -82,7 +80,7 @@ pub struct ReaderUserPrimarySite {
     #[serde(
         rename = "feed_ID",
         default,
-        deserialize_with = "deserialize_optional_nonzero_id"
+        deserialize_with = "deserialize_nonzero_u64_or_string_or_none_as_t"
     )]
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
@@ -98,7 +96,7 @@ pub struct ReaderUserPrimarySite {
     #[serde(
         rename = "avatar_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub icon_url: Option<String>,
