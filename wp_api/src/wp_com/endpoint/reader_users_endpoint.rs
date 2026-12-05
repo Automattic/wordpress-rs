@@ -23,6 +23,8 @@ enum ReaderUsersRequest {
     #[get(url = "/users/<wp_com_user_id>", output = ReaderUserProfile)]
     ProfileById,
     // A user's public profile, by login, in upper or lower case. Needs a signed-in user, as by ID.
+    // Text that is no user's login is looked up as an ID, and a login of `1` is refused with a 404
+    // `unknown_user`, as user 1 is.
     #[get(url = "/users/<wp_com_user_login>", output = ReaderUserProfile)]
     ProfileByLogin,
     // The people of a site to suggest when a reader types `@` in a comment, as both WordPress apps
