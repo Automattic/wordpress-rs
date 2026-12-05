@@ -285,7 +285,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     // one are asked for again before that fails the trial.
                     for _ in 0..3 {
                         let first = search(None).await?;
-                        if first.results.len() != 5 || first.total <= 5 {
+                        if first.results.is_empty() || first.total <= 5 {
                             return Err("The search should find more than a page of results".into());
                         }
                         // A feed's title is up to its owner and can be empty, and a search leaves

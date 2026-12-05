@@ -25,9 +25,9 @@ enum ReaderSubscriptionsRequest {
     // Follows a WordPress.com or Jetpack site, by its ID, and answers as an unfollow does. For a
     // site the user follows already it's a 400 `already_subscribed`.
     //
-    // A follow the API's spam check refuses is a 400 `follow_failed` with an empty message. When
-    // this was first tried, the API refused every follow that way, and a day later it took them,
-    // with nothing changed on this side.
+    // The API can refuse a follow with a 400 `follow_failed` and an empty message. When this was
+    // first tried, it refused every follow that way, and a day later it took them, with nothing
+    // changed on this side.
     //
     // The API takes a `source`, which says where the follow came from: the apps add
     // `?source=android` or `?source=ios` to the address. It also reads one from the body, but

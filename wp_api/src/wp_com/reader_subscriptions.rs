@@ -64,7 +64,8 @@ pub struct ReaderSubscriptionsParams {
     pub meta: Option<String>,
 }
 
-/// A page of the user's subscriptions, newest subscription first.
+/// A page of the user's subscriptions, newest subscription first, except for an account with more
+/// than 5,000, whose subscriptions come in no set order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderSubscriptionsResponse")]
 pub struct ReaderSubscriptionsResponse {
@@ -228,10 +229,10 @@ pub struct ReaderSubscription {
     /// How many of its posts the user hasn't seen.
     #[serde(deserialize_with = "wp_serde_helper::deserialize_u64_or_string")]
     pub unseen_count: u64,
-    /// `1` for an Automattic site, including its P2s, and `0` for a site in no organization.
+    /// `1` for an Automattic P2, `2` for any other P2, else `0`.
     pub organization_id: u64,
-    /// What the API calls the user owning the site. It's set for an Automattician's P2s too, so
-    /// it isn't only the site's owner.
+    /// What the API calls the user owning the site. It's `true` for any site the user belongs to,
+    /// not only the ones they own.
     pub is_owner: bool,
     /// Whether it's an RSS feed rather than a site.
     pub is_rss: bool,
@@ -381,7 +382,8 @@ pub struct ReaderFollowUrlResponse {
     /// when the address wasn't followed: [`Self::info`] then says why.
     #[serde(deserialize_with = "deserialize_bool_or_int")]
     pub subscribed: bool,
-    /// The subscription. `None` when the address wasn't followed.
+    /// The subscription. `None` when the address wasn't followed, and can be `None` after a follow
+    /// too, when the API doesn't find the subscription it made.
     #[serde(default, deserialize_with = "deserialize_object_or_none")]
     #[uniffi(default = None)]
     pub subscription: Option<ReaderFollowedSubscription>,
@@ -394,10 +396,10 @@ pub struct ReaderFollowUrlResponse {
 }
 
 /// Request body to unfollow a site or a feed, by its subscription or by the address followed.
-/// Send one of [`Self::sub_id`] and [`Self::url`].
+/// Send [`Self::sub_id`] or [`Self::url`]. With both, the API goes by `sub_id`. With neither, it
+/// unfollows nothing and answers `subscribed: true` with no `info`.
 ///
-/// Only an unfollow by `url` was tried. The other three are here because the API declares them
-/// and the web Reader can send them: no effect of theirs was seen.
+/// Only an unfollow by `url` was tried.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderUnfollowUrlParams {
     /// The subscription to remove: a [`ReaderSubscription::id`]. The web Reader sends it rather
@@ -409,7 +411,8 @@ pub struct ReaderUnfollowUrlParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// The site to unsubscribe from.
+    /// The site, for an unfollow made from an email. The API records it with [`Self::email_id`],
+    /// and doesn't use it to choose what to unfollow.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub blog_id: Option<WpComSiteId>,
@@ -429,7 +432,7 @@ pub struct ReaderUnfollowUrlResponse {
     pub subscribed: bool,
     /// `are_not_subscribed` when the user didn't follow the address, and [`Self::subscribed`] is
     /// `false`. Otherwise the error the unfollow failed with, and `subscribed` is `true`. `None`
-    /// when there was no error.
+    /// when the unfollow went through, and when it failed without an error.
     #[serde(default, deserialize_with = "deserialize_optional_text")]
     #[uniffi(default = None)]
     pub info: Option<String>,

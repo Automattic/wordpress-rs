@@ -134,9 +134,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                                 .map(|response| response.data)
                         }
                     };
-                    // The server only suggests the people of a site the account is a member of,
-                    // so the trial asks about the account's own test site, which has at least the
-                    // account.
+                    // The server only suggests the people of a site the account is an author,
+                    // editor or administrator of, so the trial asks about the account's own test
+                    // site, which has at least the account.
                     let all = suggest(None, None).await?;
                     if all.suggestions.is_empty() || !all.unreadable_suggestions.is_empty() {
                         return Err(format!(

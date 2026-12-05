@@ -99,10 +99,11 @@ pub struct ReaderSite {
     /// Whether the site is shown in the user's list of sites. `None` signed out.
     #[uniffi(default = None)]
     pub is_visible: Option<bool>,
-    /// `1` for an Automattic site and `2` for a P2, else `0`.
+    /// `1` for an Automattic P2, `2` for any other P2, else `0`.
     #[uniffi(default = None)]
     pub organization_id: Option<u64>,
-    /// Set on a few Jetpack sites. `None` on every other site.
+    /// `true` for a WordPress.com VIP site with a feed. `None` on every other site: the API never
+    /// sends `false`.
     #[uniffi(default = None)]
     pub prefer_feed: Option<bool>,
     /// `None` for the few sites the API sends no owner for.
@@ -319,7 +320,7 @@ pub struct ReaderFeed {
     pub image_url: Option<String>,
     /// The site's subscribers, for a feed that belongs to a site, else the feed's.
     pub subscribers_count: u64,
-    /// `1` for an Automattic site's feed and `2` for a P2's, else `0`.
+    /// `1` for an Automattic P2's feed, `2` for any other P2's, else `0`.
     pub organization_id: u64,
     /// The owner of the feed's site. `None` when the feed belongs to no site.
     #[uniffi(default = None)]
@@ -467,7 +468,7 @@ impl_as_query_value_from_to_string!(ReaderFeedSearchSort);
 /// - By last update, with [`Self::page_handle`]: pass the page's
 ///   `next_page_handle`, and the same `sort`.
 ///
-/// Either way, stop when the page has neither, or has no results. Only the first 200 results of a
+/// Either way, stop when the page has neither. A page can be empty and still have a next one. Only the first 200 results of a
 /// search can be reached by offset.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // A search pages by offset or page handle, not by page number.
