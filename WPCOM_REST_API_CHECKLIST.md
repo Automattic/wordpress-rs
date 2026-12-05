@@ -360,7 +360,7 @@ investigate the relevant code before making decisions based on this document.
 - [x] `GET /rest/v1.1/sites/$site/stats/location-views/city` — views by city
 - [ ] `GET /rest/v1.1/sites/$site/stats/location-views/country` — views by country
 - [x] `GET /rest/v1.1/sites/$site/stats/location-views/region` — views by region
-- [ ] `GET /rest/v1.1/sites/$site/stats/opens/emails/$post/rate` — email open rate
+- [x] `GET /rest/v1.1/sites/$site/stats/opens/emails/$post/rate` — email open rate
 - [x] `GET /rest/v1.1/sites/$site/stats/referrers` — traffic source stats
 - [ ] `POST /rest/v1.1/sites/$site/stats/referrers/spam/delete` — unreport referrer spam
 - [ ] `POST /rest/v1.1/sites/$site/stats/referrers/spam/new` — report referrer as spam
