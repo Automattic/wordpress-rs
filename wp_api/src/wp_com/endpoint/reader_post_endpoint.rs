@@ -48,12 +48,11 @@ enum ReaderPostRequest {
     // who can't read the site.
     #[get(url = "/read/site/<wp_com_site_id>/post/<post_id>/related", params = &ReaderRelatedPostsParams, output = ReaderRelatedPostsResponse)]
     RelatedPosts,
-    // The site and post IDs of the post at an address. Needs a signed-in user: signed out it's a
-    // 401 `rest_forbidden`. An address that isn't a post's is a 404 `post_not_found`, and one
-    // without a path a 400 `rest_invalid_param`. The API also answers a few addresses with a 500
-    // and no body, such as one on a `wordpress.com` subdomain that doesn't exist. Since
-    // 2026-11-20, an address on a site that isn't on WordPress.com or Jetpack is a 404
-    // `blog_not_found` (it was a 500 with no body until then).
+    // The site and post IDs of the post at an address. Needs a token issued to the WordPress app
+    // for iOS or Android: signed out it's a 401 `rest_forbidden`, and a token issued to any other
+    // app is refused with `rest_forbidden` too. An address that isn't a post's is a 404
+    // `post_not_found`, one on a site that isn't on WordPress.com or Jetpack a 404
+    // `blog_not_found`, and one without a path a 400 `rest_invalid_param`.
     #[get(url = "/mobile/resolve-reader-url", params = &ReaderResolveUrlParams, output = ReaderResolvedUrl)]
     ResolveUrl,
 }
@@ -187,7 +186,7 @@ mod tests {
                     fields: Some("ID,site_ID,railcar".to_string()),
                 },
             ),
-            "/read/site/3584907/post/29614/related?size_global=2&size_local=3&lang=en&algorithm=a&algorithm_local=b&algorithm_global=c&shuffle_posts_local=true&shuffle_posts_global=false&meta=site&fields=ID%2Csite_ID%2Crailcar",
+            "/read/site/3584907/post/29614/related?size_global=2&size_local=3&lang=en&algorithm=a&algorithm_local=b&algorithm_global=c&shuffle_posts_local=1&shuffle_posts_global=0&meta=site&fields=ID%2Csite_ID%2Crailcar",
         );
     }
 
