@@ -11,7 +11,8 @@ use wp_api::wp_com::sites::WpComSiteIdentifier;
 use crate::context::TestContext;
 use crate::reader_likes_tests::{expect_error_code, signed_out_client};
 
-/// The WordPress.com Blog, which is public. Its owner is the user the trials look up.
+// The WordPress.com Blog, which is public. Its owner is the user the trials look up. The owner's
+/// main site isn't one the trial account can see, so their profile comes without it.
 const SITE: WpComSiteId = WpComSiteId(3584907);
 
 pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
@@ -59,9 +60,6 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         }
                         if profile.display_name.is_empty() || profile.avatar_url.is_empty() {
                             return Err("The profile is missing its name or avatar".into());
-                        }
-                        if profile.primary_site.is_none() {
-                            return Err("The owner of a site should have a main site".into());
                         }
                     }
                     Ok(())
