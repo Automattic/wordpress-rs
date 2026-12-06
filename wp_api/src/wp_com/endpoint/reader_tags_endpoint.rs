@@ -25,7 +25,8 @@ enum ReaderTagsRequest {
     #[get(url = "/read/interests", params = &ReaderInterestsParams, output = ReaderInterestsResponse)]
     Interests,
     // Follows one or more tags, and answers with every tag the user now follows. For a tag the
-    // user already follows it's still a 200, with nothing in `added_tags`.
+    // user already follows it's still a 200, with nothing in `added_tags`. A slug that names no
+    // tag is a 400 `invalid_tag`, and then none of the tags is followed.
     #[post(url = "/read/tags/mine/new", params = &ReaderFollowTagsParams, output = ReaderFollowTagsResponse)]
     FollowTags,
     // Unfollows a tag, by its slug, and answers with every tag the user still follows. It takes

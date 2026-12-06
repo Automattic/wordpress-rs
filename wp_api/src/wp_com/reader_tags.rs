@@ -24,7 +24,7 @@ use serde::{
 use std::fmt;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::{
-    LenientVec, deserialize_bool_or_int, deserialize_non_empty_string_or_none,
+    LenientVec, deserialize_non_empty_string_or_none, deserialize_u64_or_string_as_t,
     deserialize_u64_or_string_or_none, deserialize_u64_or_string_or_none_as_t,
 };
 
@@ -44,7 +44,8 @@ pub struct ReaderMenu {
     /// `default`: the Reader's own streams, then the organizations the user belongs to, then the
     /// user's lists.
     pub default_items: Vec<ReaderMenuItem>,
-    /// `subscribed`: the tags the user follows.
+    /// `subscribed`: the tags the user follows. The API gives a user who follows no tags the
+    /// `dailyprompt` tag when it reads their tags, unless they have unfollowed that tag before.
     pub subscribed_items: Vec<ReaderMenuItem>,
     /// `recommended`: tags to suggest. It isn't personal: every reader gets the same ones, and a
     /// tag the user follows can be among them.
@@ -66,15 +67,14 @@ pub struct ReaderMenuItem {
     pub kind: ReaderMenuItemKind,
     /// The name to show, in the request's language for the Reader's own streams. HTML: a tag's can
     /// carry character references, such as `Art &amp; Design`.
-    #[uniffi(default = None)]
-    pub title: Option<String>,
+    pub title: String,
     /// The API address of the entry's posts. A list's owner and slug are only here.
-    #[uniffi(default = None)]
-    pub url: Option<String>,
+    pub url: String,
     /// A tag's slug, to pass as a [`ReaderTagSlug`], or an organization's: `a8c` or `p2`.
     #[uniffi(default = None)]
     pub slug: Option<String>,
-    /// A tag's name in lower case. Only a tag has one.
+    /// A tag's name to show: its slug when the slug has only letters, digits and dashes, and its
+    /// title otherwise. Only a tag has one.
     #[uniffi(default = None)]
     pub display_name: Option<String>,
     /// A tag's ID. Only a tag has one.
@@ -224,18 +224,6 @@ impl<'de> Deserialize<'de> for RawReaderMenuSection {
                 }
                 Ok(section)
             }
-
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(RawReaderMenuSection::default())
-            }
-
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawReaderMenuSection::default())
-            }
-
-            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawReaderMenuSection::default())
-            }
         }
 
         deserializer.deserialize_any(SectionVisitor)
@@ -252,14 +240,9 @@ struct RawReaderMenuItem {
         deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     kind: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
-    title: Option<String>,
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_non_empty_string_or_none"
-    )]
-    url: Option<String>,
+    title: String,
+    #[serde(rename = "URL")]
+    url: String,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     slug: Option<String>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
@@ -309,36 +292,23 @@ pub struct ReaderTagResponse {
 /// or unfollowing one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderTag {
-    #[serde(
-        rename = "ID",
-        default,
-        deserialize_with = "deserialize_u64_or_string_or_none_as_t"
-    )]
-    #[uniffi(default = None)]
-    pub id: Option<ReaderTagId>,
+    #[serde(rename = "ID", deserialize_with = "deserialize_u64_or_string_as_t")]
+    pub id: ReaderTagId,
     /// In lower case, whatever case the tag was asked for in.
     #[serde(deserialize_with = "deserialize_tag_slug")]
     pub slug: ReaderTagSlug,
     /// The name to show. HTML: it can carry character references, such as `Art &#038; Design`.
-    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
-    #[uniffi(default = None)]
-    pub title: Option<String>,
-    /// The tag's name in lower case.
-    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
-    #[uniffi(default = None)]
-    pub display_name: Option<String>,
-    /// `None` for every tag tried.
+    pub title: String,
+    /// The name to show for the tag: its slug when the slug has only letters, digits and dashes,
+    /// and its title otherwise.
+    pub display_name: String,
+    /// The day's prompt, as HTML, for a daily prompt's tag. `None` for any other tag.
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub description: Option<String>,
     /// The API address of the tag's posts.
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_non_empty_string_or_none"
-    )]
-    #[uniffi(default = None)]
-    pub url: Option<String>,
+    #[serde(rename = "URL")]
+    pub url: String,
 }
 
 /// Request body to follow tags.
@@ -354,10 +324,10 @@ pub struct ReaderFollowTagsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderFollowTagsResponse")]
 pub struct ReaderFollowTagsResponse {
-    /// `true` in both answers seen: one that added a tag, and one that added none.
+    /// `true` unless the request named no tags.
     pub subscribed: bool,
     /// Every tag the user follows now, not only the ones added, without any in
-    /// [`Self::unreadable_tags`]. They arrived in the order of their slugs.
+    /// [`Self::unreadable_tags`], in the order of their slugs.
     ///
     /// Each is a [`ReaderTag`], the shape a single tag is fetched in. The menu lists the same tags
     /// as [`ReaderMenuItem`]s, which are entries of an object, with a `type` and no `description`.
@@ -367,7 +337,6 @@ pub struct ReaderFollowTagsResponse {
     pub unreadable_tags: Vec<ReaderUnreadableTag>,
     /// The IDs of the tags this request added. Empty when the user already followed every tag
     /// sent, which is still a 200.
-    #[uniffi(default = [])]
     pub added_tags: Vec<ReaderTagId>,
 }
 
@@ -375,17 +344,18 @@ pub struct ReaderFollowTagsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderUnfollowTagResponse")]
 pub struct ReaderUnfollowTagResponse {
-    /// `false` in the answer seen. A tag the user doesn't follow has no answer of this shape: it's
-    /// a 400 `not_subscribed`.
+    /// Always `false`. A tag the user doesn't follow has no answer of this shape: it's a 400
+    /// `not_subscribed`.
     pub subscribed: bool,
-    /// Every tag the user still follows, as [`ReaderFollowTagsResponse::tags`] has them.
+    /// Every tag the user still follows, as [`ReaderFollowTagsResponse::tags`] has them. Like the
+    /// menu, it gives a user left with no tags the `dailyprompt` tag, unless they have unfollowed
+    /// that tag before (see [`ReaderMenu::subscribed_items`]).
     pub tags: Vec<ReaderTag>,
     /// The tags that couldn't be read. Almost always empty.
     #[uniffi(default = [])]
     pub unreadable_tags: Vec<ReaderUnreadableTag>,
     /// The ID of the tag that was unfollowed.
-    #[uniffi(default = None)]
-    pub removed_tag: Option<ReaderTagId>,
+    pub removed_tag: ReaderTagId,
 }
 
 /// A tag in the answer to following or unfollowing one that couldn't be read. It doesn't fail the
@@ -403,23 +373,22 @@ pub struct ReaderUnreadableTag {
 /// too.
 #[derive(Deserialize)]
 struct RawReaderFollowTagsResponse {
-    #[serde(deserialize_with = "deserialize_bool_or_int")]
     subscribed: bool,
-    #[serde(default)]
-    tags: Option<LenientVec<ReaderTag>>,
-    #[serde(default, deserialize_with = "deserialize_tag_ids")]
-    added_tags: Vec<ReaderTagId>,
+    tags: LenientVec<ReaderTag>,
+    added_tags: Vec<RawTagId>,
 }
 
 #[derive(Deserialize)]
 struct RawReaderUnfollowTagResponse {
-    #[serde(deserialize_with = "deserialize_bool_or_int")]
     subscribed: bool,
-    #[serde(default)]
-    tags: Option<LenientVec<ReaderTag>>,
-    #[serde(default, deserialize_with = "deserialize_optional_tag_id")]
-    removed_tag: Option<ReaderTagId>,
+    tags: LenientVec<ReaderTag>,
+    #[serde(deserialize_with = "deserialize_u64_or_string_as_t")]
+    removed_tag: ReaderTagId,
 }
+
+/// A tag ID, sent as a number or a string.
+#[derive(Deserialize)]
+struct RawTagId(#[serde(deserialize_with = "deserialize_u64_or_string_as_t")] ReaderTagId);
 
 impl From<RawReaderFollowTagsResponse> for ReaderFollowTagsResponse {
     fn from(raw: RawReaderFollowTagsResponse) -> Self {
@@ -428,7 +397,7 @@ impl From<RawReaderFollowTagsResponse> for ReaderFollowTagsResponse {
             subscribed: raw.subscribed,
             tags,
             unreadable_tags,
-            added_tags: raw.added_tags,
+            added_tags: raw.added_tags.into_iter().map(|RawTagId(id)| id).collect(),
         }
     }
 }
@@ -446,64 +415,25 @@ impl From<RawReaderUnfollowTagResponse> for ReaderUnfollowTagResponse {
 }
 
 fn readable_and_unreadable_tags(
-    tags: Option<LenientVec<ReaderTag>>,
+    tags: LenientVec<ReaderTag>,
 ) -> (Vec<ReaderTag>, Vec<ReaderUnreadableTag>) {
     #[derive(Deserialize)]
     struct TagIdOnly {
-        #[serde(
-            rename = "ID",
-            default,
-            deserialize_with = "deserialize_optional_tag_id"
-        )]
-        id: Option<ReaderTagId>,
+        #[serde(rename = "ID", deserialize_with = "deserialize_u64_or_string_as_t")]
+        id: ReaderTagId,
     }
 
-    let tags = tags.unwrap_or_default();
     let unreadable = tags
         .invalid
         .into_iter()
         .map(|tag| ReaderUnreadableTag {
             id: serde_json::from_str::<TagIdOnly>(tag.json.get())
                 .ok()
-                .and_then(|tag| tag.id),
+                .map(|tag| tag.id),
             error: tag.error.to_string(),
         })
         .collect();
     (tags.valid, unreadable)
-}
-
-/// A tag's ID, sent as a number or a string. Anything else reads as `None` rather than failing an
-/// answer to a change that has already been made.
-fn deserialize_optional_tag_id<'de, D>(deserializer: D) -> Result<Option<ReaderTagId>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<serde_json::Value>::deserialize(deserializer)?
-        .as_ref()
-        .and_then(tag_id))
-}
-
-/// A list of tag IDs. One that isn't an ID is left out, and anything that isn't a list reads as
-/// an empty one.
-fn deserialize_tag_ids<'de, D>(deserializer: D) -> Result<Vec<ReaderTagId>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::Array(ids)) => ids.iter().filter_map(tag_id).collect(),
-            _ => Vec::new(),
-        },
-    )
-}
-
-fn tag_id(value: &serde_json::Value) -> Option<ReaderTagId> {
-    match value {
-        serde_json::Value::Number(number) => number.as_u64(),
-        serde_json::Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-    .map(ReaderTagId)
 }
 
 /// Query parameters for the interests a new reader picks from.
@@ -538,9 +468,7 @@ pub struct ReaderInterestsResponse {
 /// `food` in English are `Alimentación` and `alimentacion` in Spanish.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderInterest {
-    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
-    #[uniffi(default = None)]
-    pub title: Option<String>,
+    pub title: String,
     #[serde(deserialize_with = "deserialize_tag_slug")]
     pub slug: ReaderTagSlug,
 }
@@ -554,7 +482,7 @@ where
 }
 
 /// Text with its `%XX` sequences decoded. Left as it is when what they decode to isn't UTF-8.
-pub(crate) fn percent_decoded(text: &str) -> String {
+fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -611,10 +539,10 @@ mod tests {
 
         let following = &menu.default_items[0];
         assert_eq!(following.kind, ReaderMenuItemKind::Stream);
-        assert_eq!(following.title.as_deref(), Some("Followed Sites"));
+        assert_eq!(following.title, "Followed Sites");
         assert_eq!(
-            following.url.as_deref(),
-            Some("https://public-api.wordpress.com/rest/v1.2/read/following")
+            following.url,
+            "https://public-api.wordpress.com/rest/v1.2/read/following"
         );
         assert_eq!(following.slug, None);
 
@@ -626,7 +554,7 @@ mod tests {
 
         let list = &menu.default_items[5];
         assert_eq!(list.kind, ReaderMenuItemKind::List);
-        assert_eq!(list.title.as_deref(), Some("Example List"));
+        assert_eq!(list.title, "Example List");
         assert_eq!(list.slug, None);
 
         // In the order the API sends them, which isn't the order of their keys.
@@ -641,7 +569,7 @@ mod tests {
         let recommended = &menu.recommended_items[0];
         assert_eq!(recommended.kind, ReaderMenuItemKind::Tag);
         assert_eq!(recommended.tag_id, Some(ReaderTagId(2806)));
-        assert_eq!(recommended.title.as_deref(), Some("Art &amp; Design"));
+        assert_eq!(recommended.title, "Art &amp; Design");
     }
 
     /// What the API sends without a token: Discover alone, no followed tags, and the recommended
@@ -660,8 +588,6 @@ mod tests {
     #[rstest]
     #[case::empty_list(json!([]))]
     #[case::empty_object(json!({}))]
-    #[case::null(json!(null))]
-    #[case::false_(json!(false))]
     fn test_a_section_with_no_entries(#[case] section: serde_json::Value) {
         let menu: ReaderMenu =
             serde_json::from_value(json!({ "subscribed": section })).expect("the menu parses");
@@ -695,7 +621,7 @@ mod tests {
             unknown.kind,
             ReaderMenuItemKind::Other("hologram".to_string())
         );
-        assert_eq!(unknown.title.as_deref(), Some("New Thing"));
+        assert_eq!(unknown.title, "New Thing");
         assert!(menu.unreadable_items.is_empty());
     }
 
@@ -704,10 +630,11 @@ mod tests {
         let menu: ReaderMenu = serde_json::from_str(
             r#"{
                 "subscribed": {
-                    "1": { "ID": "1", "title": "One", "slug": "one", "type": "tag" },
+                    "1": { "ID": "1", "title": "One", "URL": "https://example.com/posts", "slug": "one", "type": "tag" },
                     "2": "not an entry",
-                    "3": { "ID": { "not": "an ID" }, "slug": "three", "type": "tag" },
-                    "4": { "ID": 4, "title": "Four", "slug": "four", "type": "tag" }
+                    "3": { "ID": { "not": "an ID" }, "title": "Three", "URL": "https://example.com/posts", "type": "tag" },
+                    "4": { "ID": 4, "title": "Four", "URL": "https://example.com/posts", "slug": "four", "type": "tag" },
+                    "5": { "ID": "5", "slug": "five", "type": "tag" }
                 }
             }"#,
         )
@@ -723,7 +650,8 @@ mod tests {
             unreadable,
             [
                 (ReaderMenuSection::Subscribed, "2"),
-                (ReaderMenuSection::Subscribed, "3")
+                (ReaderMenuSection::Subscribed, "3"),
+                (ReaderMenuSection::Subscribed, "5")
             ]
         );
         assert!(!menu.unreadable_items[0].error.is_empty());
@@ -733,7 +661,7 @@ mod tests {
     #[test]
     fn test_a_section_sent_as_a_list() {
         let menu: ReaderMenu = serde_json::from_value(json!({
-            "recommended": [{ "ID": 178, "title": "Books", "slug": "books", "type": "tag" }],
+            "recommended": [{ "ID": 178, "title": "Books", "URL": "https://example.com/posts", "slug": "books", "type": "tag" }],
         }))
         .expect("the menu parses");
 
@@ -744,6 +672,8 @@ mod tests {
     #[rstest]
     #[case(json!({ "default": "streams" }))]
     #[case(json!({ "subscribed": 7 }))]
+    #[case(json!({ "subscribed": false }))]
+    #[case(json!({ "subscribed": null }))]
     fn test_a_section_that_is_not_one_is_an_error(#[case] menu: serde_json::Value) {
         assert!(serde_json::from_value::<ReaderMenu>(menu).is_err());
     }
@@ -755,6 +685,7 @@ mod tests {
                 "18073": {
                     "ID": "18073",
                     "title": "写真",
+                    "URL": "https://example.com/posts",
                     "slug": "%e5%86%99%e7%9c%9f",
                     "display_name": "写真",
                     "type": "tag",
@@ -770,14 +701,14 @@ mod tests {
         let json = include_str!("../../tests/wpcom/reader_tags/tag.json");
         let response: ReaderTagResponse = serde_json::from_str(json).expect("the tag parses");
 
-        assert_eq!(response.tag.id, Some(ReaderTagId(436)));
+        assert_eq!(response.tag.id, ReaderTagId(436));
         assert_eq!(response.tag.slug, ReaderTagSlug("photography".to_string()));
-        assert_eq!(response.tag.title.as_deref(), Some("Photography"));
-        assert_eq!(response.tag.display_name.as_deref(), Some("photography"));
+        assert_eq!(response.tag.title, "Photography");
+        assert_eq!(response.tag.display_name, "photography");
         assert_eq!(response.tag.description, None);
         assert_eq!(
-            response.tag.url.as_deref(),
-            Some("https://public-api.wordpress.com/rest/v1.2/read/tags/photography/posts")
+            response.tag.url,
+            "https://public-api.wordpress.com/rest/v1.2/read/tags/photography/posts"
         );
     }
 
@@ -815,14 +746,14 @@ mod tests {
         let interests: Vec<_> = response
             .interests
             .iter()
-            .map(|interest| (interest.title.as_deref(), interest.slug.0.as_str()))
+            .map(|interest| (interest.title.as_str(), interest.slug.0.as_str()))
             .collect();
         assert_eq!(
             interests,
             [
-                (Some("Food"), "food"),
-                (Some("Social Media"), "social-media"),
-                (Some("食べ物"), "食べ物")
+                ("Food", "food"),
+                ("Social Media", "social-media"),
+                ("食べ物", "食べ物")
             ]
         );
     }
@@ -847,13 +778,13 @@ mod tests {
         assert_eq!(answer.added_tags, [ReaderTagId(9003)]);
 
         let added = &answer.tags[2];
-        assert_eq!(added.id, Some(ReaderTagId(9003)));
-        assert_eq!(added.title.as_deref(), Some("new tag"));
-        assert_eq!(added.display_name.as_deref(), Some("new-tag"));
+        assert_eq!(added.id, ReaderTagId(9003));
+        assert_eq!(added.title, "new tag");
+        assert_eq!(added.display_name, "new-tag");
         assert_eq!(added.description, None);
         assert_eq!(
-            added.url.as_deref(),
-            Some("https://public-api.wordpress.com/rest/v1.2/read/tags/new-tag/posts")
+            added.url,
+            "https://public-api.wordpress.com/rest/v1.2/read/tags/new-tag/posts"
         );
     }
 
@@ -862,7 +793,7 @@ mod tests {
     fn test_deserialize_follow_tags_already_followed() {
         let answer: ReaderFollowTagsResponse = serde_json::from_value(json!({
             "subscribed": true,
-            "tags": [{ "ID": "9003", "slug": "new-tag", "title": "new tag" }],
+            "tags": [{ "ID": "9003", "slug": "new-tag", "title": "new-tag", "display_name": "new-tag", "description": null, "URL": "https://example.com/posts" }],
             "added_tags": [],
         }))
         .expect("it parses");
@@ -882,7 +813,7 @@ mod tests {
         assert!(!answer.subscribed);
         assert_eq!(slugs(&answer.tags), ["another-tag", "example-tag"]);
         assert!(answer.unreadable_tags.is_empty());
-        assert_eq!(answer.removed_tag, Some(ReaderTagId(9003)));
+        assert_eq!(answer.removed_tag, ReaderTagId(9003));
     }
 
     #[test]
@@ -890,12 +821,13 @@ mod tests {
         let json = r#"{
             "subscribed": true,
             "tags": [
-                { "ID": "1", "slug": "one" },
+                { "ID": "1", "slug": "one", "title": "one", "display_name": "one", "description": null, "URL": "https://example.com/posts" },
                 { "ID": "2", "title": "No slug" },
                 "not a tag",
-                { "ID": "4", "slug": "four" }
+                { "ID": "4", "slug": "four", "title": "four", "display_name": "four", "description": null, "URL": "https://example.com/posts" }
             ],
-            "added_tags": [4]
+            "added_tags": [4],
+            "removed_tag": "3"
         }"#;
         let followed: ReaderFollowTagsResponse = serde_json::from_str(json).expect("it parses");
         assert_eq!(slugs(&followed.tags), ["one", "four"]);
@@ -908,36 +840,47 @@ mod tests {
         assert_eq!(unfollowed.unreadable_tags.len(), 2);
     }
 
-    /// Only `subscribed` has to be there. IDs arrive as numbers or strings, and one that is
-    /// neither is left out.
-    #[rstest]
-    #[case(json!({ "subscribed": true }), &[])]
-    #[case(json!({ "subscribed": 1, "tags": null, "added_tags": null }), &[])]
-    #[case(json!({ "subscribed": true, "tags": [], "added_tags": false }), &[])]
-    #[case(json!({ "subscribed": true, "added_tags": [7, "8", null, "nine", -1] }), &[7, 8])]
-    fn test_a_follow_tags_answer_with_little_in_it(
-        #[case] answer: serde_json::Value,
-        #[case] added: &[u64],
-    ) {
-        let answer: ReaderFollowTagsResponse = serde_json::from_value(answer).expect("it parses");
-        assert!(answer.subscribed);
-        assert!(answer.tags.is_empty());
-        let expected: Vec<_> = added.iter().copied().map(ReaderTagId).collect();
-        assert_eq!(answer.added_tags, expected);
+    /// IDs arrive as numbers or strings.
+    #[test]
+    fn test_a_follow_tags_answer_with_ids_of_both_types() {
+        let answer: ReaderFollowTagsResponse = serde_json::from_value(json!({
+            "subscribed": true,
+            "tags": [],
+            "added_tags": [7, "8"],
+        }))
+        .expect("it parses");
+        assert_eq!(answer.added_tags, [ReaderTagId(7), ReaderTagId(8)]);
     }
 
     #[rstest]
-    #[case(json!({ "subscribed": false, "removed_tag": "1336" }), Some(1336))]
-    #[case(json!({ "subscribed": false, "removed_tag": 1336 }), Some(1336))]
-    #[case(json!({ "subscribed": 0, "removed_tag": false }), None)]
-    #[case(json!({ "subscribed": false }), None)]
-    fn test_an_unfollow_tag_answer(
-        #[case] answer: serde_json::Value,
-        #[case] removed: Option<u64>,
-    ) {
-        let answer: ReaderUnfollowTagResponse = serde_json::from_value(answer).expect("it parses");
+    #[case::no_tags(json!({ "subscribed": true, "added_tags": [] }))]
+    #[case::no_added_tags(json!({ "subscribed": true, "tags": [] }))]
+    #[case::added_tags_not_a_list(json!({ "subscribed": true, "tags": [], "added_tags": false }))]
+    #[case::an_added_tag_not_an_id(json!({ "subscribed": true, "tags": [], "added_tags": ["nine"] }))]
+    #[case::subscribed_a_number(json!({ "subscribed": 1, "tags": [], "added_tags": [] }))]
+    fn test_a_follow_tags_answer_that_is_not_one_is_an_error(#[case] answer: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderFollowTagsResponse>(answer).is_err());
+    }
+
+    #[rstest]
+    #[case(json!("1336"))]
+    #[case(json!(1336))]
+    fn test_an_unfollow_tag_answer(#[case] removed_tag: serde_json::Value) {
+        let answer: ReaderUnfollowTagResponse = serde_json::from_value(json!({
+            "subscribed": false,
+            "tags": [],
+            "removed_tag": removed_tag,
+        }))
+        .expect("it parses");
         assert!(!answer.subscribed);
-        assert_eq!(answer.removed_tag, removed.map(ReaderTagId));
+        assert_eq!(answer.removed_tag, ReaderTagId(1336));
+    }
+
+    #[rstest]
+    #[case::no_removed_tag(json!({ "subscribed": false, "tags": [] }))]
+    #[case::removed_tag_false(json!({ "subscribed": false, "tags": [], "removed_tag": false }))]
+    fn test_an_unfollow_tag_answer_that_is_not_one_is_an_error(#[case] answer: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderUnfollowTagResponse>(answer).is_err());
     }
 
     #[test]
