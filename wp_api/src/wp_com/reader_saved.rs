@@ -335,12 +335,14 @@ pub struct ReaderSavedPostsParams {
     #[uniffi(default = None)]
     pub meta: Option<String>,
     /// What the list is ordered by: when each post was saved, unless this says otherwise. Send
-    /// the same value with a [`Self::page_handle`] as the request that returned it.
+    /// the same value with a [`Self::page_handle`] as the request that returned it, or the API
+    /// answers 400 `invalid_page_handle`.
     #[uniffi(default = None)]
     #[field_name("orderBy")]
     pub order_by: Option<ReaderSavedOrderBy>,
     /// The order of the list: newest first, unless this says otherwise. Send the same value with
-    /// a [`Self::page_handle`] as the request that returned it. The API reads it only in capitals,
+    /// a [`Self::page_handle`] as the request that returned it, or the API answers 400
+    /// `invalid_page_handle`. The API reads it only in capitals,
     /// `ASC` and `DESC`, which is how it's sent: it takes `asc` for the default.
     #[uniffi(default = None)]
     pub order: Option<ReaderStreamOrder>,
@@ -386,22 +388,21 @@ pub struct ReaderSavedPostsResponse {
     /// can't be shown are skipped, so a page can be short, or even empty, with more to come.
     pub next_page_handle: Option<String>,
     /// How many posts the user has saved.
-    pub found: Option<u64>,
+    pub found: u64,
 }
 
 #[derive(Deserialize)]
 struct RawReaderSavedPostsResponse {
-    #[serde(default)]
-    posts: Option<LenientVec<ReaderSavedPost>>,
+    posts: LenientVec<ReaderSavedPost>,
     #[serde(default)]
     next_page_handle: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
-    found: Option<u64>,
+    #[serde(deserialize_with = "deserialize_u64_or_string")]
+    found: u64,
 }
 
 impl From<RawReaderSavedPostsResponse> for ReaderSavedPostsResponse {
     fn from(raw: RawReaderSavedPostsResponse) -> Self {
-        let (posts, unreadable_posts) = sort_posts(raw.posts);
+        let (posts, unreadable_posts) = sort_posts(Some(raw.posts));
         Self {
             posts,
             unreadable_posts,
@@ -787,7 +788,7 @@ mod tests {
         let json = include_str!("../../tests/wpcom/reader_saved/list_recorded.json");
         let response: ReaderSavedPostsResponse =
             serde_json::from_str(json).expect("Failed to deserialize recorded list response");
-        assert_eq!(response.found, Some(3));
+        assert_eq!(response.found, 3);
         assert_eq!(response.next_page_handle, None);
 
         let [url_save, feed_item, post] = &response.posts[..] else {
@@ -936,7 +937,7 @@ mod tests {
         let response: ReaderSavedPostsResponse =
             serde_json::from_str(json).expect("Failed to deserialize list response");
         assert_eq!(response.next_page_handle.as_deref(), Some("handle=="));
-        assert_eq!(response.found, Some(12));
+        assert_eq!(response.found, 12);
         assert_eq!(response.posts.len(), 4);
 
         let [post, rss_post, pruned_feed_item, url_save] = &response.posts[..] else {
@@ -1131,7 +1132,7 @@ mod tests {
     #[test]
     fn test_deserialize_last_page_has_no_handle() {
         let response: ReaderSavedPostsResponse =
-            serde_json::from_value(json!({ "posts": [] })).unwrap();
+            serde_json::from_value(json!({ "posts": [], "found": 0 })).expect("the page parses");
         assert_eq!(response.next_page_handle, None);
     }
 
@@ -1164,25 +1165,17 @@ mod tests {
             .collect();
         assert_eq!(unreadable, [Some(2), None]);
         assert_eq!(response.next_page_handle.as_deref(), Some("abc"));
-        assert_eq!(response.found, Some(4));
-    }
-
-    #[rstest]
-    #[case(json!({ "posts": null }))]
-    #[case(json!({}))]
-    fn test_deserialize_list_without_posts(#[case] page: serde_json::Value) {
-        let response: ReaderSavedPostsResponse =
-            serde_json::from_value(page).expect("the page parses");
-        assert!(response.posts.is_empty());
-        assert!(response.unreadable_posts.is_empty());
+        assert_eq!(response.found, 4);
     }
 
     /// Only a post that can't be read is passed over. A page that isn't a page is still an error.
-    #[test]
-    fn test_deserialize_list_rejects_posts_that_are_not_a_list() {
-        assert!(
-            serde_json::from_value::<ReaderSavedPostsResponse>(json!({ "posts": "none" })).is_err()
-        );
+    #[rstest]
+    #[case::posts_not_a_list(json!({ "posts": "none", "found": 0 }))]
+    #[case::posts_null(json!({ "posts": null, "found": 0 }))]
+    #[case::no_posts(json!({ "found": 0 }))]
+    #[case::no_found(json!({ "posts": [] }))]
+    fn test_deserialize_list_rejects_what_is_not_a_page(#[case] page: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderSavedPostsResponse>(page).is_err());
     }
 
     #[test]

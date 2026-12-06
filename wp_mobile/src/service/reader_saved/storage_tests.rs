@@ -99,7 +99,7 @@ fn listed(post_id: u64, date_saved: &str) -> Value {
 }
 
 fn page(posts: &[Value], next_page_handle: Option<&str>) -> Value {
-    json!({ "posts": posts, "next_page_handle": next_page_handle })
+    json!({ "posts": posts, "next_page_handle": next_page_handle, "found": posts.len() })
 }
 
 fn url_identity(url: &str) -> ReaderPostSaveIdentity {
