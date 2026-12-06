@@ -246,12 +246,15 @@ pub struct ReaderRelatedPostsParams {
     #[uniffi(default = None)]
     pub algorithm_global: Option<String>,
     /// Whether to shuffle the same site's posts before taking [`Self::size_local`] of them. The
-    /// API's default is not to.
+    /// API's default is not to. Sent as `1` or `0`: the API ignores `true` and `false`.
     #[uniffi(default = None)]
+    #[append_query_custom("self.shuffle_posts_local.map(u32::from).as_ref()")]
     pub shuffle_posts_local: Option<bool>,
     /// Whether to shuffle other sites' posts before taking [`Self::size_global`] of them. The
-    /// API's default is to. Their order differs from one request to the next either way.
+    /// API's default is to. Their order differs from one request to the next either way. Sent as
+    /// `1` or `0`: the API ignores `true` and `false`.
     #[uniffi(default = None)]
+    #[append_query_custom("self.shuffle_posts_global.map(u32::from).as_ref()")]
     pub shuffle_posts_global: Option<bool>,
     /// Extra data to include, comma-separated: `site` sends each post's site, which has its
     /// [`ReaderPost::site_locale`].
@@ -288,8 +291,7 @@ pub struct ReaderRelatedPostsResponse {
 
 #[derive(Deserialize)]
 struct RawReaderRelatedPostsResponse {
-    #[serde(default)]
-    posts: Option<LenientVec<ReaderPost>>,
+    posts: LenientVec<ReaderPost>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     algorithm_local: Option<String>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
@@ -298,7 +300,7 @@ struct RawReaderRelatedPostsResponse {
 
 impl From<RawReaderRelatedPostsResponse> for ReaderRelatedPostsResponse {
     fn from(raw: RawReaderRelatedPostsResponse) -> Self {
-        let posts = raw.posts.unwrap_or_default();
+        let posts = raw.posts;
         let unreadable_posts = posts
             .invalid
             .into_iter()
@@ -336,12 +338,11 @@ impl AppendUrlQueryPairs for ReaderResolveUrlParams {
 
 /// The post an address resolved to. Fetch it with these IDs.
 ///
-/// The API resolves a post of a WordPress.com or Jetpack site, including one on a private site
-/// the user can read. It has no answer for anything else. Any other address on a WordPress.com or
-/// Jetpack site, such as a tag's, a feed's, a Reader screen's, a short link or a page that isn't
-/// there, is a 404 `post_not_found` error. An address on a site that isn't on WordPress.com or
-/// Jetpack is a 500 with no body. Signed out, every address with a path is a 401
-/// `rest_forbidden`.
+/// The API resolves a published post of a WordPress.com or Jetpack site, including one on a
+/// private site the user can read. It has no answer for anything else. Any other address on a
+/// WordPress.com or Jetpack site, such as a page's, a tag's, a feed's, a Reader screen's, a short
+/// link or a post that isn't there, is a 404 `post_not_found` error. An address on a site that
+/// isn't on WordPress.com or Jetpack is a 404 `blog_not_found`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderResolvedUrl {
     #[serde(deserialize_with = "deserialize_u64_or_string_as_t")]
