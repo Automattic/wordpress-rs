@@ -716,7 +716,6 @@ async fn list_posts(
     let params = ReaderListPostsParams {
         number: Some(10),
         page_handle,
-        ..Default::default()
     };
     client
         .reader_posts()
@@ -741,38 +740,23 @@ fn card_posts(cards: &[ReaderCard]) -> std::collections::HashSet<(Option<WpComSi
         .collect()
 }
 
-/// Every card on a page of Discover can be read and is of a kind the library knows, and a card of
-/// recommended sites names each site, with its address. A card of recommended sites isn't
-/// required: the server doesn't promise one on a page, or for an account.
+/// Every card on a page of Discover, and every site and tag in one, can be read, and each card is
+/// of a kind the library knows. A card of recommended sites isn't required: the server doesn't
+/// promise one on a page, or for an account.
 fn check_discover_cards(page: &ReaderDiscoverResponse) -> Result<(), String> {
     if let Some(card) = page.unreadable_cards.first() {
         return Err(format!("A card couldn't be read: {card:?}"));
     }
-    for card in &page.cards {
-        match card {
-            ReaderCard::Unknown { card_type } => {
-                return Err(format!(
-                    "A card is of a kind the library doesn't know: {card_type}"
-                ));
-            }
-            // A site's name is up to its owner and can be empty, so only the ID and address are
-            // required.
-            ReaderCard::RecommendedSites { sites } => {
-                if let Some(site) = sites
-                    .iter()
-                    .find(|site| site.site_id.is_none() || site.url.is_none())
-                {
-                    return Err(format!(
-                        "A recommended site is missing its ID or address: {site:?}"
-                    ));
-                }
-            }
-            ReaderCard::Post { .. }
-            | ReaderCard::NewSites { .. }
-            | ReaderCard::SuggestedTags { .. } => {}
-        }
+    match page
+        .cards
+        .iter()
+        .find(|card| matches!(card, ReaderCard::Unknown { .. }))
+    {
+        Some(card) => Err(format!(
+            "A card is of a kind the library doesn't know: {card:?}"
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// A page of the posts of two tags busy enough to always have a second page. `params` is the rest

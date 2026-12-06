@@ -402,7 +402,7 @@ struct RawReaderSavedPostsResponse {
 
 impl From<RawReaderSavedPostsResponse> for ReaderSavedPostsResponse {
     fn from(raw: RawReaderSavedPostsResponse) -> Self {
-        let (posts, unreadable_posts) = sort_posts(Some(raw.posts));
+        let (posts, unreadable_posts) = sort_posts(raw.posts);
         Self {
             posts,
             unreadable_posts,
