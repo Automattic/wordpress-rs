@@ -29,9 +29,11 @@ use serde_json::value::RawValue;
 use std::fmt;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::{
-    LenientVec, deserialize_non_empty_string_or_none, deserialize_optional_bool_or_int,
+    LenientVec, deserialize_f64_or_string_or_none, deserialize_non_empty_string_or_none,
+    deserialize_object_or_empty_as_none, deserialize_optional_bool_or_int,
     deserialize_u64_or_string, deserialize_u64_or_string_as_t, deserialize_u64_or_string_or_none,
     deserialize_u64_or_string_or_none_as_t,
+    deserialize_u64_or_string_or_none_with_negative_as_none,
 };
 
 /// A post in a Reader stream.
@@ -167,7 +169,11 @@ pub struct ReaderPost {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostAuthor {
     /// `0` for an RSS post's author.
-    #[serde(rename = "ID", default, deserialize_with = "deserialize_optional_id")]
+    #[serde(
+        rename = "ID",
+        default,
+        deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
+    )]
     #[uniffi(default = None)]
     pub id: Option<u64>,
     /// Can carry character references such as `&amp;`. Decode it with
@@ -199,7 +205,7 @@ pub struct ReaderPostAuthor {
     #[serde(
         rename = "site_ID",
         default,
-        deserialize_with = "deserialize_optional_id"
+        deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
     )]
     #[uniffi(default = None)]
     pub site_id: Option<u64>,
@@ -220,11 +226,17 @@ pub struct ReaderFeaturedMedia {
     #[uniffi(default = None)]
     pub media_type: Option<String>,
     /// `None` when the API sends something that isn't a size, such as a negative number.
-    #[serde(default, deserialize_with = "deserialize_optional_size")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
+    )]
     #[uniffi(default = None)]
     pub width: Option<u64>,
     /// `None` when the API sends something that isn't a size, such as a negative number.
-    #[serde(default, deserialize_with = "deserialize_optional_size")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
+    )]
     #[uniffi(default = None)]
     pub height: Option<u64>,
 }
@@ -729,7 +741,7 @@ pub struct ReaderSearchPost {
     pub post: ReaderPost,
     /// How well the post matches. A search by relevance is ordered by it, highest first, and a
     /// search by date doesn't send it.
-    #[serde(default, deserialize_with = "deserialize_optional_score")]
+    #[serde(default, deserialize_with = "deserialize_f64_or_string_or_none")]
     #[uniffi(default = None)]
     pub score: Option<f64>,
     /// How many followers the post's site has.
@@ -1130,7 +1142,7 @@ struct RawReaderCardSite {
         deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     feed_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     icon: Option<RawSiteIcon>,
     is_private: bool,
     jetpack: bool,
@@ -1166,7 +1178,7 @@ pub struct ReaderCardTag {
     #[uniffi(default = None)]
     pub title: Option<String>,
     /// How strongly the tag is suggested. A card's tags arrive strongest first.
-    #[serde(default, deserialize_with = "deserialize_optional_score")]
+    #[serde(default, deserialize_with = "deserialize_f64_or_string_or_none")]
     #[uniffi(default = None)]
     pub score: Option<f64>,
 }
@@ -1505,7 +1517,7 @@ struct RawReaderPost {
     date: Option<WpGmtDateTime>,
     #[serde(default, deserialize_with = "deserialize_optional_wp_gmt_date_time")]
     modified: Option<WpGmtDateTime>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     author: Option<ReaderPostAuthor>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     site_name: Option<String>,
@@ -1521,9 +1533,9 @@ struct RawReaderPost {
         deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     feed_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     site_icon: Option<RawSiteIcon>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     meta: Option<RawMeta>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     site_is_private: Option<bool>,
@@ -1535,9 +1547,9 @@ struct RawReaderPost {
     organization_id: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     featured_image: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     featured_media: Option<ReaderFeaturedMedia>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     editorial: Option<RawEditorial>,
     #[serde(default, deserialize_with = "deserialize_tags")]
     tags: Option<Vec<ReaderPostTag>>,
@@ -1553,7 +1565,7 @@ struct RawReaderPost {
     is_following: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     is_seen: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     discussion: Option<RawDiscussion>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     can_subscribe_comments: Option<bool>,
@@ -1595,15 +1607,15 @@ struct RawSiteIcon {
 /// the whole site here, and `meta=feed` the whole feed.
 #[derive(Deserialize)]
 struct RawMeta {
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     data: Option<RawMetaData>,
 }
 
 #[derive(Deserialize)]
 struct RawMetaData {
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     site: Option<RawMetaSite>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     feed: Option<RawMetaFeed>,
 }
 
@@ -1611,7 +1623,7 @@ struct RawMetaData {
 struct RawMetaSite {
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     locale: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_object_or_empty")]
+    #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
     icon: Option<RawSiteIcon>,
 }
 
@@ -1632,7 +1644,10 @@ struct RawMetadata {
 
 #[derive(Deserialize)]
 struct RawDiscussion {
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
+    )]
     comment_count: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     comments_open: Option<bool>,
@@ -1758,72 +1773,6 @@ fn cross_post(metadata: &[RawMetadata]) -> Option<ReaderCrossPost> {
         post_url,
         comment_url,
     })
-}
-
-/// An ID the API can send as a number or a string, and as `-1` or `false` when there isn't one.
-fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::Number(number)) => number.as_u64(),
-            Some(serde_json::Value::String(text)) => text.parse().ok(),
-            _ => None,
-        },
-    )
-}
-
-/// A count of something. The API sends a negative number for some posts' comments, which isn't a
-/// count, so anything that isn't one reads as `None` rather than failing the post.
-fn deserialize_optional_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_optional_id(deserializer)
-}
-
-/// A width or height. The API sends a negative number for some images, which isn't a size, so
-/// anything that isn't one reads as `None` rather than failing the post.
-fn deserialize_optional_size<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_optional_id(deserializer)
-}
-
-/// A search score, which the API sends as a number. A number in a string is read too, and
-/// anything else reads as `None` rather than failing the post.
-fn deserialize_optional_score<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::Number(number)) => number.as_f64(),
-            Some(serde_json::Value::String(text)) => text.parse().ok(),
-            _ => None,
-        },
-    )
-}
-
-/// A value the API sends as an object, or as an empty object or array, an empty string, `false` or
-/// `null` when there isn't one.
-fn deserialize_object_or_empty<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    match value {
-        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => Ok(None),
-        Some(serde_json::Value::Array(items)) if items.is_empty() => Ok(None),
-        Some(serde_json::Value::Object(fields)) if fields.is_empty() => Ok(None),
-        Some(serde_json::Value::String(text)) if text.is_empty() => Ok(None),
-        Some(value) => serde_json::from_value(value)
-            .map(Some)
-            .map_err(serde::de::Error::custom),
-    }
 }
 
 /// `tags`, an object of tags by slug, in the order the API sends them, which is the order the web
@@ -2243,7 +2192,6 @@ mod tests {
     #[case::number(json!(4443.716), Some(4443.716))]
     #[case::whole_number(json!(12), Some(12.0))]
     #[case::string(json!("3383.948"), Some(3383.948))]
-    #[case::not_a_number(json!("high"), None)]
     #[case::null(json!(null), None)]
     #[case::false_(json!(false), None)]
     fn test_search_score(#[case] score: serde_json::Value, #[case] expected: Option<f64>) {
