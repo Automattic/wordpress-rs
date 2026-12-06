@@ -14,6 +14,7 @@ use super::endpoint::{
     reader_blocks_endpoint::{ReaderBlocksRequestBuilder, ReaderBlocksRequestExecutor},
     reader_comments_endpoint::{ReaderCommentsRequestBuilder, ReaderCommentsRequestExecutor},
     reader_likes_endpoint::{ReaderLikesRequestBuilder, ReaderLikesRequestExecutor},
+    reader_post_endpoint::{ReaderPostRequestBuilder, ReaderPostRequestExecutor},
     reader_posts_endpoint::{ReaderPostsRequestBuilder, ReaderPostsRequestExecutor},
     reader_saved_endpoint::{ReaderSavedRequestBuilder, ReaderSavedRequestExecutor},
     reader_seen_endpoint::{ReaderSeenRequestBuilder, ReaderSeenRequestExecutor},
@@ -21,6 +22,7 @@ use super::endpoint::{
     reader_subscriptions_endpoint::{
         ReaderSubscriptionsRequestBuilder, ReaderSubscriptionsRequestExecutor,
     },
+    reader_tags_endpoint::{ReaderTagsRequestBuilder, ReaderTagsRequestExecutor},
     reader_users_endpoint::{ReaderUsersRequestBuilder, ReaderUsersRequestExecutor},
     shopping_cart_endpoint::{ShoppingCartRequestBuilder, ShoppingCartRequestExecutor},
     site_plans_endpoint::{SitePlansRequestBuilder, SitePlansRequestExecutor},
@@ -104,11 +106,13 @@ pub struct WpComApiRequestBuilder {
     reader_blocks: Arc<ReaderBlocksRequestBuilder>,
     reader_comments: Arc<ReaderCommentsRequestBuilder>,
     reader_likes: Arc<ReaderLikesRequestBuilder>,
+    reader_post: Arc<ReaderPostRequestBuilder>,
     reader_posts: Arc<ReaderPostsRequestBuilder>,
     reader_saved: Arc<ReaderSavedRequestBuilder>,
     reader_seen: Arc<ReaderSeenRequestBuilder>,
     reader_sites: Arc<ReaderSitesRequestBuilder>,
     reader_subscriptions: Arc<ReaderSubscriptionsRequestBuilder>,
+    reader_tags: Arc<ReaderTagsRequestBuilder>,
     reader_users: Arc<ReaderUsersRequestBuilder>,
     shopping_cart: Arc<ShoppingCartRequestBuilder>,
     site_plans: Arc<SitePlansRequestBuilder>,
@@ -169,11 +173,13 @@ impl WpComApiRequestBuilder {
             reader_blocks,
             reader_comments,
             reader_likes,
+            reader_post,
             reader_posts,
             reader_saved,
             reader_seen,
             reader_sites,
             reader_subscriptions,
+            reader_tags,
             reader_users,
             shopping_cart,
             site_plans,
@@ -241,11 +247,13 @@ pub struct WpComApiClient {
     reader_blocks: Arc<ReaderBlocksRequestExecutor>,
     reader_comments: Arc<ReaderCommentsRequestExecutor>,
     reader_likes: Arc<ReaderLikesRequestExecutor>,
+    reader_post: Arc<ReaderPostRequestExecutor>,
     reader_posts: Arc<ReaderPostsRequestExecutor>,
     reader_saved: Arc<ReaderSavedRequestExecutor>,
     reader_seen: Arc<ReaderSeenRequestExecutor>,
     reader_sites: Arc<ReaderSitesRequestExecutor>,
     reader_subscriptions: Arc<ReaderSubscriptionsRequestExecutor>,
+    reader_tags: Arc<ReaderTagsRequestExecutor>,
     reader_users: Arc<ReaderUsersRequestExecutor>,
     shopping_cart: Arc<ShoppingCartRequestExecutor>,
     site_plans: Arc<SitePlansRequestExecutor>,
@@ -303,11 +311,13 @@ impl WpComApiClient {
             reader_blocks,
             reader_comments,
             reader_likes,
+            reader_post,
             reader_posts,
             reader_saved,
             reader_seen,
             reader_sites,
             reader_subscriptions,
+            reader_tags,
             reader_users,
             shopping_cart,
             site_plans,
@@ -358,11 +368,13 @@ api_client_generate_endpoint_impl!(WpComApi, purchases);
 api_client_generate_endpoint_impl!(WpComApi, reader_blocks);
 api_client_generate_endpoint_impl!(WpComApi, reader_comments);
 api_client_generate_endpoint_impl!(WpComApi, reader_likes);
+api_client_generate_endpoint_impl!(WpComApi, reader_post);
 api_client_generate_endpoint_impl!(WpComApi, reader_posts);
 api_client_generate_endpoint_impl!(WpComApi, reader_saved);
 api_client_generate_endpoint_impl!(WpComApi, reader_seen);
 api_client_generate_endpoint_impl!(WpComApi, reader_sites);
 api_client_generate_endpoint_impl!(WpComApi, reader_subscriptions);
+api_client_generate_endpoint_impl!(WpComApi, reader_tags);
 api_client_generate_endpoint_impl!(WpComApi, reader_users);
 api_client_generate_endpoint_impl!(WpComApi, shopping_cart);
 api_client_generate_endpoint_impl!(WpComApi, site_plans);
