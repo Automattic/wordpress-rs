@@ -301,13 +301,9 @@ mod tests {
                 &ReaderListPostsParams {
                     number: Some(40),
                     page_handle: Some("abc==".to_string()),
-                    page: Some(2),
-                    order: Some(ReaderStreamOrder::Asc),
-                    before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-                    after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
                 },
             ),
-            "/read/list/automattic/a12s/posts?number=40&page_handle=abc%3D%3D&page=2&order=ASC&before=2026-11-01T00%3A00%3A00%2B00%3A00&after=2026-10-01T00%3A00%3A00%2B00%3A00",
+            "/read/list/automattic/a12s/posts?number=40&page_handle=abc%3D%3D",
         );
     }
 
@@ -331,10 +327,9 @@ mod tests {
                 tags: tags(),
                 sort: Some(ReaderDiscoverSort::Latest),
                 age_based_decay: Some(0.5),
-                refresh: Some(3),
                 locale: Some("fr".to_string()),
             }),
-            "/read/streams/discover?count=8&page_handle=abc%3D%3D&tags=photography%2Ctravel&sort=latest&age_based_decay=0.5&refresh=3&_locale=fr",
+            "/read/streams/discover?count=8&page_handle=abc%3D%3D&tags=photography%2Ctravel&sort=latest&age_based_decay=0.5&_locale=fr",
         );
     }
 
