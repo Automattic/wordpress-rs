@@ -129,6 +129,31 @@ where
     object_or_none(serde_json::Value::deserialize(deserializer)?).map_err(de::Error::custom)
 }
 
+/// Deserialize an optional object the API may send as an empty object or
+/// array, an empty string, `false`, or `null` when there isn't one.
+///
+/// Accepts:
+/// - An object with members → deserialized as `T`
+/// - `{}`, `[]`, `""`, `false`, or `null` → `None`
+///
+/// # Errors
+///
+/// Returns an error for an object that is not a valid `T`, and for any other
+/// value.
+pub fn deserialize_object_or_empty_as_none<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    T: DeserializeOwned,
+    D: de::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Object(object) if object.is_empty() => Ok(None),
+        serde_json::Value::String(text) if text.is_empty() => Ok(None),
+        value => object_or_none(value).map_err(de::Error::custom),
+    }
+}
+
 /// Deserialize an optional object that WordPress.com may replace with the error
 /// it couldn't fetch it with: an object with an `errors` member, as PHP encodes
 /// a `WP_Error`.
@@ -209,6 +234,12 @@ mod tests {
     }
 
     #[derive(Debug, Deserialize)]
+    struct ObjectOrEmpty {
+        #[serde(default, deserialize_with = "deserialize_object_or_empty_as_none")]
+        value: Option<Identified>,
+    }
+
+    #[derive(Debug, Deserialize)]
     struct ObjectOrWpError {
         #[serde(default, deserialize_with = "deserialize_object_or_wp_error_as_none")]
         value: Option<Identified>,
@@ -222,6 +253,31 @@ mod tests {
 
     const WP_ERROR: &str =
         r#"{"errors": {"site_gone": ["Gone"]}, "error_data": {"site_gone": 410}}"#;
+
+    #[rstest]
+    #[case(r#"{"value": {"id": 1}}"#, Some(Identified { id: 1 }))]
+    #[case(r#"{"value": {}}"#, None)]
+    #[case(r#"{"value": []}"#, None)]
+    #[case(r#"{"value": ""}"#, None)]
+    #[case(r#"{"value": false}"#, None)]
+    #[case(r#"{"value": null}"#, None)]
+    #[case(r#"{}"#, None)]
+    fn test_deserialize_object_or_empty_as_none(
+        #[case] json: &str,
+        #[case] expected: Option<Identified>,
+    ) {
+        let result: ObjectOrEmpty = serde_json::from_str(json).expect("it parses");
+        assert_eq!(result.value, expected);
+    }
+
+    #[rstest]
+    #[case(r#"{"value": {"id": "not a number"}}"#)]
+    #[case(r#"{"value": true}"#)]
+    #[case(r#"{"value": "text"}"#)]
+    #[case(r#"{"value": [{"id": 1}]}"#)]
+    fn test_deserialize_object_or_empty_as_none_errors(#[case] json: &str) {
+        assert!(serde_json::from_str::<ObjectOrEmpty>(json).is_err());
+    }
 
     #[rstest]
     #[case(r#"{"value": {"id": 1}}"#, Some(Identified { id: 1 }))]

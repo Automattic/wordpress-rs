@@ -223,6 +223,82 @@ where
     }
 }
 
+/// Deserialize an optional `u64` from a number or a string, treating negative
+/// numbers, an empty string, `false`, and `null` as `None`.
+///
+/// For values WordPress.com sends as `-1` when there isn't one, such as the site
+/// of a Jetpack post's author, and for counts and sizes it sometimes sends as a
+/// negative number.
+///
+/// Accepts:
+/// - `123` or `"123"` → `Some(123)`
+/// - A negative number, such as `-1` → `None`
+/// - `""`, `false`, or `null` → `None`
+///
+/// # Errors
+///
+/// Returns an error for `true`, non-numeric strings, fractions, arrays, or
+/// objects.
+pub fn deserialize_u64_or_string_or_none_with_negative_as_none<'de, D>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sent {
+        Unsigned(u64),
+        // Only a negative number gets here: any other is `Unsigned`.
+        Signed(i64),
+        String(String),
+        Bool(bool),
+    }
+
+    match Option::<Sent>::deserialize(deserializer)? {
+        None | Some(Sent::Bool(false)) => Ok(None),
+        Some(Sent::Unsigned(number)) => Ok(Some(number)),
+        Some(Sent::Signed(number)) => Ok(u64::try_from(number).ok()),
+        Some(Sent::String(string)) if string.is_empty() => Ok(None),
+        Some(Sent::String(string)) => string.parse().map(Some).map_err(de::Error::custom),
+        Some(Sent::Bool(true)) => Err(de::Error::custom(
+            "expected a number, a string, `false`, or `null`, got `true`",
+        )),
+    }
+}
+
+/// Deserialize an optional `f64` from a number or a string, treating `false`
+/// and `null` as `None`.
+///
+/// Accepts:
+/// - `2.5` or `"2.5"` → `Some(2.5)`
+/// - `false` or `null` → `None`
+///
+/// # Errors
+///
+/// Returns an error for `true`, non-numeric strings, arrays, or objects.
+pub fn deserialize_f64_or_string_or_none<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sent {
+        Number(f64),
+        String(String),
+        Bool(bool),
+    }
+
+    match Option::<Sent>::deserialize(deserializer)? {
+        None | Some(Sent::Bool(false)) => Ok(None),
+        Some(Sent::Number(number)) => Ok(Some(number)),
+        Some(Sent::String(string)) => string.parse().map(Some).map_err(de::Error::custom),
+        Some(Sent::Bool(true)) => Err(de::Error::custom(
+            "expected a number, a string, `false`, or `null`, got `true`",
+        )),
+    }
+}
+
 struct DeserializeI64OrStringVisitor;
 
 impl de::Visitor<'_> for DeserializeI64OrStringVisitor {
@@ -645,6 +721,68 @@ mod tests {
     pub struct U64OrNoneWithNegativeAsNone {
         #[serde(deserialize_with = "deserialize_u64_or_none_with_negative_as_none")]
         pub u64: Option<u64>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct U64OrStringOrNoneWithNegative {
+        #[serde(
+            default,
+            deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
+        )]
+        value: Option<u64>,
+    }
+
+    #[rstest]
+    #[case(r#"{"value": 7}"#, Some(7))]
+    #[case(r#"{"value": "7"}"#, Some(7))]
+    #[case(r#"{"value": 0}"#, Some(0))]
+    #[case(r#"{"value": -1}"#, None)]
+    #[case(r#"{"value": ""}"#, None)]
+    #[case(r#"{"value": false}"#, None)]
+    #[case(r#"{"value": null}"#, None)]
+    #[case(r#"{}"#, None)]
+    fn test_deserialize_u64_or_string_or_none_with_negative_as_none(
+        #[case] json: &str,
+        #[case] expected: Option<u64>,
+    ) {
+        let result: U64OrStringOrNoneWithNegative = serde_json::from_str(json).expect("it parses");
+        assert_eq!(result.value, expected);
+    }
+
+    #[rstest]
+    #[case(r#"{"value": true}"#)]
+    #[case(r#"{"value": "seven"}"#)]
+    #[case(r#"{"value": 1.5}"#)]
+    #[case(r#"{"value": [7]}"#)]
+    #[case(r#"{"value": {"count": 7}}"#)]
+    fn test_deserialize_u64_or_string_or_none_with_negative_as_none_errors(#[case] json: &str) {
+        assert!(serde_json::from_str::<U64OrStringOrNoneWithNegative>(json).is_err());
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct F64OrStringOrNone {
+        #[serde(default, deserialize_with = "deserialize_f64_or_string_or_none")]
+        value: Option<f64>,
+    }
+
+    #[rstest]
+    #[case(r#"{"value": 4443.716}"#, Some(4443.716))]
+    #[case(r#"{"value": 12}"#, Some(12.0))]
+    #[case(r#"{"value": "3383.948"}"#, Some(3383.948))]
+    #[case(r#"{"value": false}"#, None)]
+    #[case(r#"{"value": null}"#, None)]
+    #[case(r#"{}"#, None)]
+    fn test_deserialize_f64_or_string_or_none(#[case] json: &str, #[case] expected: Option<f64>) {
+        let result: F64OrStringOrNone = serde_json::from_str(json).expect("it parses");
+        assert_eq!(result.value, expected);
+    }
+
+    #[rstest]
+    #[case(r#"{"value": true}"#)]
+    #[case(r#"{"value": "high"}"#)]
+    #[case(r#"{"value": [1.5]}"#)]
+    fn test_deserialize_f64_or_string_or_none_errors(#[case] json: &str) {
+        assert!(serde_json::from_str::<F64OrStringOrNone>(json).is_err());
     }
 
     #[rstest]
