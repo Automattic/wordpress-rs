@@ -88,10 +88,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     };
 
                     let photography = tag("photography").await?;
-                    if photography.slug.0 != "photography"
-                        || photography.title.as_deref() != Some("Photography")
-                        || photography.id.is_none()
-                    {
+                    if photography.slug.0 != "photography" || photography.title != "Photography" {
                         return Err(format!("Not the tag asked for: {photography:?}").into());
                     }
 
@@ -135,7 +132,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     }
                     if interests
                         .iter()
-                        .any(|interest| interest.title.is_none() || interest.slug.0.is_empty())
+                        .any(|interest| interest.title.is_empty() || interest.slug.0.is_empty())
                     {
                         return Err("An interest is missing its title or slug".into());
                     }
