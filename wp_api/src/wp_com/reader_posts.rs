@@ -30,7 +30,8 @@ use std::fmt;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::{
     LenientVec, deserialize_non_empty_string_or_none, deserialize_optional_bool_or_int,
-    deserialize_u64_or_string_or_none, deserialize_u64_or_string_or_none_as_t,
+    deserialize_u64_or_string, deserialize_u64_or_string_as_t, deserialize_u64_or_string_or_none,
+    deserialize_u64_or_string_or_none_as_t,
 };
 
 /// A post in a Reader stream.
@@ -361,8 +362,7 @@ pub struct ReaderUnreadablePost {
 }
 
 /// Sorts a page's posts into the ones that were read and the ones that weren't.
-pub(crate) fn sort_posts<T>(posts: Option<LenientVec<T>>) -> (Vec<T>, Vec<ReaderUnreadablePost>) {
-    let posts = posts.unwrap_or_default();
+pub(crate) fn sort_posts<T>(posts: LenientVec<T>) -> (Vec<T>, Vec<ReaderUnreadablePost>) {
     let unreadable = posts
         .invalid
         .into_iter()
@@ -415,7 +415,7 @@ struct RawReaderPostsResponse {
 
 impl From<RawReaderPostsResponse> for ReaderPostsResponse {
     fn from(raw: RawReaderPostsResponse) -> Self {
-        let (posts, unreadable_posts) = sort_posts(raw.posts);
+        let (posts, unreadable_posts) = sort_posts(raw.posts.unwrap_or_default());
         Self {
             posts,
             unreadable_posts,
@@ -649,8 +649,12 @@ impl_as_query_value_from_to_string!(ReaderSearchSort);
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct ReaderSearchPostsParams {
     /// What to search for. Without it the API answers 400.
+    ///
+    /// An address of a feed the Reader knows, such as `https://example.com/feed/`, returns that
+    /// feed's posts rather than a search's, with no [`ReaderSearchPostsResponse::algorithm`] and
+    /// no next page.
     pub q: String,
-    /// The number of posts to return: 20 by default, and 20 at most. The API answers 400 to more.
+    /// The number of posts to return: 10 by default, and 20 at most. The API answers 400 to more.
     #[uniffi(default = None)]
     pub number: Option<u32>,
     /// The previous page's [`ReaderSearchPostsResponse::next_page_handle`]. Send the `sort` that
@@ -675,8 +679,9 @@ pub struct ReaderSearchPostsParams {
     /// the same posts, `pt-br` the same as `pt`, and `zh-tw` the same as `zh`. It answers no posts to
     /// `FR`, to a language it doesn't know such as `xx`, and to an old code such as `iw` (send `he`).
     /// WordPress.com's own code is the one it reads where that isn't the two-letter one: `bel` for
-    /// Belarusian and `kir` for Kyrgyz find posts, and `be` and `ky` find none. Without it, or empty,
-    /// the results are those of `en`. Measured on 2026-11-20.
+    /// Belarusian and `kir` for Kyrgyz find posts, and `be` and `ky` find none. Measured on
+    /// 2026-11-20. Without it, or empty, the API searches in the user's language, and in `en`
+    /// signed out.
     ///
     /// `locale` and `_locale` change nothing here.
     #[uniffi(default = None)]
@@ -756,7 +761,8 @@ pub struct ReaderSearchPostsResponse {
     /// arrive twice, or not at all.
     #[uniffi(default = None)]
     pub next_page_handle: Option<String>,
-    /// The name of the algorithm that picked the results.
+    /// The name of the algorithm that picked the results. `None` when `q` was a feed's address
+    /// and the page is that feed's posts.
     #[uniffi(default = None)]
     pub algorithm: Option<String>,
     /// The [`ReaderSearchPost::date_added`] of two of the page's posts. Don't page with it: page
@@ -767,8 +773,7 @@ pub struct ReaderSearchPostsResponse {
 
 #[derive(Deserialize)]
 struct RawReaderSearchPostsResponse {
-    #[serde(default)]
-    posts: Option<LenientVec<ReaderSearchPost>>,
+    posts: LenientVec<ReaderSearchPost>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     next_page: Option<String>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
@@ -796,10 +801,10 @@ wp_content_string_id!(ReaderListSlug);
 /// Query parameters for a Reader list's posts. For the next page, pass the page's
 /// [`ReaderListPostsResponse::next_page_handle`] as `page_handle`.
 ///
-/// The API declares `page`, `order`, `before` and `after` too. None of them changed anything in
-/// the responses that were looked at, and neither did `meta`. `fields` empties the response. Nor
-/// does a language: `lang`, `locale` and `_locale` left the list's posts as they were (measured on
-/// 2026-11-20).
+/// The API declares `page`, `order`, `before` and `after` too, but this version of the stream
+/// doesn't read them. `meta` changed nothing in the responses that were looked at, and `fields`
+/// empties the response. Nor does a language: `lang`, `locale` and `_locale` left the list's posts
+/// as they were (measured on 2026-11-20).
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // The stream pages with `page_handle` rather than a page number.
 pub struct ReaderListPostsParams {
@@ -810,21 +815,6 @@ pub struct ReaderListPostsParams {
     /// The previous page's [`ReaderListPostsResponse::next_page_handle`].
     #[uniffi(default = None)]
     pub page_handle: Option<String>,
-    /// The page to return, counting from 1. It changed nothing in the responses that were looked
-    /// at.
-    #[uniffi(default = None)]
-    pub page: Option<u32>,
-    /// The order of the posts. It changed nothing in the responses that were looked at.
-    #[uniffi(default = None)]
-    pub order: Option<ReaderStreamOrder>,
-    /// Only return posts published before this time. It changed nothing in the responses that
-    /// were looked at.
-    #[uniffi(default = None)]
-    pub before: Option<WpGmtDateTime>,
-    /// Only return posts published after this time. It changed nothing in the responses that were
-    /// looked at.
-    #[uniffi(default = None)]
-    pub after: Option<WpGmtDateTime>,
 }
 
 /// A page of a Reader list's posts, newest first.
@@ -848,6 +838,8 @@ pub struct ReaderListPostsResponse {
     pub next_page_handle: Option<String>,
 }
 
+/// A list with nothing in it answers with an empty list rather than an object, which reads as one
+/// without `cards`.
 #[derive(Deserialize)]
 struct RawReaderListPostsResponse {
     #[serde(default)]
@@ -876,7 +868,7 @@ impl RawCard {
 
 impl From<RawReaderListPostsResponse> for ReaderListPostsResponse {
     fn from(raw: RawReaderListPostsResponse) -> Self {
-        let (cards, mut unreadable_posts) = sort_posts(raw.cards);
+        let (cards, mut unreadable_posts) = sort_posts(raw.cards.unwrap_or_default());
         let mut posts = Vec::new();
         let mut missing_posts = 0;
         for card in cards {
@@ -988,8 +980,9 @@ pub struct ReaderTagPostsResponse {
     /// The posts on the page that couldn't be read. Almost always empty.
     #[uniffi(default = [])]
     pub unreadable_posts: Vec<ReaderUnreadablePost>,
-    /// Pass it as `page_handle` for the next page of posts sorted by date. `None` on the last
-    /// page. Posts sorted by popularity page by `page`: their handle returns the first page again.
+    /// Pass it as `page_handle` for the next page of posts sorted by date. `None` on a page with no
+    /// posts, which is how the end shows: a page with posts has one, even the last. Posts sorted
+    /// by popularity page by `page`: their handle returns the first page again.
     #[uniffi(default = None)]
     pub next_page_handle: Option<String>,
     /// The dates the page covers. Missing when the posts are sorted by popularity.
@@ -999,8 +992,7 @@ pub struct ReaderTagPostsResponse {
 
 #[derive(Deserialize)]
 struct RawReaderTagPostsResponse {
-    #[serde(default)]
-    posts: Option<LenientVec<ReaderPost>>,
+    posts: LenientVec<ReaderPost>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     next_page_handle: Option<String>,
     #[serde(default)]
@@ -1096,57 +1088,42 @@ pub enum ReaderCard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderCardSite")]
 pub struct ReaderCardSite {
-    #[uniffi(default = None)]
-    pub site_id: Option<WpComSiteId>,
+    pub site_id: WpComSiteId,
     /// `None` for a site the Reader has no feed for.
     #[uniffi(default = None)]
     pub feed_id: Option<ReaderFeedId>,
-    #[uniffi(default = None)]
-    pub name: Option<String>,
+    pub name: String,
     #[uniffi(default = None)]
     pub description: Option<String>,
-    #[uniffi(default = None)]
-    pub url: Option<String>,
+    pub url: String,
     #[uniffi(default = None)]
     pub feed_url: Option<String>,
     /// The site's icon: `icon.img`, else `icon.ico`. Many sites have none.
     #[uniffi(default = None)]
     pub icon_url: Option<String>,
-    #[uniffi(default = None)]
-    pub is_private: Option<bool>,
-    #[uniffi(default = None)]
-    pub is_jetpack: Option<bool>,
-    /// Whether to show the site as its feed rather than as a WordPress.com site.
-    #[uniffi(default = None)]
-    pub prefer_feed: Option<bool>,
-    #[uniffi(default = None)]
-    pub subscribers_count: Option<u64>,
+    pub is_private: bool,
+    pub is_jetpack: bool,
+    /// Whether to show the site as its feed rather than as a WordPress.com site. `true` for a VIP
+    /// site.
+    pub prefer_feed: bool,
+    pub subscribers_count: u64,
 }
 
 #[derive(Deserialize)]
 struct RawReaderCardSite {
-    #[serde(
-        rename = "ID",
-        default,
-        deserialize_with = "deserialize_u64_or_string_or_none_as_t"
-    )]
-    site_id: Option<WpComSiteId>,
+    #[serde(rename = "ID", deserialize_with = "deserialize_u64_or_string_as_t")]
+    site_id: WpComSiteId,
     #[serde(
         rename = "feed_ID",
         default,
         deserialize_with = "deserialize_u64_or_string_or_none_as_t"
     )]
     feed_id: Option<ReaderFeedId>,
-    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
-    name: Option<String>,
+    name: String,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     description: Option<String>,
-    #[serde(
-        rename = "URL",
-        default,
-        deserialize_with = "deserialize_non_empty_string_or_none"
-    )]
-    url: Option<String>,
+    #[serde(rename = "URL")]
+    url: String,
     #[serde(
         rename = "feed_URL",
         default,
@@ -1155,14 +1132,11 @@ struct RawReaderCardSite {
     feed_url: Option<String>,
     #[serde(default, deserialize_with = "deserialize_object_or_empty")]
     icon: Option<RawSiteIcon>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    is_private: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    jetpack: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
-    prefer_feed: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_optional_count")]
-    subscribers_count: Option<u64>,
+    is_private: bool,
+    jetpack: bool,
+    prefer_feed: bool,
+    #[serde(deserialize_with = "deserialize_u64_or_string")]
+    subscribers_count: u64,
 }
 
 impl From<RawReaderCardSite> for ReaderCardSite {
@@ -1216,8 +1190,7 @@ pub struct ReaderUnreadableCard {
 }
 
 /// Reads a page's cards, and lists the ones that can't be read.
-fn sort_cards(cards: Option<LenientVec<RawCard>>) -> (Vec<ReaderCard>, Vec<ReaderUnreadableCard>) {
-    let cards = cards.unwrap_or_default();
+fn sort_cards(cards: LenientVec<RawCard>) -> (Vec<ReaderCard>, Vec<ReaderUnreadableCard>) {
     let mut unreadable: Vec<_> = cards
         .invalid
         .into_iter()
@@ -1370,16 +1343,10 @@ pub struct ReaderDiscoverParams {
     /// How the posts are picked. The API's default is [`ReaderDiscoverSort::Popular`].
     #[uniffi(default = None)]
     pub sort: Option<ReaderDiscoverSort>,
-    /// How much to hold a post's age against it, between 0 and 1. It changed nothing in the
-    /// responses that were looked at.
+    /// How much to hold a post's age against it, between 0 and 1. The API's default is 0.5. It
+    /// changed nothing in the responses that were looked at.
     #[uniffi(default = None)]
     pub age_based_decay: Option<f64>,
-    /// How many times the reader has refreshed Discover, for the first page of a refresh: both
-    /// WordPress apps send one when the reader pulls to refresh, so the server can rotate the posts
-    /// it picks (Android's `ReaderPostRepository.requestPostsForDiscoverStream`, iOS's
-    /// `ReaderDiscoverStreamViewController.fetch`). A live measurement found no difference it makes.
-    #[uniffi(default = None)]
-    pub refresh: Option<u32>,
     /// The language of the posts, sent as `_locale`: only posts in it are returned. The API reads
     /// the language's first part only, and only in lower case: `fr`, `fr-ca` and `fr_FR` answer the
     /// same posts, `pt-br` the same as `pt`, and `zh-tw` the same as `zh`. It answers no posts at all
@@ -1418,8 +1385,7 @@ pub struct ReaderDiscoverResponse {
 
 #[derive(Deserialize)]
 struct RawReaderDiscoverResponse {
-    #[serde(default)]
-    cards: Option<LenientVec<RawCard>>,
+    cards: LenientVec<RawCard>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     next_page_handle: Option<String>,
     #[serde(default)]
@@ -1488,8 +1454,7 @@ pub struct ReaderFirstPostsResponse {
 
 #[derive(Deserialize)]
 struct RawReaderFirstPostsResponse {
-    #[serde(default)]
-    cards: Option<LenientVec<RawCard>>,
+    cards: LenientVec<RawCard>,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     next_page_handle: Option<String>,
 }
@@ -2433,19 +2398,16 @@ mod tests {
             panic!("the second card is recommended sites");
         };
         assert_eq!(sites.len(), 2);
-        assert_eq!(sites[0].site_id, Some(WpComSiteId(6001)));
+        assert_eq!(sites[0].site_id, WpComSiteId(6001));
         assert_eq!(sites[0].feed_id, Some(ReaderFeedId(7001)));
-        assert_eq!(sites[0].name.as_deref(), Some("Example Site 1"));
-        assert_eq!(
-            sites[0].url.as_deref(),
-            Some("https://examplesite1.wordpress.com")
-        );
+        assert_eq!(sites[0].name, "Example Site 1");
+        assert_eq!(sites[0].url, "https://examplesite1.wordpress.com");
         assert_eq!(
             sites[0].icon_url.as_deref(),
             Some("https://example.com/icon.png")
         );
-        assert_eq!(sites[0].is_jetpack, Some(true));
-        assert_eq!(sites[0].subscribers_count, Some(10));
+        assert!(sites[0].is_jetpack);
+        assert_eq!(sites[0].subscribers_count, 10);
         assert_eq!(sites[1].icon_url, None, "The API sent `null` for its icon");
 
         let ReaderCard::SuggestedTags { tags } = &page.cards[2] else {
@@ -2481,8 +2443,8 @@ mod tests {
             panic!("the second card is new sites");
         };
         assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].site_id, Some(WpComSiteId(6001)));
-        assert_eq!(sites[0].subscribers_count, Some(10));
+        assert_eq!(sites[0].site_id, WpComSiteId(6001));
+        assert_eq!(sites[0].subscribers_count, 10);
     }
 
     /// Discover's last page: a card of recommended sites, no posts, no handle and no interests.
@@ -2590,13 +2552,30 @@ mod tests {
         );
     }
 
+    /// A site of a card of sites, with the fields the API always sends.
+    fn site(id: u64) -> serde_json::Value {
+        json!({
+            "ID": id,
+            "name": format!("Site {id}"),
+            "description": "",
+            "URL": format!("https://site{id}.example.com"),
+            "feed_ID": null,
+            "feed_URL": null,
+            "icon": null,
+            "is_private": false,
+            "jetpack": false,
+            "prefer_feed": false,
+            "subscribers_count": 0,
+        })
+    }
+
     /// A site or a tag that can't be read is left out of its card, and listed.
     #[test]
     fn test_a_card_keeps_its_sites_and_tags_when_one_cannot_be_read() {
         let page: ReaderFirstPostsResponse = serde_json::from_str(
             &json!({
                 "cards": [
-                    { "type": "new_sites", "data": [{ "ID": 1, "name": "One" }, "not a site", { "ID": 2 }] },
+                    { "type": "new_sites", "data": [site(1), "not a site", { "ID": 3, "name": "No URL" }, site(2)] },
                     { "type": "interests_you_may_like", "data": [{ "title": "No slug" }, { "slug": "art" }] },
                 ],
             })
@@ -2608,7 +2587,7 @@ mod tests {
             panic!("the first card is new sites");
         };
         let ids: Vec<_> = sites.iter().map(|site| site.site_id).collect();
-        assert_eq!(ids, [Some(WpComSiteId(1)), Some(WpComSiteId(2))]);
+        assert_eq!(ids, [WpComSiteId(1), WpComSiteId(2)]);
         let ReaderCard::SuggestedTags { tags } = &page.cards[1] else {
             panic!("the second card is suggested tags");
         };
@@ -2620,33 +2599,37 @@ mod tests {
             .iter()
             .map(|card| card.card_type.as_deref())
             .collect();
-        assert_eq!(kinds, [Some("new_sites"), Some("interests_you_may_like")]);
+        assert_eq!(
+            kinds,
+            [
+                Some("new_sites"),
+                Some("new_sites"),
+                Some("interests_you_may_like")
+            ]
+        );
     }
 
     #[test]
     fn test_card_site_fields_that_vary_in_shape() {
-        let site: ReaderCardSite = serde_json::from_value(json!({
-            "ID": "12",
-            "feed_ID": null,
-            "feed_URL": null,
-            "name": "",
-            "icon": [],
-            "jetpack": 1,
-            "subscribers_count": "7",
-            "blog_id": null,
-        }))
-        .unwrap();
-        assert_eq!(site.site_id, Some(WpComSiteId(12)));
-        assert_eq!(site.feed_id, None);
-        assert_eq!(site.feed_url, None);
-        assert_eq!(site.name, None);
-        assert_eq!(site.icon_url, None);
-        assert_eq!(site.is_jetpack, Some(true));
-        assert_eq!(site.subscribers_count, Some(7));
+        let mut sent = site(12);
+        sent["ID"] = json!("12");
+        sent["name"] = json!("");
+        sent["icon"] = json!([]);
+        sent["jetpack"] = json!(true);
+        sent["subscribers_count"] = json!("7");
+        let site_read: ReaderCardSite = serde_json::from_value(sent).expect("the site parses");
+        assert_eq!(site_read.site_id, WpComSiteId(12));
+        assert_eq!(site_read.feed_id, None);
+        assert_eq!(site_read.feed_url, None);
+        assert_eq!(site_read.name, "");
+        assert_eq!(site_read.description, None);
+        assert_eq!(site_read.icon_url, None);
+        assert!(site_read.is_jetpack);
+        assert_eq!(site_read.subscribers_count, 7);
 
-        let favicon: ReaderCardSite =
-            serde_json::from_value(json!({ "ID": 1, "icon": { "ico": "https://a/favicon.ico" } }))
-                .unwrap();
+        let mut sent = site(1);
+        sent["icon"] = json!({ "ico": "https://a/favicon.ico" });
+        let favicon: ReaderCardSite = serde_json::from_value(sent).expect("the site parses");
         assert_eq!(favicon.icon_url.as_deref(), Some("https://a/favicon.ico"));
     }
 
