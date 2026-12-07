@@ -10,7 +10,8 @@
 //!   from this request to mean the post has none.
 //! - A feed's post has both. When the feed belongs to a WordPress.com or Jetpack site, it's the
 //!   site's post: its `ID` is the post ID, and it isn't external. It also has
-//!   [`ReaderPost::word_count`], which no stream sends, and [`ReaderPost::is_jetpack`], which a
+//!   [`ReaderPost::word_count`], which tag and site streams don't send, and
+//!   [`ReaderPost::is_jetpack`], which a
 //!   site's post leaves out. An RSS post asked for on its own has nothing about comment
 //!   subscriptions, which the same post in a stream has.
 //! - A Jetpack site's feed item that the server hasn't merged with the site's post yet is
@@ -25,9 +26,10 @@
 //! A post found by its slug comes from the general posts endpoint, which sends a different shape.
 //! See [`ReaderPostBySlug`].
 //!
-//! There are two ways from a post's address to its IDs. Signed in, [`ReaderResolvedUrl`] takes the
-//! whole address, and works for a site on its own domain. Signed out, only the slug does: split the
-//! address into the site's domain and the post's slug, and ask for a [`ReaderPostBySlug`].
+//! There are two ways from a post's address to its IDs. With a token issued to the WordPress app
+//! for iOS or Android, [`ReaderResolvedUrl`] takes the whole address, and works for a site on its
+//! own domain. Signed out, or with another app's token, only the slug does: split the address into
+//! the site's domain and the post's slug, and ask for a [`ReaderPostBySlug`].
 
 use crate::{
     date::WpGmtDateTime,
