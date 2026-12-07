@@ -180,13 +180,11 @@ mod tests {
                     algorithm: Some("a".to_string()),
                     algorithm_local: Some("b".to_string()),
                     algorithm_global: Some("c".to_string()),
-                    shuffle_posts_local: Some(true),
-                    shuffle_posts_global: Some(false),
                     meta: Some("site".to_string()),
                     fields: Some("ID,site_ID,railcar".to_string()),
                 },
             ),
-            "/read/site/3584907/post/29614/related?size_global=2&size_local=3&lang=en&algorithm=a&algorithm_local=b&algorithm_global=c&shuffle_posts_local=1&shuffle_posts_global=0&meta=site&fields=ID%2Csite_ID%2Crailcar",
+            "/read/site/3584907/post/29614/related?size_global=2&size_local=3&lang=en&algorithm=a&algorithm_local=b&algorithm_global=c&meta=site&fields=ID%2Csite_ID%2Crailcar",
         );
     }
 

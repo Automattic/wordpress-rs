@@ -99,8 +99,8 @@ mod tests {
     fn all_params() -> ReaderStreamParams {
         ReaderStreamParams {
             number: Some(7),
-            before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-            after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+            before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+            after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
             meta: Some("site,likes".to_string()),
             fields: Some("ID,site_ID,date".to_string()),
         }
@@ -157,8 +157,8 @@ mod tests {
                     page_handle: Some("abc==".to_string()),
                     page: Some(2),
                     sort: Some(ReaderTagPostsSort::Popularity),
-                    before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-                    after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+                    before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+                    after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
                     locale: Some("fr".to_string()),
                 },
             ),
@@ -187,8 +187,8 @@ mod tests {
         validate_wp_com_rest_v1_2_endpoint(
             endpoint.liked(&ReaderLikedPostsParams {
                 number: Some(40),
-                before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-                after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+                before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+                after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
                 order: Some(ReaderStreamOrder::Asc),
                 page: Some(2),
                 meta: Some("site,likes".to_string()),
@@ -201,8 +201,8 @@ mod tests {
     fn all_organization_params() -> ReaderOrganizationPostsParams {
         ReaderOrganizationPostsParams {
             number: Some(40),
-            before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-            after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+            before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+            after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
             order: Some(ReaderStreamOrder::Desc),
             page: Some(2),
             meta: Some("site,likes".to_string()),
@@ -245,8 +245,8 @@ mod tests {
         validate_wp_com_rest_v1_2_endpoint(
             endpoint.freshly_pressed(&ReaderFreshlyPressedParams {
                 number: Some(40),
-                before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-                after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+                before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+                after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
                 content_width: Some(675),
                 thumb_width: Some(252),
                 thumb_height: Some(160),
@@ -273,8 +273,8 @@ mod tests {
                 page_handle: Some("offset=20&algorithm=read:search:posts/11".to_string()),
                 offset: Some(20),
                 sort: Some(ReaderSearchSort::Date),
-                before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-                after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+                before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+                after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
                 lang: Some("fr".to_string()),
                 algorithm: Some("read:search:posts/11".to_string()),
                 meta: Some("site,likes".to_string()),
@@ -365,8 +365,8 @@ mod tests {
                 page_handle: Some("abc==".to_string()),
                 page: Some(2),
                 sort: Some(ReaderTagPostsSort::Popularity),
-                before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
-                after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
+                before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
+                after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
                 locale: Some("fr".to_string()),
             }),
             "/read/tags/posts?tags=photography%2Ctravel&number=10&page_handle=abc%3D%3D&page=2&sort=popularity&before=2026-11-01T00%3A00%3A00%2B00%3A00&after=2026-10-01T00%3A00%3A00%2B00%3A00&_locale=fr",

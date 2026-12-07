@@ -773,16 +773,19 @@ mod tests {
     fn test_key_is_complete(#[case] key: ReaderSavedKey, #[case] complete: bool) {
         assert_eq!(key.is_complete(), complete);
         // A complete key reads back as itself, and only a complete key reads back.
-        let reread = serde_json::from_value::<ReaderSavedKey>(serde_json::to_value(&key).unwrap());
+        let reread = serde_json::from_value::<ReaderSavedKey>(
+            serde_json::to_value(&key).expect("it serializes"),
+        );
         assert_eq!(reread.ok(), complete.then_some(key));
     }
 
     #[test]
     fn test_keys_response_round_trips() {
         let json = include_str!("../../tests/wpcom/reader_saved/keys.json");
-        let response: ReaderSavedKeysResponse = serde_json::from_str(json).unwrap();
+        let response: ReaderSavedKeysResponse = serde_json::from_str(json).expect("it parses");
         let reparsed: ReaderSavedKeysResponse =
-            serde_json::from_value(serde_json::to_value(&response).unwrap()).unwrap();
+            serde_json::from_value(serde_json::to_value(&response).expect("it serializes"))
+                .expect("it parses");
         assert_eq!(reparsed, response);
     }
 
@@ -838,7 +841,7 @@ mod tests {
         );
         assert_eq!(
             post.date_saved,
-            Some("2020-02-24T22:38:38Z".parse().unwrap())
+            Some("2020-02-24T22:38:38Z".parse().expect("it parses"))
         );
     }
 
@@ -907,7 +910,7 @@ mod tests {
         assert_eq!(post.post.site_locale.as_deref(), Some("en"));
         assert_eq!(
             post.date_saved,
-            Some("2026-11-09T22:57:36Z".parse().unwrap())
+            Some("2026-11-09T22:57:36Z".parse().expect("it parses"))
         );
     }
 
@@ -1299,13 +1302,16 @@ mod tests {
             source: ReaderSavedSource::Android,
             page_details: None,
         };
-        assert_eq!(serde_json::to_value(save).unwrap(), expected);
+        assert_eq!(serde_json::to_value(save).expect("it serializes"), expected);
 
         let unsave = ReaderUnsavePostParams {
             key,
             source: ReaderSavedSource::Android,
         };
-        assert_eq!(serde_json::to_value(unsave).unwrap(), expected);
+        assert_eq!(
+            serde_json::to_value(unsave).expect("it serializes"),
+            expected
+        );
     }
 
     #[test]
@@ -1320,7 +1326,7 @@ mod tests {
             }),
         };
         assert_eq!(
-            serde_json::to_value(params).unwrap(),
+            serde_json::to_value(params).expect("it serializes"),
             json!({
                 "url": "https://example.com/page",
                 "source": "ios",
@@ -1337,7 +1343,7 @@ mod tests {
             source: ReaderSavedSource::Ios,
         };
         assert_eq!(
-            serde_json::to_value(params).unwrap(),
+            serde_json::to_value(params).expect("it serializes"),
             json!({
                 "keys": [{ "blog_id": 123, "post_id": 456 }, { "feed_item_id": 789 }],
                 "source": "ios",
@@ -1362,7 +1368,7 @@ mod tests {
     )]
     fn test_deserialize_key(#[case] value: serde_json::Value, #[case] expected: ReaderSavedKey) {
         assert_eq!(
-            serde_json::from_value::<ReaderSavedKey>(value).unwrap(),
+            serde_json::from_value::<ReaderSavedKey>(value).expect("it parses"),
             expected
         );
     }

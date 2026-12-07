@@ -37,7 +37,9 @@ use crate::{
     },
     wp_com::{
         WpComSiteId,
-        reader_posts::{ReaderPost, ReaderPostAuthor, ReaderPostTag, ReaderUnreadablePost},
+        reader_posts::{
+            ReaderPost, ReaderPostAuthor, ReaderPostTag, ReaderUnreadablePost, sort_posts,
+        },
         reader_saved::ReaderPostSaveIdentity,
     },
 };
@@ -221,6 +223,9 @@ impl TryFrom<RawReaderPostBySlug> for ReaderPostBySlug {
 ///
 /// Ask for some with [`Self::size_local`], [`Self::size_global`] or both: without either, the API
 /// returns none. There's one page.
+///
+/// The API also declares `shuffle_posts_local` and `shuffle_posts_global`, but whatever is sent,
+/// it never shuffles the same site's posts and always shuffles other sites'.
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // There's one page.
 pub struct ReaderRelatedPostsParams {
@@ -245,17 +250,6 @@ pub struct ReaderRelatedPostsParams {
     /// The name of the algorithm to pick other sites' posts with.
     #[uniffi(default = None)]
     pub algorithm_global: Option<String>,
-    /// Whether to shuffle the same site's posts before taking [`Self::size_local`] of them. The
-    /// API's default is not to. Sent as `1` or `0`: the API ignores `true` and `false`.
-    #[uniffi(default = None)]
-    #[append_query_custom("self.shuffle_posts_local.map(u32::from).as_ref()")]
-    pub shuffle_posts_local: Option<bool>,
-    /// Whether to shuffle other sites' posts before taking [`Self::size_global`] of them. The
-    /// API's default is to. Their order differs from one request to the next either way. Sent as
-    /// `1` or `0`: the API ignores `true` and `false`.
-    #[uniffi(default = None)]
-    #[append_query_custom("self.shuffle_posts_global.map(u32::from).as_ref()")]
-    pub shuffle_posts_global: Option<bool>,
     /// Extra data to include, comma-separated: `site` sends each post's site, which has its
     /// [`ReaderPost::site_locale`].
     #[uniffi(default = None)]
@@ -300,17 +294,9 @@ struct RawReaderRelatedPostsResponse {
 
 impl From<RawReaderRelatedPostsResponse> for ReaderRelatedPostsResponse {
     fn from(raw: RawReaderRelatedPostsResponse) -> Self {
-        let posts = raw.posts;
-        let unreadable_posts = posts
-            .invalid
-            .into_iter()
-            .map(|post| ReaderUnreadablePost {
-                identity: serde_json::from_str(post.json.get()).ok(),
-                error: post.error.to_string(),
-            })
-            .collect();
+        let (posts, unreadable_posts) = sort_posts(raw.posts);
         Self {
-            posts: posts.valid,
+            posts,
             unreadable_posts,
             algorithm_local: raw.algorithm_local,
             algorithm_global: raw.algorithm_global,
@@ -339,7 +325,7 @@ impl AppendUrlQueryPairs for ReaderResolveUrlParams {
 /// The post an address resolved to. Fetch it with these IDs.
 ///
 /// The API resolves a published post of a WordPress.com or Jetpack site, including one on a
-/// private site the user can read. It has no answer for anything else. Any other address on a
+/// private site. It has no answer for anything else. Any other address on a
 /// WordPress.com or Jetpack site, such as a page's, a tag's, a feed's, a Reader screen's, a short
 /// link or a post that isn't there, is a 404 `post_not_found` error. An address on a site that
 /// isn't on WordPress.com or Jetpack is a 404 `blog_not_found`.
