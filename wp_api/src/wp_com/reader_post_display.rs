@@ -8,6 +8,7 @@
 use crate::wp_com::reader_posts::{ReaderPost, reader_post_display_image_url};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The most characters a summary has, counting the `…` that ends one that was cut.
 const SUMMARY_MAX_CHARS: usize = 500;
@@ -565,27 +566,17 @@ fn cut_to_length(text: String, max_chars: usize) -> String {
     format!("{kept}…")
 }
 
-/// `text` up to `end`, or a little before it when that would cut a character from the marks or
-/// joiners that follow it, such as an accent or an emoji's skin tone.
-fn before_whole_character(text: &str, mut end: usize) -> &str {
-    let joins_previous = |c: char| {
-        matches!(c,
-            '\u{200d}'
-            | '\u{0300}'..='\u{036f}'
-            | '\u{20d0}'..='\u{20ff}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{1f3fb}'..='\u{1f3ff}'
-            | '\u{e0020}'..='\u{e007f}')
-    };
-    while end > 0 {
-        let next = text[end..].chars().next();
-        let previous = text[..end].chars().next_back();
-        if !next.is_some_and(joins_previous) && previous != Some('\u{200d}') {
-            break;
-        }
-        end -= previous.map_or(0, char::len_utf8);
-    }
-    &text[..end]
+/// `text` up to `end`, or a little before it when `end` falls inside a character as a reader sees
+/// it, such as a letter with an accent, a Thai consonant with its vowel, or an emoji with its skin
+/// tone or flag pair.
+fn before_whole_character(text: &str, end: usize) -> &str {
+    let start = text
+        .grapheme_indices(true)
+        .map(|(start, _)| start)
+        .take_while(|&start| start <= end)
+        .last()
+        .unwrap_or(0);
+    &text[..start]
 }
 
 /// A space that can be collapsed and trimmed. No-break spaces aren't: an author puts them
@@ -1554,6 +1545,8 @@ mod tests {
     #[case::a_skin_tone("👍\u{1f3fd}")]
     #[case::a_joined_emoji("👩\u{200d}💻")]
     #[case::an_accent("e\u{301}")]
+    #[case::a_thai_consonant_and_its_marks("ที่")]
+    #[case::a_flag("🇯🇵")]
     fn test_summary_cut_keeps_a_character_whole(#[case] character: &str) {
         // The limit falls inside the character that follows 498 letters.
         let excerpt = format!("{}{}{}", "a".repeat(498), character, "b".repeat(20));
