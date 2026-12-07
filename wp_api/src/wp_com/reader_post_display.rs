@@ -134,9 +134,9 @@ pub fn reader_post_summary(post: &ReaderPost) -> Option<String> {
 /// Where the apps differ:
 ///
 /// - **The word count.** iOS and the web use `word_count`. Android counts the words in the
-///   content. Tag and site streams don't send `word_count`, so most WordPress.com posts arrive
-///   without one. This uses `word_count` when it's there, and counts when it isn't. For posts
-///   that have one, the two counts are within a few percent of each other.
+///   content. Tag and site streams don't send `word_count`. This uses `word_count` when it's
+///   there, and counts when it isn't. For the posts compared, the two counts were within a few
+///   percent of each other.
 /// - **Rounding.** iOS rounds down, and shows nothing under 2 minutes. Android and the web round
 ///   up, to at least 1 minute. This follows Android and the web.
 /// - **The reading speed.** iOS uses 250 words a minute, Android 200 and the web 189. Android is
@@ -172,7 +172,7 @@ pub fn reader_post_reading_time_minutes(post: &ReaderPost) -> Option<u32> {
 /// Where the apps differ:
 ///
 /// - **The layouts.** iOS has two: the cross-post row, and one card for everything else. Android
-///   has the cross-post row, a gallery card, and a photo type it works out and no longer draws.
+///   has the cross-post row, a gallery card, and a photo type it works out but doesn't draw.
 ///   The web has all five. This has the web's five, so an app can tell them apart.
 /// - **A cross-post.** Both apps go by the `xpost_origin` entry in `metadata`, which is where
 ///   `cross_post` comes from. Android needs both of its IDs, to open the original, and so does
@@ -2145,7 +2145,7 @@ mod tests {
         reader_post_reading_time_minutes(&post);
         reader_post_card_type(&post);
         // A parser takes minutes over the first of these. This takes milliseconds: the limit is
-        // only there to fail if the time ever grows with the square of the size again.
+        // only there to fail if the time grows with the square of the size.
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }

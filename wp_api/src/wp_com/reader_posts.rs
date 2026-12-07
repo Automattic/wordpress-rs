@@ -446,8 +446,8 @@ impl From<RawReaderPostsResponse> for ReaderPostsResponse {
 /// The other streams that page by date have parameters of their own: [`ReaderLikedPostsParams`],
 /// [`ReaderOrganizationPostsParams`] and [`ReaderFreshlyPressedParams`].
 ///
-/// None of them takes a language: `lang`, `locale` and `_locale` left a site's posts and the
-/// Following stream as they were (measured on 2026-11-20).
+/// Neither a site's posts nor the Following stream takes a language: `lang`, `locale` and
+/// `_locale` left them as they were (measured on 2026-11-20).
 #[derive(Debug, Default, PartialEq, Eq, uniffi::Record, WpDeriveParamsField)]
 #[supports_pagination(false)] // The streams page by date rather than page number.
 pub struct ReaderStreamParams {
@@ -606,7 +606,8 @@ pub struct ReaderFreshlyPressedParams {
     /// The number of posts to return: 10 by default, and at most 40.
     #[uniffi(default = None)]
     pub number: Option<u32>,
-    /// Only return posts shown before this time. A post shown at that very second is left out.
+    /// Only return posts shown before this time. A post shown at that very second is left out,
+    /// unless `after` is sent too. When it isn't sent, the API uses noon UTC today.
     #[uniffi(default = None)]
     pub before: Option<WpGmtDateTime>,
     /// Only return posts shown at or after this time.
@@ -615,7 +616,7 @@ pub struct ReaderFreshlyPressedParams {
     /// The width, in pixels, to size the images in each post's content for. 480 by default.
     #[uniffi(default = None)]
     pub content_width: Option<u32>,
-    /// The width, in pixels, of the screenshot in `editorial.image`. 252 by default.
+    /// The width, in pixels, to size `editorial.image` for. 252 by default.
     #[uniffi(default = None)]
     pub thumb_width: Option<u32>,
     /// The height, in pixels, of thumbnail images. 160 by default. It changed nothing in the
@@ -1391,8 +1392,9 @@ pub struct ReaderDiscoverResponse {
     /// recommended sites and no posts.
     #[uniffi(default = None)]
     pub next_page_handle: Option<String>,
-    /// The tags the user follows, or the API's own choice for a signed-out request. The last page
-    /// doesn't send them.
+    /// The tags the user follows, or the API's own choice for a signed-out request. For a user
+    /// who follows no tags, or only `dailyprompt`, they're `wordpress`, with `dailyprompt` unless
+    /// the user unfollowed it. The last page doesn't send them.
     #[uniffi(default = [])]
     pub user_interests: Vec<ReaderTagSlug>,
 }
