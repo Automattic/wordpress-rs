@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
 ### Added
 
 - REST URL resolution can now attach endpoint query parameters via `ParsedUrl.by_appending_query_pairs` (Swift/Kotlin), so consumers building `?rest_route=` URLs no longer re-implement the `?`→`&` merge. It preserves any existing query, is order-stable, keeps duplicate keys, and form-urlencodes names and values — the same encoding `WpOrgSiteApiUrlResolver.resolve` already produces. Pairs are passed as the new `QueryPair` record. A pair whose name WordPress would read as `rest_route` (including PHP's rewrites such as `rest.route` or `rest route`) would override the route, so it throws `QueryPairError.ReservedName` instead ([#1543](https://github.com/Automattic/wordpress-rs/issues/1543)).
@@ -51,15 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Login site discovery now resolves a relative REST API link in the homepage's HTML (`<link rel="https://api.w.org/">`, such as `/wp/wp-json/`) against the address the homepage was served from, after any redirects, and its `<base href>`, as a browser does. A relative link was previously ignored, and discovery only found the REST API if it was at `<site>/wp-json`. The homepage's address is treated as a directory unless a redirect took it to another page, so `wp-json/` on `example.com/blog` resolves to `example.com/blog/wp-json/`. A link that is empty, isn't an `http` or `https` address, or is one a browser ignores (inside a `<template>`, or an SVG or MathML element) is skipped, and the next one is used.
 - Login site discovery now also tries `<site>/wp-json` when the REST API address a site advertises isn't a REST API root, or is on another host and can't be reached, where it previously gave up. It doesn't retry after a cancelled request, when the device is offline, or when a request to the site's own host got no answer. If that fails too, it reports the advertised address's failure. The `<site>/wp-json` address no longer has a doubled slash (`/blog//wp-json`) when the site address ends in `/`.
 - `WpNetworkResponse::get_link_header`, which login site discovery and pagination use, now resolves a relative `Link` header target (such as `</wp-json/>; rel="https://api.w.org/"`) against the URL the response came from, after any redirects, as RFC 8288 says. A relative target was previously ignored. It also no longer loses a link whose URL contains a comma, or the rest of a header line when one entry is malformed, no longer cuts a URL at a `;`, and no longer returns every link twice. Links with an `anchor` parameter, which describe another resource, and targets that aren't `http` or `https` are left out. Login site discovery resolves the homepage's `Link` header the same way as its `<link>` tag, treating the homepage's address as a directory in the same cases.
-
-### Fixed
-
+- The Kotlin `WpRequestExecutor` no longer makes `WpApiClient.request` throw an `InternalException` when it's asked to request an address that isn't `http` or `https`, such as a `file:` API root. OkHttp refuses those addresses, and its `IllegalArgumentException` escaped the executor. The request now fails with `GenericError`, as it does with reqwest.
 - **Internal:** The `wp_rs_web` Docker image starts again. Its runtime stage used Debian bookworm while the binary was built on trixie, so it exited at launch with `GLIBC_2.38' not found`. CI now starts the image and requests its home page on pull requests that can affect it, and before each publish.
 - **Internal:** Use Ruby 3.4.13 for automation tooling, and run Mac CI on the `xcode-27.2-v3` image, which ships it.
-
-### Fixed
-
-- The Kotlin `WpRequestExecutor` no longer makes `WpApiClient.request` throw an `InternalException` when it's asked to request an address that isn't `http` or `https`, such as a `file:` API root. OkHttp refuses those addresses, and its `IllegalArgumentException` escaped the executor. The request now fails with `GenericError`, as it does with reqwest.
 
 ### Security
 
