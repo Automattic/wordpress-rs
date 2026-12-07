@@ -232,7 +232,7 @@ where
 ///
 /// Accepts:
 /// - `123` or `"123"` → `Some(123)`
-/// - A negative number, such as `-1` → `None`
+/// - A negative number, such as `-1` or `"-1"` → `None`
 /// - `""`, `false`, or `null` → `None`
 ///
 /// # Errors
@@ -260,7 +260,11 @@ where
         Some(Sent::Unsigned(number)) => Ok(Some(number)),
         Some(Sent::Signed(number)) => Ok(u64::try_from(number).ok()),
         Some(Sent::String(string)) if string.is_empty() => Ok(None),
-        Some(Sent::String(string)) => string.parse().map(Some).map_err(de::Error::custom),
+        Some(Sent::String(string)) => string
+            .parse::<i64>()
+            .map(|number| u64::try_from(number).ok())
+            .or_else(|_| string.parse::<u64>().map(Some))
+            .map_err(de::Error::custom),
         Some(Sent::Bool(true)) => Err(de::Error::custom(
             "expected a number, a string, `false`, or `null`, got `true`",
         )),
@@ -276,7 +280,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error for `true`, non-numeric strings, arrays, or objects.
+/// Returns an error for `true`, non-numeric strings, a string that isn't a
+/// finite number (such as `"NaN"` or `"inf"`), arrays, or objects.
 pub fn deserialize_f64_or_string_or_none<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
 where
     D: Deserializer<'de>,
@@ -292,7 +297,13 @@ where
     match Option::<Sent>::deserialize(deserializer)? {
         None | Some(Sent::Bool(false)) => Ok(None),
         Some(Sent::Number(number)) => Ok(Some(number)),
-        Some(Sent::String(string)) => string.parse().map(Some).map_err(de::Error::custom),
+        Some(Sent::String(string)) => match string.parse::<f64>() {
+            Ok(number) if number.is_finite() => Ok(Some(number)),
+            Ok(_) => Err(de::Error::custom(format!(
+                "expected a finite number, got `{string}`"
+            ))),
+            Err(error) => Err(de::Error::custom(error)),
+        },
         Some(Sent::Bool(true)) => Err(de::Error::custom(
             "expected a number, a string, `false`, or `null`, got `true`",
         )),
@@ -737,6 +748,8 @@ mod tests {
     #[case(r#"{"value": "7"}"#, Some(7))]
     #[case(r#"{"value": 0}"#, Some(0))]
     #[case(r#"{"value": -1}"#, None)]
+    #[case(r#"{"value": "-1"}"#, None)]
+    #[case(r#"{"value": "18446744073709551615"}"#, Some(u64::MAX))]
     #[case(r#"{"value": ""}"#, None)]
     #[case(r#"{"value": false}"#, None)]
     #[case(r#"{"value": null}"#, None)]
@@ -780,6 +793,8 @@ mod tests {
     #[rstest]
     #[case(r#"{"value": true}"#)]
     #[case(r#"{"value": "high"}"#)]
+    #[case(r#"{"value": "NaN"}"#)]
+    #[case(r#"{"value": "inf"}"#)]
     #[case(r#"{"value": [1.5]}"#)]
     fn test_deserialize_f64_or_string_or_none_errors(#[case] json: &str) {
         assert!(serde_json::from_str::<F64OrStringOrNone>(json).is_err());
