@@ -12,6 +12,11 @@ use std::borrow::Cow;
 /// The most characters a summary has, counting the `…` that ends one that was cut.
 const SUMMARY_MAX_CHARS: usize = 500;
 
+/// A summary that's too long is cut at its last space when that space is at most this many
+/// characters before where the cut would fall. Further back, it's cut between characters, so that
+/// text with few spaces, such as Japanese with one English word, keeps its length.
+const SUMMARY_SPACE_CUT_MAX_CHARS: usize = 30;
+
 /// How much of a post's text is read to make a summary, or to tell whether a post has little
 /// text, in bytes. It's many times what either needs, to leave room for what is taken out.
 const TEXT_SAMPLE_MAX_BYTES: usize = 8_000;
@@ -83,8 +88,8 @@ pub enum ReaderPostCardType {
 /// 5. When nothing is left, the summary is made the same way from `content`, leaving out
 ///    figures, their captions, and galleries. When a post has no text but those, as a photo with
 ///    a caption does, they are its summary.
-/// 6. A summary is 500 characters at most. A longer one is cut at the last space before that, and
-///    ends with `…`.
+/// 6. A summary is 500 characters at most. A longer one is cut at the last space when that's within
+///    30 characters of the limit, and between characters when it isn't, and ends with `…`.
 ///
 /// Where the apps differ:
 ///
@@ -356,6 +361,22 @@ fn push_attribute_value(attributes: &mut String, value: &str) {
 
 /// The address an `<img>` loads, if it's one to store for reading with no connection.
 fn storable_image_url(tag: &HtmlTag) -> Option<String> {
+    let url = loadable_image_url(tag)?;
+    let lowercase = url.to_ascii_lowercase();
+    // WordPress.com's and Jetpack's stats pixels, which count a view when they're fetched.
+    if lowercase.contains("://pixel.wp.com/") || lowercase.contains("://stats.wp.com/") {
+        return None;
+    }
+    if is_tracking_pixel(tag) {
+        return None;
+    }
+    Some(url)
+}
+
+/// The whole address an `<img>` loads: its `src`, with one that starts with `//` read as `https`.
+/// `None` for a `src` that isn't an `http` or `https` address, such as a `data:` image or a path
+/// such as `/images/a.png`.
+fn loadable_image_url(tag: &HtmlTag) -> Option<String> {
     let src = tag.attribute("src")?;
     let src = src.trim();
     let url = match src.strip_prefix("//") {
@@ -363,21 +384,18 @@ fn storable_image_url(tag: &HtmlTag) -> Option<String> {
         None => src.to_string(),
     };
     let lowercase = url.to_ascii_lowercase();
-    if !(lowercase.starts_with("https://") || lowercase.starts_with("http://")) {
-        return None;
-    }
-    // WordPress.com's and Jetpack's stats pixels, which count a view when they're fetched.
-    if lowercase.contains("://pixel.wp.com/") || lowercase.contains("://stats.wp.com/") {
-        return None;
-    }
+    (lowercase.starts_with("https://") || lowercase.starts_with("http://")).then_some(url)
+}
+
+/// Whether the content sizes an `<img>` to 2 pixels or fewer, counting its width and height
+/// together: a tracking pixel, which is 1 pixel wide or tall and nothing much the other way, or
+/// an image sized to nothing.
+fn is_tracking_pixel(tag: &HtmlTag) -> bool {
     let pixels = |name: &str| tag.attribute(name)?.trim().parse::<u32>().ok();
-    if let (Some(width), Some(height)) = (pixels("width"), pixels("height"))
-        // A tracking pixel is 1 pixel wide or tall, and nothing much the other way.
-        && (1..=2).contains(&(u64::from(width) + u64::from(height)))
-    {
-        return None;
-    }
-    Some(url)
+    matches!(
+        (pixels("width"), pixels("height")),
+        (Some(width), Some(height)) if u64::from(width) + u64::from(height) <= 2
+    )
 }
 
 fn is_not_empty(text: &str) -> bool {
@@ -523,8 +541,8 @@ fn shortcode_tag_len(text: &str) -> Option<usize> {
     is_tag.then_some(close + 1)
 }
 
-/// `text` cut to `max_chars` characters at most, at the last space that leaves room for the `…`
-/// it then ends with.
+/// `text` cut to `max_chars` characters at most, leaving room for the `…` it then ends with: at
+/// the last space when that's near the end, and between characters when it isn't.
 fn cut_to_length(text: String, max_chars: usize) -> String {
     // Where the text ends when it's a character short of the limit: one is kept back for the `…`.
     let Some((end, _)) = text.char_indices().nth(max_chars.saturating_sub(1)) else {
@@ -535,8 +553,12 @@ fn cut_to_length(text: String, max_chars: usize) -> String {
         return text;
     }
     let kept = match text[..end].rfind(' ') {
-        Some(space) if space > 0 => &text[..space],
-        // One long word, or a script that doesn't use spaces.
+        Some(space)
+            if space > 0 && text[space..end].chars().count() <= SUMMARY_SPACE_CUT_MAX_CHARS =>
+        {
+            &text[..space]
+        }
+        // One long word, a script that doesn't use spaces, or a space too far back.
         _ => before_whole_character(&text, end),
     };
     let kept = kept.trim_end_matches(|c: char| is_space(c) || matches!(c, '.' | '…' | ',' | ';'));
@@ -749,8 +771,9 @@ struct ContentImage {
     size: Option<(u32, u32)>,
 }
 
-/// The images in `html` that could be shown for the post, in order. It leaves out avatars,
-/// smileys, tracking pixels and `data:` images, as the web Reader does.
+/// The images in `html` that could be shown for the post, in order, with whole addresses. It leaves
+/// out avatars, smileys, tracking pixels and `data:` images, as the web Reader does, and images
+/// whose address isn't whole.
 fn content_images(html: &str) -> Vec<ContentImage> {
     HtmlTokens::new(html)
         .filter_map(|token| match token {
@@ -758,24 +781,16 @@ fn content_images(html: &str) -> Vec<ContentImage> {
             _ => None,
         })
         .filter_map(|tag| {
-            let src = tag.attribute("src")?;
-            let src = src.trim();
+            let src = loadable_image_url(&tag)?;
             let lowercase = src.to_ascii_lowercase();
-            if src.is_empty()
-                || lowercase.starts_with("data:")
-                || lowercase.contains("gravatar.com")
+            if lowercase.contains("gravatar.com")
                 || lowercase.contains("/wpcom-smileys/")
+                || is_tracking_pixel(&tag)
             {
                 return None;
             }
             let pixels = |name: &str| tag.attribute(name)?.trim().parse::<u32>().ok();
             let size = match (pixels("width"), pixels("height")) {
-                // A tracking pixel is 1 pixel wide or tall, and nothing much the other way.
-                (Some(width), Some(height))
-                    if (1..=2).contains(&(u64::from(width) + u64::from(height))) =>
-                {
-                    return None;
-                }
                 (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
                 // WordPress.com records the original's size here: `"1024,768"`.
                 _ => tag.attribute("data-orig-size").and_then(|size| {
@@ -785,10 +800,7 @@ fn content_images(html: &str) -> Vec<ContentImage> {
                     (width > 0 && height > 0).then_some((width, height))
                 }),
             };
-            Some(ContentImage {
-                src: src.to_string(),
-                size,
-            })
+            Some(ContentImage { src, size })
         })
         .collect()
 }
@@ -910,7 +922,14 @@ impl<'a> Iterator for HtmlTokens<'a> {
             // What's left starts with markup.
             self.rest = &self.rest[1..];
             if let Some(comment) = self.rest.strip_prefix("!--") {
-                self.rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+                // `<!-->` and `<!--->` end where they start, as in a browser.
+                self.rest = match comment
+                    .strip_prefix('>')
+                    .or_else(|| comment.strip_prefix("->"))
+                {
+                    Some(after) => after,
+                    None => comment.find("-->").map_or("", |end| &comment[end + 3..]),
+                };
                 continue;
             }
             if self.rest.starts_with(['!', '?']) {
@@ -966,9 +985,15 @@ fn find_closing_tag(html: &str, name: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(found) = html[from..].find("</") {
         let start = from + found;
+        let end = start + 2 + name.len();
+        // The name, and not a longer one that starts with it, such as `</scripts>`.
         let is_name = html
-            .get(start + 2..start + 2 + name.len())
-            .is_some_and(|found| found.eq_ignore_ascii_case(name));
+            .get(start + 2..end)
+            .is_some_and(|found| found.eq_ignore_ascii_case(name))
+            && html
+                .as_bytes()
+                .get(end)
+                .is_none_or(|next| next.is_ascii_whitespace() || matches!(next, b'/' | b'>'));
         if is_name {
             return Some(start);
         }
@@ -1078,6 +1103,12 @@ mod tests {
     #[case::no_address(r#"<img alt="nothing">"#)]
     #[case::an_empty_address(r#"<img src=" ">"#)]
     #[case::a_tracking_pixel(r#"<img src="https://example.com/t.gif" width="1" height="1">"#)]
+    #[case::an_image_sized_to_nothing(
+        r#"<img src="https://example.com/t.gif" width="0" height="0">"#
+    )]
+    #[case::an_image_in_a_script_with_a_longer_closing_tag(
+        r#"<script>var a = "</scripts>"; var b = '<img src="https://example.com/a.jpg">';</script>"#
+    )]
     #[case::a_stats_pixel(r#"<img src="https://pixel.wp.com/b.gif?host=example.com">"#)]
     #[case::a_jetpack_stats_pixel(r#"<img src="//stats.wp.com/g.gif?v=ext">"#)]
     #[case::an_image_in_a_script(
@@ -1495,6 +1526,20 @@ mod tests {
         assert_eq!(summary, format!("{}…", "a".repeat(SUMMARY_MAX_CHARS - 1)));
     }
 
+    /// A space far before the limit isn't where the cut goes: text with few spaces keeps its length.
+    #[rstest]
+    #[case::japanese_after_a_word("第一 ", "字")]
+    #[case::a_long_word_after_a_short_one("See ", "a")]
+    fn test_summary_with_a_space_far_back_is_cut_between_characters(
+        #[case] start: &str,
+        #[case] rest: &str,
+    ) {
+        let summary = summary_of_excerpt(&format!("{start}{}", rest.repeat(600)));
+        assert_eq!(summary.chars().count(), SUMMARY_MAX_CHARS);
+        assert!(summary.starts_with(&format!("{start}{rest}")));
+        assert!(summary.ends_with(&format!("{rest}…")));
+    }
+
     /// Characters are counted, not bytes, so text with no spaces is cut between characters.
     #[test]
     fn test_summary_of_text_without_spaces_is_cut_between_characters() {
@@ -1804,9 +1849,31 @@ mod tests {
         assert_eq!(urls[9], "https://example.com/photo9.jpg");
     }
 
+    /// An address an app can load: one that starts with `//` is read as `https`, and one that isn't
+    /// whole isn't a gallery image.
+    #[test]
+    fn test_gallery_image_urls_are_whole_addresses() {
+        let content: String = (0..5)
+            .map(|n| {
+                format!(
+                    r#"<img src="//example.com/{n}.jpg" width="800" height="600"><img src="/wp-content/{n}.jpg" width="800" height="600">"#
+                )
+            })
+            .collect();
+        assert_eq!(
+            reader_post_gallery_image_urls(&content),
+            (0..5)
+                .map(|n| format!("https://example.com/{n}.jpg"))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[rstest]
     #[case::no_content("")]
     #[case::no_images("<p>Text.</p>")]
+    #[case::only_addresses_that_are_not_whole(
+        r#"<img src="/a.jpg" width="800" height="600"><img src="/b.jpg" width="800" height="600"><img src="/c.jpg" width="800" height="600"><img src="/d.jpg" width="800" height="600"><img src="/e.jpg" width="800" height="600">"#
+    )]
     fn test_gallery_image_urls_of_content_without_images(#[case] content: &str) {
         assert!(reader_post_gallery_image_urls(content).is_empty());
     }
@@ -1946,6 +2013,8 @@ mod tests {
     #[case::uppercase_tags("<P>One</P><P>Two<BR>Three</P>", "One Two Three")]
     #[case::a_comment_with_tags_in_it("One<!-- <p>not shown</p> --> two", "One two")]
     #[case::a_comment_that_never_ends("One <!-- two", "One")]
+    #[case::an_abrupt_comment("One <!--> Two <!-- x --> Three", "One Two Three")]
+    #[case::an_abrupt_comment_with_a_dash("One <!---> Two", "One Two")]
     #[case::a_doctype("<!DOCTYPE html><p>Text</p>", "Text")]
     #[case::cdata("One <![CDATA[ two ]]> three", "One three")]
     #[case::a_processing_instruction("<?xml version=\"1.0\"?><p>Text</p>", "Text")]
