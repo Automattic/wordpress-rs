@@ -317,8 +317,9 @@ pub struct ReaderTag {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderFollowTagsParams {
     /// The slugs of the tags to follow, sent as a list, as the iOS app sends them. The API also
-    /// takes one comma-separated string, which the Android app sends. One tag was tried: an empty
-    /// list wasn't, and neither was a slug that isn't ASCII.
+    /// takes one comma-separated string, which the Android app sends. With an empty list, nothing
+    /// is followed and the answer's `subscribed` is `false`. Following a slug that isn't ASCII
+    /// hasn't been tried.
     pub tags: Vec<ReaderTagSlug>,
 }
 

@@ -730,7 +730,7 @@ fn hides_text(tag: &HtmlTag, which: Text) -> bool {
         return true;
     }
     // A template isn't shown, unless it's a declarative shadow root: a browser shows what that
-    // holds in place of the element around it. A post can be nothing else.
+    // holds in place of the element around it.
     if tag.is("template") {
         return tag.attribute("shadowrootmode").is_none();
     }
@@ -832,7 +832,8 @@ struct HtmlTag<'a> {
     attributes: &'a str,
     /// Where [`Self::attributes`] starts in the HTML the tag was read from, in bytes.
     attributes_start: usize,
-    /// Whether it ends in `/>`. An RSS feed's XHTML closes an empty element this way.
+    /// Whether it closes itself with a `/` before its `>`, as `<br/>` does. An RSS feed's XHTML
+    /// closes an empty element this way.
     is_self_closing: bool,
 }
 
@@ -971,7 +972,7 @@ fn tag_name(tag: &str) -> &str {
     &tag[..end]
 }
 
-/// Where `</name` starts in `html`, in any letter case.
+/// Where the closing tag of `name` starts in `html`, in any letter case.
 fn find_closing_tag(html: &str, name: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(found) = html[from..].find("</") {
@@ -2137,8 +2138,7 @@ mod tests {
         reader_post_summary(&post);
         reader_post_reading_time_minutes(&post);
         reader_post_card_type(&post);
-        // A parser takes minutes over the first of these. This takes milliseconds: the limit is
-        // only there to fail if the time grows with the square of the size.
+        // The limit is only there to fail if the time grows with the square of the size.
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }

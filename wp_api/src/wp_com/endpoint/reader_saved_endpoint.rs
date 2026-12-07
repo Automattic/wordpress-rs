@@ -26,8 +26,8 @@ enum ReaderSavedRequest {
     // Unsaves what a key names. Needs a token.
     #[post(url = "/read/saved/delete", params = &ReaderUnsavePostParams, output = ReaderUnsavePostResponse)]
     Unsave,
-    // Saves up to 100 posts or RSS posts in one request, and answers with one result a key. Needs
-    // a token.
+    // Saves up to 100 posts or RSS posts in one request, and answers with one result for each
+    // key. Needs a token.
     #[post(url = "/read/saved/bulk", params = &ReaderSavedBulkParams, output = ReaderSavedBulkResponse)]
     BulkSave,
 }

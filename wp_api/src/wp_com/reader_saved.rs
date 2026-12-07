@@ -350,8 +350,8 @@ pub struct ReaderSavedPostsParams {
     pub order_by: Option<ReaderSavedOrderBy>,
     /// The order of the list: newest first, unless this says otherwise. Send the same value with
     /// a [`Self::page_handle`] as the request that returned it, or the API answers 400
-    /// `invalid_page_handle`. The API reads it only in capitals,
-    /// `ASC` and `DESC`, which is how it's sent: it takes `asc` for the default.
+    /// `invalid_page_handle`. The API reads it only in capitals, `ASC` and `DESC`, which is how
+    /// it's sent: a lower-case `asc` gets the default order.
     #[uniffi(default = None)]
     pub order: Option<ReaderStreamOrder>,
 }
