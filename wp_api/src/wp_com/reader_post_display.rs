@@ -324,8 +324,7 @@ pub fn reader_post_content_with_stored_images(
         if tag.is_self_closing {
             attributes.push_str(" /");
         }
-        // The tag's attributes are a slice of `content`, so this is where they start in it.
-        let start = tag.attributes.as_ptr() as usize - content.as_ptr() as usize;
+        let start = tag.attributes_start;
         rewritten.push_str(&content[copied..start]);
         rewritten.push_str(&attributes);
         copied = start + tag.attributes.len();
@@ -828,6 +827,8 @@ struct HtmlTag<'a> {
     name: &'a str,
     /// What follows the name, up to the `>`.
     attributes: &'a str,
+    /// Where [`Self::attributes`] starts in the HTML the tag was read from, in bytes.
+    attributes_start: usize,
     /// Whether it ends in `/>`. An RSS feed's XHTML closes an empty element this way.
     is_self_closing: bool,
 }
@@ -857,12 +858,15 @@ impl<'a> HtmlTag<'a> {
 /// comments and what's inside `<script>` and `<style>` are passed over, and a `<` that doesn't
 /// start a tag is text.
 struct HtmlTokens<'a> {
+    /// All of the HTML being read.
+    html: &'a str,
+    /// What's left to read: always the end of [`Self::html`].
     rest: &'a str,
 }
 
 impl<'a> HtmlTokens<'a> {
     fn new(html: &'a str) -> Self {
-        Self { rest: html }
+        Self { html, rest: html }
     }
 
     /// Where the next tag, comment or declaration starts in what's left.
@@ -926,11 +930,14 @@ impl<'a> Iterator for HtmlTokens<'a> {
             attributes.by_ref().for_each(drop);
             let attributes_len = after_name.len() - attributes.rest.len();
             let attributes = &after_name[..attributes_len];
+            // `after_name` is the end of the HTML, so it starts this far in.
+            let attributes_start = self.html.len() - after_name.len();
             self.rest = &after_name[attributes_len..];
             self.skip_past(self.rest.find('>'));
             let tag = HtmlTag {
                 name,
                 attributes,
+                attributes_start,
                 is_self_closing: attributes.trim_end().ends_with('/'),
             };
 
