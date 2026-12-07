@@ -928,6 +928,7 @@ impl<'a> Iterator for HtmlTokens<'a> {
             let after_name = &self.rest[name.len()..];
             let mut attributes = HtmlAttributes::new(after_name);
             attributes.by_ref().for_each(drop);
+            let is_self_closing = attributes.ends_with_slash;
             let attributes_len = after_name.len() - attributes.rest.len();
             let attributes = &after_name[..attributes_len];
             // `after_name` is the end of the HTML, so it starts this far in.
@@ -938,7 +939,7 @@ impl<'a> Iterator for HtmlTokens<'a> {
                 name,
                 attributes,
                 attributes_start,
-                is_self_closing: attributes.trim_end().ends_with('/'),
+                is_self_closing,
             };
 
             // Script and style aren't markup: a `<` in them starts nothing. Pass over them, up to
@@ -983,11 +984,18 @@ fn find_closing_tag(html: &str, name: &str) -> Option<usize> {
 /// attribute without one has an empty value.
 struct HtmlAttributes<'a> {
     rest: &'a str,
+    /// Whether the attributes, once all read, end with a `/` of their own, as `<br/>` and
+    /// `<img src="a.png" />` do. A `/` at the end of an unquoted value, as in `<a href=/b/>`, is
+    /// part of the value.
+    ends_with_slash: bool,
 }
 
 impl<'a> HtmlAttributes<'a> {
     fn new(after_name: &'a str) -> Self {
-        Self { rest: after_name }
+        Self {
+            rest: after_name,
+            ends_with_slash: false,
+        }
     }
 
     fn skip_while(&mut self, matches: impl Fn(u8) -> bool) -> &'a str {
@@ -1006,8 +1014,9 @@ impl<'a> Iterator for HtmlAttributes<'a> {
     type Item = (&'a str, &'a str);
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.skip_while(|byte| byte.is_ascii_whitespace() || byte == b'/');
+        let between = self.skip_while(|byte| byte.is_ascii_whitespace() || byte == b'/');
         if self.rest.is_empty() || self.rest.starts_with('>') {
+            self.ends_with_slash = between.trim_end().ends_with('/');
             return None;
         }
         // A name runs to a space, `=`, `/` or `>`. A `=` it starts with is part of it.
@@ -1299,6 +1308,10 @@ mod tests {
     #[case::no_paragraphs(
         "Text an RSS feed sent<br/>with no paragraphs.",
         "Text an RSS feed sent with no paragraphs."
+    )]
+    #[case::a_figure_whose_unquoted_value_ends_in_a_slash(
+        "<figure class=wide/><p>In the figure</p></figure><p>Text.</p>",
+        "Text."
     )]
     fn test_summary_of_content(#[case] content: &str, #[case] expected: &str) {
         assert_eq!(summary_of_content(content), expected);
@@ -1950,6 +1963,20 @@ mod tests {
     #[case::a_self_closed_block("One<div/>Two", "One Two")]
     #[case::a_self_closed_frame("One<iframe src=\"x\"/>Two", "One Two")]
     #[case::a_frame("One<iframe src=\"x\">Not shown</iframe>Two", "One Two")]
+    #[case::a_self_closed_frame_with_a_space("One<iframe src=\"x\" />Two", "One Two")]
+    // A `/` at the end of an unquoted value is part of the value, so the tag isn't self-closed.
+    #[case::a_script_whose_unquoted_value_ends_in_a_slash(
+        "<script src=x.js/>var a = 1;</script>Text",
+        "Text"
+    )]
+    #[case::a_frame_whose_unquoted_value_ends_in_a_slash(
+        "One<iframe src=/a/>Not shown</iframe>Two",
+        "One Two"
+    )]
+    #[case::nested_hidden_elements_whose_unquoted_value_ends_in_a_slash(
+        "One<svg><svg class=a/>in</svg>still in</svg> two",
+        "One two"
+    )]
     #[case::no_script("One<noscript>Turn on JavaScript</noscript> two", "One two")]
     #[case::a_template("One<template><p>Not shown</p></template> two", "One two")]
     #[case::a_shadow_root(
