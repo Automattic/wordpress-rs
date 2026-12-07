@@ -393,6 +393,15 @@ impl ReaderPostSaveIdentity {
     fn nonzero_feed_item_id(&self) -> Option<ReaderFeedItemId> {
         self.feed_item_id.filter(|id| id.0 != 0)
     }
+
+    /// Whether the post is a feed item rather than a post from a WordPress.com or Jetpack site:
+    /// either the API marks it as external, or it has no post ID (`0`) but has a feed item ID. The
+    /// API sends the second kind for a feed whose site it no longer serves, with
+    /// `is_external: false` and the site's ID. A feed item is marked as seen by its feed and feed
+    /// item IDs.
+    pub fn is_feed_item(&self) -> bool {
+        self.is_external || (self.id == 0 && self.nonzero_feed_item_id().is_some())
+    }
 }
 
 /// The key to save a post under: `feed_item_id` for an RSS post, `blog_id` + `post_id` for
@@ -599,6 +608,33 @@ mod tests {
             is_external: false,
             url: None,
         }
+    }
+
+    #[rstest]
+    #[case::wp_com_post(identity(), false)]
+    #[case::wp_com_post_read_through_following(
+        ReaderPostSaveIdentity {
+            feed_id: Some(ReaderFeedId(5)),
+            feed_item_id: Some(ReaderFeedItemId(789)),
+            ..identity()
+        },
+        false
+    )]
+    #[case::rss_post(ReaderPostSaveIdentity { is_external: true, ..identity() }, true)]
+    // An item of a feed whose site the API no longer serves: `ID` is `0`, it isn't external, and
+    // it has its site's ID.
+    #[case::feed_item_with_no_post_id(
+        ReaderPostSaveIdentity {
+            id: 0,
+            feed_id: Some(ReaderFeedId(5)),
+            feed_item_id: Some(ReaderFeedItemId(789)),
+            ..identity()
+        },
+        true
+    )]
+    #[case::zero_post(ReaderPostSaveIdentity { id: 0, ..identity() }, false)]
+    fn test_is_feed_item(#[case] post: ReaderPostSaveIdentity, #[case] is_feed_item: bool) {
+        assert_eq!(post.is_feed_item(), is_feed_item);
     }
 
     fn deleted_feed_item_or_url_save() -> ReaderPostSaveIdentity {
