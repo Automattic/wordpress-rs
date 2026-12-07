@@ -109,8 +109,8 @@ pub struct ReaderPost {
     /// [`Self::featured_image`], then [`Self::featured_media`] when it's an image.
     #[uniffi(default = None)]
     pub display_image_url: Option<String>,
-    /// The image an editor picked for the post in Discover, from `editorial.image`. `None` when the
-    /// response has no `editorial`, which the saved list never sends, or when the pick is a
+    /// The image an editor picked for the post in Freshly Pressed, from `editorial.image`. `None`
+    /// when the response has no `editorial`, which only Freshly Pressed sends, or when the pick is a
     /// `wp.com/mshots/` screenshot, which the apps never show.
     ///
     /// The cache keeps it once it has it, and shows it ahead of any other image, so a refresh from
@@ -226,14 +226,14 @@ pub struct ReaderFeaturedMedia {
     )]
     #[uniffi(default = None)]
     pub media_type: Option<String>,
-    /// `None` when the API sends something that isn't a size, such as a negative number.
+    /// `None` when the API sends a negative number, which it has for some images.
     #[serde(
         default,
         deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
     )]
     #[uniffi(default = None)]
     pub width: Option<u64>,
-    /// `None` when the API sends something that isn't a size, such as a negative number.
+    /// `None` when the API sends a negative number, which it has for some images.
     #[serde(
         default,
         deserialize_with = "deserialize_u64_or_string_or_none_with_negative_as_none"
@@ -244,13 +244,13 @@ pub struct ReaderFeaturedMedia {
 
 /// The image to show for a post, as the Reader apps pick it:
 ///
-/// 1. `editorial.image`, which an editor picked for a post in Discover, unless it's a `wp.com/mshots/`
-///    screenshot of the page, which the apps never show.
+/// 1. `editorial.image`, which an editor picked for a post in Freshly Pressed, unless it's a
+///    `wp.com/mshots/` screenshot of the page, which the apps never show.
 /// 2. `featured_image`, the image the author set.
 /// 3. `featured_media.uri`, when `featured_media` is an image rather than a video. The server fills
 ///    it in from the post's images when the author set none.
 ///
-/// Empty values are skipped. The saved list doesn't send `editorial`.
+/// Empty values are skipped. Only Freshly Pressed sends `editorial`.
 pub fn reader_post_display_image_url(
     editorial_image: Option<&str>,
     featured_image: Option<&str>,
@@ -743,8 +743,8 @@ impl AppendUrlQueryPairs for ReaderSearchPostsParams {
 pub struct ReaderSearchPost {
     #[serde(flatten)]
     pub post: ReaderPost,
-    /// How well the post matches. A search by relevance is ordered by it, highest first, and a
-    /// search by date doesn't send it.
+    /// How well the post matches. A search by relevance is ordered by it, highest first. A search
+    /// by date had none in the responses that were looked at.
     #[serde(default, deserialize_with = "deserialize_f64_or_string_or_none")]
     #[uniffi(default = None)]
     pub score: Option<f64>,
@@ -835,7 +835,7 @@ pub struct ReaderListPostsParams {
 
 /// A page of a Reader list's posts, newest first.
 ///
-/// The API sends the page as cards, each holding a post. This is their posts.
+/// The API sends the page as cards, each holding a post. These are the posts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderListPostsResponse")]
 pub struct ReaderListPostsResponse {
@@ -1388,8 +1388,8 @@ pub struct ReaderDiscoverResponse {
     /// The cards on the page that couldn't be read. Almost always empty.
     #[uniffi(default = [])]
     pub unreadable_cards: Vec<ReaderUnreadableCard>,
-    /// Pass it as `page_handle` for the next page. `None` on the last page, which has a card of
-    /// recommended sites and no posts.
+    /// Pass it as `page_handle` for the next page. `None` on a page with no posts, which is how
+    /// the end shows.
     #[uniffi(default = None)]
     pub next_page_handle: Option<String>,
     /// The tags the user follows, or the API's own choice for a signed-out request. For a user
