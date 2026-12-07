@@ -666,7 +666,7 @@ pub struct ReaderSearchPostsParams {
     /// feed's posts rather than a search's, with no [`ReaderSearchPostsResponse::algorithm`] and
     /// no next page.
     pub q: String,
-    /// The number of posts to return: 10 by default, and 20 at most. The API answers 400 to more.
+    /// The number of posts to return: 20 by default, and 20 at most. The API answers 400 to more.
     #[uniffi(default = None)]
     pub number: Option<u32>,
     /// The previous page's [`ReaderSearchPostsResponse::next_page_handle`]. Send the `sort` that
@@ -992,9 +992,10 @@ pub struct ReaderTagPostsResponse {
     /// The posts on the page that couldn't be read. Almost always empty.
     #[uniffi(default = [])]
     pub unreadable_posts: Vec<ReaderUnreadablePost>,
-    /// Pass it as `page_handle` for the next page of posts sorted by date. `None` on a page with no
-    /// posts, which is how the end shows: a page with posts has one, even the last. Posts sorted
-    /// by popularity page by `page`: their handle returns the first page again.
+    /// Pass it as `page_handle` for the next page of posts sorted by date. Sorted by date, it's
+    /// `None` only on a page with no posts, which is how the end shows: a page with posts has one,
+    /// even the last. Posts sorted by popularity page by `page`: their handle returns the first
+    /// page again.
     #[uniffi(default = None)]
     pub next_page_handle: Option<String>,
     /// The dates the page covers. Missing when the posts are sorted by popularity.
@@ -1355,8 +1356,9 @@ pub struct ReaderDiscoverParams {
     /// How the posts are picked. The API's default is [`ReaderDiscoverSort::Popular`].
     #[uniffi(default = None)]
     pub sort: Option<ReaderDiscoverSort>,
-    /// How much to hold a post's age against it, between 0 and 1. The API's default is 0.5. It
-    /// changed nothing in the responses that were looked at.
+    /// How much to hold a post's age against it, between 0 and 1. The API's default is 0.5, and it
+    /// reads a value that isn't more than 0 and less than 1 as 0. It changed nothing in the
+    /// responses that were looked at.
     #[uniffi(default = None)]
     pub age_based_decay: Option<f64>,
     /// The language of the posts, sent as `_locale`: only posts in it are returned. The API reads
@@ -2074,7 +2076,7 @@ mod tests {
             "The pick is a screenshot of the page"
         );
         let railcar: serde_json::Value =
-            serde_json::from_str(post.railcar.as_deref().expect("a railcar")).unwrap();
+            serde_json::from_str(post.railcar.as_deref().expect("a railcar")).expect("it parses");
         assert_eq!(
             railcar["fetch_algo"],
             "read:recommendations:posts/freshly-pressed"
@@ -2114,7 +2116,7 @@ mod tests {
         let post = parse(json!({ "ID": 1, "site_ID": 2, "editorial": editorial }));
         assert_eq!(
             post.editorial_displayed_on,
-            expected.map(|date| date.parse().unwrap())
+            expected.map(|date| date.parse().expect("it parses"))
         );
     }
 
@@ -2142,7 +2144,7 @@ mod tests {
         // The API sends the time without an offset. It's GMT.
         assert_eq!(
             first.date_added,
-            Some("2026-11-17T12:00:00+00:00".parse().unwrap())
+            Some("2026-11-17T12:00:00+00:00".parse().expect("it parses"))
         );
 
         // The range is in the same time, taken from the first and last posts.
@@ -2196,7 +2198,8 @@ mod tests {
     #[case::false_(json!(false), None)]
     fn test_search_score(#[case] score: serde_json::Value, #[case] expected: Option<f64>) {
         let post: ReaderSearchPost =
-            serde_json::from_value(json!({ "ID": 1, "site_ID": 2, "score": score })).unwrap();
+            serde_json::from_value(json!({ "ID": 1, "site_ID": 2, "score": score }))
+                .expect("it parses");
         assert_eq!(post.score, expected);
     }
 
@@ -2928,7 +2931,8 @@ mod tests {
             "discover_metadata": null,
         }));
         assert!(post.date_liked.is_some() && post.tagged_on.is_some());
-        let railcar: serde_json::Value = serde_json::from_str(&post.railcar.unwrap()).unwrap();
+        let railcar: serde_json::Value =
+            serde_json::from_str(&post.railcar.expect("a railcar")).expect("it parses");
         assert_eq!(railcar["railcar"], "abc");
         assert_eq!(post.discover_metadata, None);
     }
@@ -3106,7 +3110,10 @@ mod tests {
     ) {
         let range: ReaderDateRange =
             serde_json::from_value(json!({ "after": sent })).expect("the range parses");
-        assert_eq!(range.after, date.map(|date| date.parse().unwrap()));
+        assert_eq!(
+            range.after,
+            date.map(|date| date.parse().expect("it parses"))
+        );
         assert_eq!(range.unreadable_after.as_deref(), unreadable);
         assert_eq!((range.before, range.unreadable_before), (None, None));
     }

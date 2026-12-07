@@ -302,7 +302,8 @@ pub struct ReaderTag {
     /// The name to show for the tag: its slug when the slug has only letters, digits and dashes,
     /// and its title otherwise.
     pub display_name: String,
-    /// The day's prompt, as HTML, for a daily prompt's tag. `None` for any other tag.
+    /// The prompt, as HTML, for a daily prompt's tag, such as `dailyprompt-1234`. `None` for any
+    /// other tag.
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub description: Option<String>,
@@ -899,7 +900,7 @@ mod tests {
             ],
         };
         assert_eq!(
-            serde_json::to_value(&params).unwrap(),
+            serde_json::to_value(&params).expect("it serializes"),
             json!({ "tags": ["photography", "travel"] })
         );
     }

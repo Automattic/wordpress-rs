@@ -64,8 +64,8 @@ mod tests {
         ReaderSavedPostsParams {
             page_handle: Some("abc==".to_string()),
             number: Some(20),
-            after: Some("2026-10-01T00:00:00Z".parse().unwrap()),
-            before: Some("2026-11-01T00:00:00Z".parse().unwrap()),
+            after: Some("2026-10-01T00:00:00Z".parse().expect("it parses")),
+            before: Some("2026-11-01T00:00:00Z".parse().expect("it parses")),
             meta: Some("site,feed".to_string()),
             order_by: Some(ReaderSavedOrderBy::DatePublished),
             order: Some(ReaderStreamOrder::Asc),
