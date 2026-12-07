@@ -272,7 +272,7 @@ pub fn reader_post_content_image_urls(content: &str) -> Vec<String> {
 /// address from [`reader_post_content_image_urls`] to where its copy is, points at that copy.
 ///
 /// Such an image loses its `srcset` and `sizes`, which would send a web view back to the network
-/// for another size. So does every `<source>` once any image is stored, so that a `<picture>`
+/// for another size. So does every `<source>` whenever `stored` isn't empty, so that a `<picture>`
 /// shows its `<img>`. An image that isn't in `stored` is left as it is. The rest of the content
 /// is returned as it was written, byte for byte.
 #[uniffi::export]
@@ -1173,8 +1173,8 @@ mod tests {
     fn post(fields: serde_json::Value) -> ReaderPost {
         let mut post = json!({ "ID": 1, "site_ID": 2, "is_external": false });
         post.as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
+            .expect("an object")
+            .extend(fields.as_object().expect("an object").clone());
         serde_json::from_value(post).expect("the post parses")
     }
 
@@ -1647,7 +1647,7 @@ mod tests {
     ]"#;
 
     fn xpost_metadata() -> serde_json::Value {
-        serde_json::from_str(XPOST_METADATA).unwrap()
+        serde_json::from_str(XPOST_METADATA).expect("it parses")
     }
 
     #[test]
@@ -1844,8 +1844,8 @@ mod tests {
         let mut fields = photo_fields();
         fields
             .as_object_mut()
-            .unwrap()
-            .extend(changes.as_object().unwrap().clone());
+            .expect("an object")
+            .extend(changes.as_object().expect("an object").clone());
         assert_eq!(card_type(fields), ReaderPostCardType::Default);
     }
 
@@ -1901,10 +1901,16 @@ mod tests {
     #[case(ReaderPostCardType::CrossPost, "cross_post")]
     fn test_card_type_as_text(#[case] card_type: ReaderPostCardType, #[case] text: &str) {
         assert_eq!(card_type.to_string(), text);
-        assert_eq!(text.parse::<ReaderPostCardType>().unwrap(), card_type);
-        assert_eq!(serde_json::to_value(card_type).unwrap(), json!(text));
         assert_eq!(
-            serde_json::from_value::<ReaderPostCardType>(json!(text)).unwrap(),
+            text.parse::<ReaderPostCardType>().expect("it parses"),
+            card_type
+        );
+        assert_eq!(
+            serde_json::to_value(card_type).expect("it serializes"),
+            json!(text)
+        );
+        assert_eq!(
+            serde_json::from_value::<ReaderPostCardType>(json!(text)).expect("it parses"),
             card_type
         );
     }
