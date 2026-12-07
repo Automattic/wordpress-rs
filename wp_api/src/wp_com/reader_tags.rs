@@ -41,8 +41,8 @@ wp_content_u64_id!(ReaderTagId);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderMenu")]
 pub struct ReaderMenu {
-    /// `default`: the Reader's own streams, then the organizations the user belongs to, then the
-    /// user's lists.
+    /// `default`: the Reader's own streams, then the organization streams the user has (see
+    /// [`ReaderMenuItemKind::Organization`]), then the user's lists.
     pub default_items: Vec<ReaderMenuItem>,
     /// `subscribed`: the tags the user follows. The API gives a user who follows no tags the
     /// `dailyprompt` tag when it reads their tags, unless they have unfollowed that tag before.
@@ -95,8 +95,9 @@ pub enum ReaderMenuItemKind {
     Tag,
     /// One of the user's lists.
     List,
-    /// The posts of an organization's sites: `a8c` for Automattic, and `p2` for the P2s the user
-    /// follows. An Automattician's menu has both, and a signed-out menu has neither.
+    /// The posts of an organization's sites. `a8c`, Automattic's, is in an Automattician's menu.
+    /// `p2`, the P2s the user follows, is in the menu of a user who follows a P2 that isn't one of
+    /// Automattic's. A signed-out menu has neither.
     Organization,
     /// A kind this version doesn't know, with the `type` the API sent.
     Other(String),
@@ -328,7 +329,8 @@ pub struct ReaderFollowTagsResponse {
     /// `true` unless the request named no tags.
     pub subscribed: bool,
     /// Every tag the user follows now, not only the ones added, without any in
-    /// [`Self::unreadable_tags`], in the order of their slugs.
+    /// [`Self::unreadable_tags`], in the order of their slugs. A slug that isn't ASCII is sorted
+    /// in its percent-encoded form, so it can sit out of order among the decoded slugs.
     ///
     /// Each is a [`ReaderTag`], the shape a single tag is fetched in. The menu lists the same tags
     /// as [`ReaderMenuItem`]s, which are entries of an object, with a `type` and no `description`.
@@ -459,7 +461,7 @@ pub struct ReaderInterestsParams {
 }
 
 /// Response from `GET /wpcom/v2/read/interests`: the tags a new reader picks from, in the order
-/// to show them. There are 50, in the request's language.
+/// to show them, in the request's language.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderInterestsResponse {
     pub interests: Vec<ReaderInterest>,

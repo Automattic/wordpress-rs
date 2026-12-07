@@ -97,7 +97,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         return Err("A slug in another case should be the same tag".into());
                     }
 
-                    // A slug that isn't ASCII comes back as it was sent, not percent-encoded.
+                    // A slug that isn't ASCII comes back decoded: the API sends it percent-encoded.
                     let japanese = tag("写真").await?;
                     if japanese.slug.0 != "写真" {
                         return Err(format!("The slug wasn't decoded: {japanese:?}").into());

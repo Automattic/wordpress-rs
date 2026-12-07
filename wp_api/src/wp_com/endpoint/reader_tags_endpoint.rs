@@ -45,7 +45,7 @@ impl DerivedRequest for ReaderTagsRequest {
             // The newest follow, which takes several tags. `rest/v1.1` follows one, named in the
             // address.
             Self::FollowTags => WpComNamespace::RestV1_2,
-            // The only version: `rest/v1.2` has none.
+            // The newest: `rest/v1.2` has none.
             Self::UnfollowTag => WpComNamespace::RestV1_1,
             Self::Interests => WpComNamespace::V2,
         }
