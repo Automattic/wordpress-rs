@@ -11,9 +11,8 @@
 //! - A feed's post has both. When the feed belongs to a WordPress.com or Jetpack site, it's the
 //!   site's post: its `ID` is the post ID, and it isn't external. It also has
 //!   [`ReaderPost::word_count`], which tag and site streams don't send, and
-//!   [`ReaderPost::is_jetpack`], which a
-//!   site's post leaves out. An RSS post asked for on its own has nothing about comment
-//!   subscriptions, which the same post in a stream has.
+//!   [`ReaderPost::is_jetpack`], which a site's post leaves out. An RSS post asked for on its own
+//!   has nothing about comment subscriptions, which the same post in a stream has.
 //! - A Jetpack site's feed item that the server hasn't merged with the site's post yet is
 //!   external, with its feed item ID as its `ID`, and still has `is_jetpack`.
 //! - A VIP site is connected with Jetpack, so its post is a Jetpack site's post. Nothing in the
@@ -237,9 +236,9 @@ pub struct ReaderRelatedPostsParams {
     /// How many posts from the same site to return: 20 at most, or the request fails.
     #[uniffi(default = None)]
     pub size_local: Option<u32>,
-    /// The language to look for posts in. It showed no effect when this was written: posts from
-    /// other sites came back in the post's own language whatever was asked for. Nor did `locale`
-    /// or `_locale` (measured on 2026-11-20).
+    /// The language to look for posts in. It changed nothing in the responses that were looked
+    /// at: posts from other sites came back in the post's own language whatever was asked for,
+    /// and so they did with `locale` or `_locale` (measured on 2026-11-20).
     #[uniffi(default = None)]
     pub lang: Option<String>,
     /// The name of the algorithm to pick every post with. The response names it back. A name the

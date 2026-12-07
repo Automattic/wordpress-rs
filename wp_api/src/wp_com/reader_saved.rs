@@ -342,8 +342,8 @@ pub struct ReaderSavedPostsParams {
     pub order_by: Option<ReaderSavedOrderBy>,
     /// The order of the list: newest first, unless this says otherwise. Send the same value with
     /// a [`Self::page_handle`] as the request that returned it, or the API answers 400
-    /// `invalid_page_handle`. The API reads it only in capitals,
-    /// `ASC` and `DESC`, which is how it's sent: it takes `asc` for the default.
+    /// `invalid_page_handle`. The API reads it only in capitals, `ASC` and `DESC`, which is how
+    /// it's sent: a lower-case `asc` gets the default order.
     #[uniffi(default = None)]
     pub order: Option<ReaderStreamOrder>,
 }
@@ -466,8 +466,7 @@ impl ReaderPostSaveIdentity {
     /// Whether the post is a feed item rather than a post of a WordPress.com or Jetpack site: one
     /// the API says is external, or one with no post ID (`0`) and a feed item ID. The API sends the
     /// second kind for a feed whose site it no longer serves, with `is_external: false` and the
-    /// site's ID. Such a post is read, marked as seen and saved by its feed item, and can't be
-    /// liked or have its comments followed.
+    /// site's ID. Such a post is fetched, marked as seen and saved by its feed item.
     pub fn is_feed_item(&self) -> bool {
         self.is_external || (self.id == 0 && self.nonzero_feed_item_id().is_some())
     }

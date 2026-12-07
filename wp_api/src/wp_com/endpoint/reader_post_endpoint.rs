@@ -31,7 +31,7 @@ enum ReaderPostRequest {
     // the feed is a 404 `no_such_item`, and a feed that isn't there a 404 `no_such_feed`.
     //
     // A stream can list an item this request can't fetch. The Following stream sends some posts
-    // of a Jetpack site as external feed items, and several of those are a 404 `post_not_found`
+    // of a Jetpack site as external feed items, and some of those answer 404 `post_not_found`
     // here.
     #[get(url = "/read/feed/<reader_feed_id>/posts/<reader_feed_item_id>", params = &ReaderPostParams, output = ReaderPost)]
     FeedPost,
