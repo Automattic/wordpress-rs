@@ -95,7 +95,12 @@ fn generate_async_request_executor(
                         let response = #perform_call;
                         let response_status_code = response.status_code;
                         let parsed_response = response.parse();
-                        let unauthorized = parsed_response.is_unauthorized_error().unwrap_or_default() || (response_status_code == 401 && self.fetch_authentication_state().await.map(|auth_state| auth_state.map_or(true, |auth_state| auth_state.is_unauthorized())).unwrap_or_default());
+                        // A 401 alone doesn't mean a bearer token was rejected: WordPress.com
+                        // returns 401 `rest_forbidden` for a valid token on some Jetpack site
+                        // endpoints. It rejects an invalid token with an explicit error code,
+                        // which `is_unauthorized_error` covers.
+                        let uses_bearer_token = matches!(self.delegate.auth_provider.current_auth(), #crate_ident::auth::WpAuthentication::Bearer { .. });
+                        let unauthorized = parsed_response.is_unauthorized_error().unwrap_or_default() || (response_status_code == 401 && !uses_bearer_token && self.fetch_authentication_state().await.map(|auth_state| auth_state.map_or(true, |auth_state| auth_state.is_unauthorized())).unwrap_or_default());
 
                         Ok((parsed_response, unauthorized, request_url))
                     };
