@@ -18,6 +18,7 @@ use crate::{
     wp_com::{
         WpComSiteId,
         reader_saved::{ReaderFeedId, ReaderPostSaveIdentity},
+        reader_tags::{deserialize_percent_decoded, deserialize_tag_slug, percent_decoded},
     },
     wp_content_string_id,
 };
@@ -274,6 +275,8 @@ fn reader_post_editorial_image_url(editorial_image: Option<&str>) -> Option<&str
 /// A tag on a [`ReaderPost`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderPostTag {
+    /// Decoded: the API sends a slug that isn't ASCII percent-encoded.
+    #[serde(deserialize_with = "deserialize_percent_decoded")]
     pub slug: String,
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
@@ -1173,15 +1176,12 @@ impl From<RawReaderCardSite> for ReaderCardSite {
 /// A tag on a card of tags the user may like.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderCardTag {
+    #[serde(deserialize_with = "deserialize_tag_slug")]
     pub slug: ReaderTagSlug,
     /// The tag's name, to show.
-    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
-    #[uniffi(default = None)]
-    pub title: Option<String>,
+    pub title: String,
     /// How strongly the tag is suggested. A card's tags arrive strongest first.
-    #[serde(default, deserialize_with = "deserialize_f64_or_string_or_none")]
-    #[uniffi(default = None)]
-    pub score: Option<f64>,
+    pub score: f64,
 }
 
 /// A card on a page that couldn't be read, or part of one.
@@ -1413,7 +1413,13 @@ impl From<RawReaderDiscoverResponse> for ReaderDiscoverResponse {
             cards,
             unreadable_cards,
             next_page_handle: raw.next_page_handle,
-            user_interests: raw.user_interests.unwrap_or_default().valid,
+            user_interests: raw
+                .user_interests
+                .unwrap_or_default()
+                .valid
+                .into_iter()
+                .map(|slug| ReaderTagSlug(percent_decoded(&slug.0)))
+                .collect(),
         }
     }
 }
@@ -2366,8 +2372,8 @@ mod tests {
         };
         assert_eq!(tags.len(), 2);
         assert_eq!(tags[0].slug, ReaderTagSlug("photography".to_string()));
-        assert_eq!(tags[0].title.as_deref(), Some("Photography"));
-        assert_eq!(tags[0].score, Some(1258.0));
+        assert_eq!(tags[0].title, "Photography");
+        assert_eq!(tags[0].score, 1258.0);
     }
 
     /// A recording of the first posts stream on WordPress.com, trimmed, with the sites, authors
@@ -2527,7 +2533,7 @@ mod tests {
             &json!({
                 "cards": [
                     { "type": "new_sites", "data": [site(1), "not a site", { "ID": 3, "name": "No URL" }, site(2)] },
-                    { "type": "interests_you_may_like", "data": [{ "title": "No slug" }, { "slug": "art" }] },
+                    { "type": "interests_you_may_like", "data": [{ "title": "No slug", "score": 2.0 }, { "slug": "art", "title": "Art", "score": 1.5 }] },
                 ],
             })
             .to_string(),
@@ -2652,6 +2658,42 @@ mod tests {
     fn test_tags_left_out_are_not_known() {
         let post = parse(json!({ "ID": 9, "site_ID": 123, "is_external": false }));
         assert_eq!(post.tags, None, "Not the same as a post with no tags");
+    }
+
+    /// The API sends a slug that isn't ASCII percent-encoded, as `%e5%86%99%e7%9c%9f` for `写真`.
+    #[test]
+    fn test_a_post_tag_slug_is_decoded() {
+        let post: ReaderPost = serde_json::from_value(json!({
+            "ID": 1,
+            "site_ID": 2,
+            "tags": { "写真": { "slug": "%e5%86%99%e7%9c%9f", "name": "写真" } },
+        }))
+        .expect("the post parses");
+        let tags = post.tags.expect("the post has tags");
+        assert_eq!(tags[0].slug, "写真");
+    }
+
+    #[test]
+    fn test_discover_tag_slugs_are_decoded() {
+        let page: ReaderDiscoverResponse = serde_json::from_value(json!({
+            "cards": [{
+                "type": "interests_you_may_like",
+                "data": [{ "slug": "%e5%86%99%e7%9c%9f", "title": "写真", "score": 2.0 }],
+            }],
+            "user_interests": ["%e5%86%99%e7%9c%9f", "photography"],
+        }))
+        .expect("the page parses");
+        let ReaderCard::SuggestedTags { tags } = &page.cards[0] else {
+            panic!("the card is suggested tags");
+        };
+        assert_eq!(tags[0].slug, ReaderTagSlug("写真".to_string()));
+        assert_eq!(
+            page.user_interests,
+            [
+                ReaderTagSlug("写真".to_string()),
+                ReaderTagSlug("photography".to_string())
+            ]
+        );
     }
 
     #[test]
