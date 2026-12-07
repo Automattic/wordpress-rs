@@ -475,15 +475,23 @@ pub struct ReaderInterest {
 }
 
 /// A tag's slug, percent-decoded.
-fn deserialize_tag_slug<'de, D>(deserializer: D) -> Result<ReaderTagSlug, D::Error>
+pub(crate) fn deserialize_tag_slug<'de, D>(deserializer: D) -> Result<ReaderTagSlug, D::Error>
 where
     D: Deserializer<'de>,
 {
-    String::deserialize(deserializer).map(|slug| ReaderTagSlug(percent_decoded(&slug)))
+    deserialize_percent_decoded(deserializer).map(ReaderTagSlug)
+}
+
+/// Text the API sends percent-encoded when it isn't ASCII, such as a tag's slug, decoded.
+pub(crate) fn deserialize_percent_decoded<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(|text| percent_decoded(&text))
 }
 
 /// Text with its `%XX` sequences decoded. Left as it is when what they decode to isn't UTF-8.
-fn percent_decoded(text: &str) -> String {
+pub(crate) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
