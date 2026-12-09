@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** Moved the browser-style link resolution that `site_icons` uses (relative addresses, `<base href>`, `http`/`https` only) into a shared `html_links` module, so other code that reads links from a page can use it.
 - **Internal:** Replaced the `parse_link_header` dependency with a small RFC 8288 parser.
 - **Internal:** The Kotlin test of relative links after a redirect no longer hangs for a minute in about one run in three. Login discovery also tries `https://` against the test's plain-HTTP server, where the TLS handshake could stall, so the test now refuses that attempt at once.
-- The Swift, Kotlin and `reqwest` executors keep a request's own `User-Agent` if it sets one, instead of always using the library's. Two requests the library builds set their own: a Reader page view, and the WordPress.org update check (`WordPress/{version}; {site}`). Until now the update check's was replaced by the library's on `reqwest` and Kotlin, and sent together with it on Swift. It's now sent as the update check sets it.
+- The Swift, Kotlin and `reqwest` executors keep a request's own `User-Agent` if it sets one, instead of using the library's. Two requests the library builds set their own: a Reader page view, and the WordPress.org update check (`WordPress/{version}; {site}`). Until now the update check's was replaced by the library's on `reqwest` and Kotlin, and sent together with it on Swift. It's now sent as the update check sets it.
 
 ### Fixed
 
