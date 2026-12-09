@@ -7,7 +7,8 @@ use fluent_syntax::{
 pub struct EntryPlaceable(pub String);
 
 impl EntryPlaceable {
-    /// Returns the variable an inline expression reads, when it's a variable.
+    /// Returns the variable an inline expression names, when it's a variable reference such as
+    /// `$count`. Other expressions return `None`.
     fn from_inline<'s, S>(inline: &InlineExpression<S>) -> Option<Self>
     where
         S: Slice<'s>,
@@ -21,11 +22,16 @@ impl EntryPlaceable {
     }
 }
 
-/// Reads a message's pattern: each variable it uses goes into `placeables` once, and its text
-/// goes into `documentation`.
+/// Collects the variables a pattern reads, and the text that documents it.
 ///
-/// A select expression, such as a plural, contributes its selector variable and the variables
-/// of all its variants. Only its default variant's text goes into `documentation`.
+/// A variable goes into `placeables` when the pattern reads it in a placeable of its own, such
+/// as `{ $name }`, or as a select expression's selector, such as `{ $count -> … }`. Each
+/// variable goes in once, in the order the pattern first reads it. A variable read anywhere
+/// else, such as inside a function call like `NUMBER($count)`, isn't collected.
+///
+/// `documentation` gets the pattern's text, with each collected variable written as `{$name}`.
+/// A select expression adds only its default variant's text, but the variables of all its
+/// variants go into `placeables`.
 fn read_pattern<'s, S>(
     elements: &[PatternElement<S>],
     placeables: &mut Vec<EntryPlaceable>,
@@ -41,14 +47,14 @@ fn read_pattern<'s, S>(
             } => {
                 if let Some(placeable) = EntryPlaceable::from_inline(inline) {
                     documentation.push_str(format!("{{${}}}", placeable.0).as_str());
-                    add(placeable, placeables);
+                    push_once(placeable, placeables);
                 }
             }
             PatternElement::Placeable {
                 expression: Expression::Select { selector, variants },
             } => {
                 if let Some(placeable) = EntryPlaceable::from_inline(selector) {
-                    add(placeable, placeables);
+                    push_once(placeable, placeables);
                 }
                 for variant in variants {
                     let mut variant_documentation = String::new();
@@ -66,7 +72,7 @@ fn read_pattern<'s, S>(
     }
 }
 
-fn add(placeable: EntryPlaceable, placeables: &mut Vec<EntryPlaceable>) {
+fn push_once(placeable: EntryPlaceable, placeables: &mut Vec<EntryPlaceable>) {
     if !placeables.contains(&placeable) {
         placeables.push(placeable);
     }
@@ -171,5 +177,20 @@ mod tests {
             ]
         );
         assert_eq!(entry.documentation, "{$name} has {$count} likes today.");
+    }
+
+    #[test]
+    fn reads_a_select_inside_a_variant() {
+        let entry = entry(
+            "shared = { $count ->\n    [one] { $gender ->\n        [female] She shared one\n       *[other] They shared one\n    }\n   *[other] { $gender ->\n        [female] She shared {$count}\n       *[other] They shared {$count}\n    }\n}\n",
+        );
+        assert_eq!(
+            entry.placeables,
+            [
+                EntryPlaceable("count".to_string()),
+                EntryPlaceable("gender".to_string())
+            ]
+        );
+        assert_eq!(entry.documentation, "They shared {$count}");
     }
 }
