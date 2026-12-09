@@ -103,10 +103,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
 /// How long a trial waits after a block or unblock before reading the list of blocked sites.
 ///
 /// The server caches the list, per page and page size, until the next block or unblock clears it.
-/// Once, in a parallel run, the list still had a site 14 minutes after it was unblocked, until
-/// another unblock cleared it. Measured since: a read in flight while the server processes an
-/// unblock leaves the list stale like that, and a read that starts after the unblock is answered
-/// doesn't. What overlapped the unblock in that run wasn't found, so the wait stays.
+/// A read in flight while the server processes an unblock can leave the cached list stale, still
+/// listing the site, until the next block or unblock. A read that starts after the unblock is
+/// answered doesn't. What can overlap an unblock in a parallel run isn't known, so the trial waits.
 async fn settle_after_a_block() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 }

@@ -48,10 +48,7 @@ pub struct ReaderPageView {
 ///
 /// Stats drop views whose `User-Agent` contains `wordpress`, which is how WordPress sites identify
 /// their own requests, and how this library identifies itself in every API request. The pixel
-/// still answers 200, so only the site's stats show that the view wasn't counted. Tested on
-/// 2026-11-19: views sent with `wordpress-rs/…` at the start or end of the `User-Agent` never
-/// showed up in the site's stats, while the same views sent with `wp-rs/…`, or with a web view's
-/// or `URLSession`'s `User-Agent`, showed up within a minute.
+/// still answers 200, so only the site's stats show that the view wasn't counted.
 #[uniffi::export]
 pub fn reader_page_view_user_agent_counts(user_agent: &str) -> bool {
     user_agent_header(user_agent).is_some()
