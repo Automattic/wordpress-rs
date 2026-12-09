@@ -27,6 +27,9 @@ const PIXEL_URL: &str = "https://pixel.wp.com/g.gif";
 /// A view of a post in the Reader, to count in its site's stats.
 ///
 /// Only posts from WordPress.com or Jetpack sites have stats to count views in; RSS posts don't.
+/// Don't build a view for a post that
+/// [`reader_post_is_feed_item`](crate::wp_com::reader_saved::reader_post_is_feed_item) says is a
+/// feed item: an RSS post can come with a site ID and a post ID, and a request is still built.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ReaderPageView {
     pub site_id: WpComSiteId,
