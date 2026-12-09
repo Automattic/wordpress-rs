@@ -1,5 +1,5 @@
 use fluent_syntax::{
-    ast::{self, Entry, Expression, InlineExpression, PatternElement},
+    ast::{Entry, Expression, InlineExpression, PatternElement},
     parser::Slice,
 };
 
@@ -7,24 +7,74 @@ use fluent_syntax::{
 pub struct EntryPlaceable(pub String);
 
 impl EntryPlaceable {
-    pub fn placeable_from_expression<'s, S>(expression: &Expression<S>) -> Option<Self>
+    /// Returns the variable an inline expression names, when it's a variable reference such as
+    /// `$count`. Other expressions return `None`.
+    fn from_inline<'s, S>(inline: &InlineExpression<S>) -> Option<Self>
     where
         S: Slice<'s>,
     {
-        match expression {
-            ast::Expression::Select { .. } => {
-                // Select expressions are not supported yet
-                None
+        if let InlineExpression::VariableReference { id } = inline {
+            Some(Self(id.name.as_ref().to_string()))
+        } else {
+            // Only `fluent_syntax::ast::InlineExpression::VariableReference` supported
+            None
+        }
+    }
+}
+
+/// Collects the variables a pattern reads, and the text that documents it.
+///
+/// A variable goes into `placeables` when the pattern reads it in a placeable of its own, such
+/// as `{ $name }`, or as a select expression's selector, such as `{ $count -> … }`. Each
+/// variable goes in once, in the order the pattern first reads it. A variable read anywhere
+/// else, such as inside a function call like `NUMBER($count)`, isn't collected.
+///
+/// `documentation` gets the pattern's text, with each collected variable written as `{$name}`.
+/// A select expression adds only its default variant's text, but the variables of all its
+/// variants go into `placeables`.
+fn read_pattern<'s, S>(
+    elements: &[PatternElement<S>],
+    placeables: &mut Vec<EntryPlaceable>,
+    documentation: &mut String,
+) where
+    S: Slice<'s>,
+{
+    for element in elements {
+        match element {
+            PatternElement::TextElement { value } => documentation.push_str(value.as_ref()),
+            PatternElement::Placeable {
+                expression: Expression::Inline(inline),
+            } => {
+                if let Some(placeable) = EntryPlaceable::from_inline(inline) {
+                    documentation.push_str(format!("{{${}}}", placeable.0).as_str());
+                    push_once(placeable, placeables);
+                }
             }
-            ast::Expression::Inline(inline) => {
-                if let InlineExpression::VariableReference { id } = inline {
-                    Some(Self(id.name.as_ref().to_string()))
-                } else {
-                    // Only `fluent_syntax::ast::InlineExpression::VariableReference` supported
-                    None
+            PatternElement::Placeable {
+                expression: Expression::Select { selector, variants },
+            } => {
+                if let Some(placeable) = EntryPlaceable::from_inline(selector) {
+                    push_once(placeable, placeables);
+                }
+                for variant in variants {
+                    let mut variant_documentation = String::new();
+                    read_pattern(
+                        &variant.value.elements,
+                        placeables,
+                        &mut variant_documentation,
+                    );
+                    if variant.default {
+                        documentation.push_str(&variant_documentation);
+                    }
                 }
             }
         }
+    }
+}
+
+fn push_once(placeable: EntryPlaceable, placeables: &mut Vec<EntryPlaceable>) {
+    if !placeables.contains(&placeable) {
+        placeables.push(placeable);
     }
 }
 
@@ -52,31 +102,10 @@ where
     Ok(resource.body.into_iter().flat_map(|e| {
         if let Entry::Message(message) = e {
             let mut documentation = String::new();
-            let placeables = if let Some(pattern) = message.value {
-                pattern
-                    .elements
-                    .into_iter()
-                    .filter_map(|pattern_element| match pattern_element {
-                        PatternElement::TextElement { value } => {
-                            documentation.push_str(value.as_ref());
-                            None
-                        }
-                        PatternElement::Placeable { expression } => {
-                            if let Some(placeable_element) =
-                                EntryPlaceable::placeable_from_expression(&expression)
-                            {
-                                documentation
-                                    .push_str(format!("{{${}}}", placeable_element.0).as_str());
-                                Some(placeable_element)
-                            } else {
-                                None
-                            }
-                        }
-                    })
-                    .collect()
-            } else {
-                vec![]
-            };
+            let mut placeables = Vec::new();
+            if let Some(pattern) = message.value {
+                read_pattern(&pattern.elements, &mut placeables, &mut documentation);
+            }
             Some(TranslationEntry {
                 documentation,
                 key: message.id.name.as_ref().to_string(),
@@ -86,4 +115,82 @@ where
             None
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(source: &str) -> TranslationEntry {
+        parse(source)
+            .expect("the source parses")
+            .next()
+            .expect("the source has a message")
+    }
+
+    #[test]
+    fn reads_variables() {
+        let entry = entry("greeting = Hello, {$name}, from {$place}.\n");
+        assert_eq!(entry.key, "greeting");
+        assert_eq!(
+            entry.placeables,
+            [
+                EntryPlaceable("name".to_string()),
+                EntryPlaceable("place".to_string())
+            ]
+        );
+        assert_eq!(entry.documentation, "Hello, {$name}, from {$place}.");
+    }
+
+    #[test]
+    fn reads_a_plural_selector_and_its_variants_variables_once() {
+        let entry = entry(
+            "likes = { $count ->\n    [one] { $count } like by {$name}\n   *[other] { $count } likes by {$name}\n}\n",
+        );
+        assert_eq!(
+            entry.placeables,
+            [
+                EntryPlaceable("count".to_string()),
+                EntryPlaceable("name".to_string())
+            ]
+        );
+        assert_eq!(entry.documentation, "{$count} likes by {$name}");
+    }
+
+    #[test]
+    fn reads_a_plural_selector_that_no_variant_shows() {
+        let entry = entry("likes = { $count ->\n    [one] One like\n   *[other] Many likes\n}\n");
+        assert_eq!(entry.placeables, [EntryPlaceable("count".to_string())]);
+        assert_eq!(entry.documentation, "Many likes");
+    }
+
+    #[test]
+    fn documents_the_text_around_a_plural() {
+        let entry = entry(
+            "likes = {$name} has { $count ->\n    [one] one like\n   *[other] {$count} likes\n} today.\n",
+        );
+        assert_eq!(
+            entry.placeables,
+            [
+                EntryPlaceable("name".to_string()),
+                EntryPlaceable("count".to_string())
+            ]
+        );
+        assert_eq!(entry.documentation, "{$name} has {$count} likes today.");
+    }
+
+    #[test]
+    fn reads_a_select_inside_a_variant() {
+        let entry = entry(
+            "shared = { $count ->\n    [one] { $gender ->\n        [female] She shared one\n       *[other] They shared one\n    }\n   *[other] { $gender ->\n        [female] She shared {$count}\n       *[other] They shared {$count}\n    }\n}\n",
+        );
+        assert_eq!(
+            entry.placeables,
+            [
+                EntryPlaceable("count".to_string()),
+                EntryPlaceable("gender".to_string())
+            ]
+        );
+        assert_eq!(entry.documentation, "They shared {$count}");
+    }
 }
