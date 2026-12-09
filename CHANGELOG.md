@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Internal:** Localized messages can have plural forms, written as a Fluent select expression such as `{ $count -> [one] … *[other] … }`. The message's generated function takes the selector and each variable the variants use, once each. `wp_localization_validation` reports a translated plural that drops one of them.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added
