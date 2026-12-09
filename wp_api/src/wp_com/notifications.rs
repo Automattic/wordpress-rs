@@ -9,8 +9,8 @@
 //! a block's type, a range's, a medium's, an action's — has a named case for the ones the apps
 //! treat specially, and `Other` with the name as the API sent it for the rest.
 //!
-//! A note that can't be read doesn't fail its page: it's listed in the page's
-//! `unreadable_notes`.
+//! A note that can't be parsed doesn't fail its page: it's listed in the page's
+//! `unparsable_notes`.
 //!
 //! Every request needs a token.
 
@@ -818,11 +818,11 @@ pub(crate) const NOTE_HASH_FIELDS: &str = "id,note_hash";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawNotificationsResponse")]
 pub struct NotificationsResponse {
-    /// The notes, newest first, without any in [`Self::unreadable_notes`].
+    /// The notes, newest first, without any in [`Self::unparsable_notes`].
     pub notes: Vec<WpComNotification>,
-    /// The notes on the page that couldn't be read. Almost always empty.
+    /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
-    pub unreadable_notes: Vec<UnreadableNotification>,
+    pub unparsable_notes: Vec<UnparsableNotification>,
     /// When the user last looked at their notifications.
     pub last_seen_time: WpGmtDateTime,
 }
@@ -835,10 +835,10 @@ struct RawNotificationsResponse {
 
 impl From<RawNotificationsResponse> for NotificationsResponse {
     fn from(raw: RawNotificationsResponse) -> Self {
-        let (notes, unreadable_notes) = sort_notes(raw.notes);
+        let (notes, unparsable_notes) = sort_notes(raw.notes);
         Self {
             notes,
-            unreadable_notes,
+            unparsable_notes,
             last_seen_time: raw.last_seen_time,
         }
     }
@@ -850,9 +850,9 @@ impl From<RawNotificationsResponse> for NotificationsResponse {
 #[serde(from = "RawNotificationHashesResponse")]
 pub struct NotificationHashesResponse {
     pub notes: Vec<NotificationHash>,
-    /// The notes on the page that couldn't be read. Almost always empty.
+    /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
-    pub unreadable_notes: Vec<UnreadableNotification>,
+    pub unparsable_notes: Vec<UnparsableNotification>,
     /// When the user last looked at their notifications.
     pub last_seen_time: WpGmtDateTime,
 }
@@ -874,10 +874,10 @@ struct RawNotificationHashesResponse {
 
 impl From<RawNotificationHashesResponse> for NotificationHashesResponse {
     fn from(raw: RawNotificationHashesResponse) -> Self {
-        let (notes, unreadable_notes) = sort_notes(raw.notes);
+        let (notes, unparsable_notes) = sort_notes(raw.notes);
         Self {
             notes,
-            unreadable_notes,
+            unparsable_notes,
             last_seen_time: raw.last_seen_time,
         }
     }
@@ -888,9 +888,9 @@ impl From<RawNotificationHashesResponse> for NotificationHashesResponse {
 #[serde(from = "RawNotificationIdsResponse")]
 pub struct NotificationIdsResponse {
     pub ids: Vec<NotificationId>,
-    /// The notes on the page that couldn't be read. Almost always empty.
+    /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
-    pub unreadable_notes: Vec<UnreadableNotification>,
+    pub unparsable_notes: Vec<UnparsableNotification>,
     /// When the user last looked at their notifications.
     pub last_seen_time: WpGmtDateTime,
 }
@@ -908,39 +908,39 @@ struct RawNotificationIdsResponse {
 
 impl From<RawNotificationIdsResponse> for NotificationIdsResponse {
     fn from(raw: RawNotificationIdsResponse) -> Self {
-        let (notes, unreadable_notes) = sort_notes(raw.notes);
+        let (notes, unparsable_notes) = sort_notes(raw.notes);
         Self {
             ids: notes.into_iter().map(|note| note.id).collect(),
-            unreadable_notes,
+            unparsable_notes,
             last_seen_time: raw.last_seen_time,
         }
     }
 }
 
-/// A note on a page that couldn't be read. It doesn't fail the page: the page keeps the notes
+/// A note on a page that couldn't be parsed. It doesn't fail the page: the page keeps the notes
 /// it can read, and lists the others as these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct UnreadableNotification {
-    /// Which note it is. `None` when its ID couldn't be read either.
+pub struct UnparsableNotification {
+    /// Which note it is. `None` when its ID couldn't be parsed either.
     #[uniffi(default = None)]
     pub id: Option<NotificationId>,
     /// The note's type, as the API sent it, when that could be read.
     #[uniffi(default = None)]
     pub note_type: Option<String>,
-    /// Why it couldn't be read. A line and column in it count from the start of the note.
+    /// Why it couldn't be parsed. A line and column in it count from the start of the note.
     pub error: String,
 }
 
-/// Sorts a page's notes into the ones that were read and the ones that weren't.
-fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnreadableNotification>) {
-    let unreadable = notes
+/// Sorts a page's notes into the ones that parsed and the ones that didn't.
+fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnparsableNotification>) {
+    let unparsable = notes
         .invalid
         .into_iter()
         .map(|note| {
             // Whatever of the note's ID and type can be read, to say which note it was.
             let identity = serde_json::from_str::<serde_json::Value>(note.json.get()).ok();
             let field = |name| identity.as_ref().and_then(|note| note.get(name));
-            UnreadableNotification {
+            UnparsableNotification {
                 id: field("id")
                     .and_then(serde_json::Value::as_u64)
                     .map(NotificationId),
@@ -951,7 +951,7 @@ fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnreadableNotification>) 
             }
         })
         .collect();
-    (notes.valid, unreadable)
+    (notes.valid, unparsable)
 }
 
 /// Readers for values the API sends in a form serde doesn't read on its own.
@@ -1175,7 +1175,7 @@ mod tests {
     fn test_deserialize_notes() {
         let page = page(include_str!("../../tests/wpcom/notifications/notes.json"));
 
-        assert!(page.unreadable_notes.is_empty());
+        assert!(page.unparsable_notes.is_empty());
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
         let [comment, like, other, follow] = &page.notes[..] else {
             panic!("Expected four notes");
@@ -1383,7 +1383,7 @@ mod tests {
                 },
             ]
         );
-        assert!(page.unreadable_notes.is_empty());
+        assert!(page.unparsable_notes.is_empty());
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
@@ -1401,7 +1401,7 @@ mod tests {
                 NotificationId(10_000_000_001),
             ]
         );
-        assert!(page.unreadable_notes.is_empty());
+        assert!(page.unparsable_notes.is_empty());
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
@@ -1412,14 +1412,14 @@ mod tests {
             "../../tests/wpcom/notifications/note_not_found.json"
         ));
         assert!(page.notes.is_empty());
-        assert!(page.unreadable_notes.is_empty());
+        assert!(page.unparsable_notes.is_empty());
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
-    /// A note that can't be read is listed with whatever of its ID and type could be read, and
+    /// A note that can't be parsed is listed with whatever of its ID and type could be parsed, and
     /// doesn't fail the notes around it.
     #[test]
-    fn test_one_unreadable_note_does_not_fail_the_page() {
+    fn test_one_unparsable_note_does_not_fail_the_page() {
         let mut no_read_state = minimal_note();
         no_read_state["id"] = json!(10000000002u64);
         no_read_state
@@ -1450,13 +1450,13 @@ mod tests {
                 NotificationId(10_000_000_001)
             ]
         );
-        let unreadable: Vec<_> = page
-            .unreadable_notes
+        let unparsable: Vec<_> = page
+            .unparsable_notes
             .iter()
             .map(|note| (note.id, note.note_type.as_deref()))
             .collect();
         assert_eq!(
-            unreadable,
+            unparsable,
             [
                 (Some(NotificationId(10_000_000_002)), Some("like")),
                 (None, Some("example_type")),
@@ -1464,7 +1464,7 @@ mod tests {
             ]
         );
         assert!(
-            page.unreadable_notes
+            page.unparsable_notes
                 .iter()
                 .all(|note| !note.error.is_empty())
         );

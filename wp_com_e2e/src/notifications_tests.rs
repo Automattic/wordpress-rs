@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use wp_api::wp_com::notifications::{
     NotificationId, NotificationParams, NotificationType, NotificationsParams, NotificationsQuery,
-    NotificationsResponse, UnreadableNotification, WpComNotification,
+    NotificationsResponse, UnparsableNotification, WpComNotification,
 };
 
 use crate::context::TestContext;
@@ -19,12 +19,12 @@ use crate::context::TestContext;
 const PAGE_SIZE: u32 = 20;
 
 /// Fails when the page lists a note the library couldn't read, naming only its type and why.
-fn no_unreadable(unreadable: &[UnreadableNotification]) -> Result<(), Failed> {
-    match unreadable.first() {
+fn no_unparsable(unparsable: &[UnparsableNotification]) -> Result<(), Failed> {
+    match unparsable.first() {
         None => Ok(()),
         Some(note) => Err(format!(
-            "{} note(s) couldn't be read. The first is of type `{}`: {}",
-            unreadable.len(),
+            "{} note(s) couldn't be parsed. The first is of type `{}`: {}",
+            unparsable.len(),
             note.note_type.as_deref().unwrap_or("(no type)"),
             without_values(&note.error)
         )
@@ -58,7 +58,7 @@ async fn list(
         .await
         .map_err(|e| e.to_string())?
         .data;
-    no_unreadable(&page.unreadable_notes)?;
+    no_unparsable(&page.unparsable_notes)?;
     Ok(page)
 }
 
@@ -167,7 +167,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    no_unreadable(&page.unreadable_notes)?;
+                    no_unparsable(&page.unparsable_notes)?;
                     let ids: HashSet<_> = page.notes.iter().map(|note| note.id).collect();
                     if ids.len() != page.notes.len() {
                         return Err("A note is on the page twice".into());
@@ -188,7 +188,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    no_unreadable(&page.unreadable_notes)?;
+                    no_unparsable(&page.unparsable_notes)?;
                     if page.ids.len() > PAGE_SIZE as usize {
                         return Err(
                             format!("{} IDs on a page of {PAGE_SIZE}", page.ids.len()).into()
@@ -225,7 +225,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    no_unreadable(&page.unreadable_notes)?;
+                    no_unparsable(&page.unparsable_notes)?;
                     match page.notes.as_slice() {
                         [note] if note.id == *id => {
                             println!("Fetched a `{}` note", note_type(note));
@@ -253,7 +253,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .await
                         .map_err(|e| e.to_string())?
                         .data;
-                    if !page.notes.is_empty() || !page.unreadable_notes.is_empty() {
+                    if !page.notes.is_empty() || !page.unparsable_notes.is_empty() {
                         return Err("A note that doesn't exist came back".into());
                     }
                     Ok(())

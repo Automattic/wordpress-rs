@@ -37,7 +37,7 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **A time at the very start of 1970 means no date.** Some notes have no date of their own, and come with a time on 1 January 1970.
 - **Positions count UTF-16 units.** A range's or medium's `indices` count UTF-16 units, as a Kotlin `String` and an `NSString` do. Ranges can nest, overlap and cover no text, and some end past their text.
 - **Note context is asked for, not sent.** Without `include_context`, a note's `meta` has no actor, summary, post, site or parent comment.
-- **A note that can't be read doesn't fail its page.** It's listed in the page's `unreadable_notes`.
+- **A note that can't be parsed doesn't fail its page.** It's listed in the page's `unparsable_notes`.
 - **A write's parameters all go in the body.** The API reads `counts`, `time` and `source` from the body only, and `read/all` refuses a `time` in the address. The client's language, if it has one, still goes in the address.
 - **Marking every note read can't be narrowed to a type.** `read/all` takes only a time and `source`, and refuses a time more than a day ahead. To mark only some notes, mark them by ID with `read`.
 - **A success isn't always the change.** `seen` and `read/all` answer success without moving the seen time back, so read the `last_seen_time` they return. For `read`, check which notes `updated` lists as unread afterwards: it lists 40 at most.
@@ -69,7 +69,7 @@ Parameters the library sends, in the query (`NotificationsQuery`):
   - `include_context` adds `note_context`, which isn't a field: it turns on the note context in each note's `meta`.
   - `note_hash` is always asked for. Like `note_context`, it's sent only when asked for.
 
-What comes back: the notes, the notes that couldn't be read, and `last_seen_time`, when the user last looked at their notifications. The API sends that time as seconds since 1970, as a number or as text.
+What comes back: the notes, the notes that couldn't be parsed, and `last_seen_time`, when the user last looked at their notifications. The API sends that time as seconds since 1970, as a number or as text.
 
 Public documentation: not listed in WordPress.com's REST API reference.
 
