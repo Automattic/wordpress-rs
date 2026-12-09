@@ -56,7 +56,6 @@ impl DerivedRequest for NotificationsRequest {
     }
 
     fn namespace(&self) -> impl AsNamespace {
-        // `rest/v1.1` is the version the apps and the web panel use.
         WpComNamespace::RestV1_1
     }
 }

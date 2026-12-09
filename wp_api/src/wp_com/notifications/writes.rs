@@ -64,7 +64,7 @@ impl Serialize for NotificationsReadParams {
 pub struct NotificationsReadResponse {
     pub success: bool,
     /// The notes of the request that are unread afterwards. It lists 40 at most, and leaves out
-    /// notes on sites the user can no longer read.
+    /// notes on sites the user can no longer see.
     #[serde(deserialize_with = "ids")]
     pub updated: Vec<NotificationId>,
 }
@@ -104,8 +104,8 @@ pub struct NotificationsReadAllResponse {
 pub struct NotificationsSeenParams {
     /// The time of the newest note the user has seen. Sent as seconds since 1970.
     ///
-    /// The server keeps the latest time it was given, so an earlier time leaves it as it is,
-    /// and the answer is still a success: read its `last_seen_time`. A time after now counts as
+    /// The server keeps the latest time it was given, so an earlier time leaves it as it is.
+    /// The answer is still a success, so read its `last_seen_time`. A time after now counts as
     /// now.
     pub time: WpGmtDateTime,
     #[uniffi(default = None)]

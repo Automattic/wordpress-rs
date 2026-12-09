@@ -5,9 +5,9 @@
 //! header, and a body. Each block's ranges and media point into its text, counting positions in
 //! UTF-16 units, and ranges can nest and can be empty.
 //!
-//! The API has many note types and adds more, so every kind of thing a note can hold — its type,
-//! a block's type, a range's, a medium's, an action's — has a named case for the ones the apps
-//! treat specially, and `Other` with the name as the API sent it for the rest.
+//! The API has many note types and adds more. So each kind of thing a note holds, such as its
+//! type or a range's type, has a case for each name the library knows, and `Other` for the rest.
+//! `Other` keeps the name as the API sent it.
 //!
 //! A note that can't be parsed doesn't fail its page: it's listed in the page's
 //! `unparsable_notes`.
@@ -41,7 +41,7 @@ macro_rules! notification_kind {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
         pub enum $name {
             $( $(#[$variant_meta])* $variant, )*
-            /// A name this version doesn't treat specially, as the API sent it.
+            /// A name without a case of its own, as the API sent it.
             Other(String),
         }
 
@@ -120,7 +120,7 @@ impl AsQueryValue for NotificationType {
 }
 
 notification_kind! {
-    /// What a body block shows. Most blocks have no type: they're text.
+    /// What a body block shows. Most blocks have no type, and are text.
     NotificationBlockKind {
         /// A person, such as who commented or liked.
         User => "user",
@@ -136,8 +136,8 @@ notification_kind! {
     ///
     /// Many ranges are named after HTML elements and mark up the text the way that element
     /// would. Those that change how the text looks have a case. Those that only give it
-    /// structure, such as `p`, `div` and `span`, are `Other`: the text usually breaks its lines
-    /// where they do already.
+    /// structure, such as `p`, `div` and `span`, are `Other`. The text usually already breaks its
+    /// lines where they do.
     NotificationRangeKind {
         /// A person. The range's `id` is their user ID, and its `site_id` their site.
         User => "user",
@@ -362,8 +362,8 @@ pub struct NotificationRange {
     #[uniffi(default = None)]
     pub url: Option<String>,
     /// What the API calls the range's ID, as text. For a person, site, post or comment range,
-    /// it's that thing's ID. For other ranges it's a number that changes from one request to the
-    /// next and means nothing outside the response: don't keep it, and don't compare notes by it.
+    /// it's that thing's ID. For other ranges it changes from one request to the next, and means
+    /// nothing outside the response. Don't keep it, and don't compare notes by it.
     #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub id: Option<String>,
@@ -690,7 +690,7 @@ pub struct NotificationsQuery {
     #[uniffi(default = false)]
     pub read: bool,
     /// The language to write the notes in, instead of the client's. A request in a different
-    /// language from the one before it changes every note's hash.
+    /// language from the one before it gives new hashes to the notes it lists.
     #[uniffi(default = None)]
     pub locale: Option<WPComLanguage>,
     #[uniffi(default = None)]
@@ -918,13 +918,13 @@ impl From<RawNotificationIdsResponse> for NotificationIdsResponse {
 }
 
 /// A note on a page that couldn't be parsed. It doesn't fail the page: the page keeps the notes
-/// it can read, and lists the others as these.
+/// it can parse, and lists the others as these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct UnparsableNotification {
     /// Which note it is. `None` when its ID couldn't be parsed either.
     #[uniffi(default = None)]
     pub id: Option<NotificationId>,
-    /// The note's type, as the API sent it, when that could be read.
+    /// The note's type, as the API sent it, when that could be parsed.
     #[uniffi(default = None)]
     pub note_type: Option<String>,
     /// Why it couldn't be parsed. A line and column in it count from the start of the note.
@@ -937,7 +937,7 @@ fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnparsableNotification>) 
         .invalid
         .into_iter()
         .map(|note| {
-            // Whatever of the note's ID and type can be read, to say which note it was.
+            // Whatever of the note's ID and type can be parsed, to say which note it was.
             let identity = serde_json::from_str::<serde_json::Value>(note.json.get()).ok();
             let field = |name| identity.as_ref().and_then(|note| note.get(name));
             UnparsableNotification {

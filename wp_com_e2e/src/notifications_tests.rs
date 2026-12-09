@@ -18,7 +18,7 @@ use crate::context::TestContext;
 /// Notes per page: enough to see several types, few enough to stay quick.
 const PAGE_SIZE: u32 = 20;
 
-/// Fails when the page lists a note the library couldn't read, naming only its type and why.
+/// Fails when the page lists a note the library couldn't parse, naming only its type and why.
 fn no_unparsable(unparsable: &[UnparsableNotification]) -> Result<(), Failed> {
     match unparsable.first() {
         None => Ok(()),
@@ -335,9 +335,13 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         };
                         let page = list(&ctx, query, false, false).await?;
                         if let Some(note) = page.notes.iter().find(|note| note.read == unread) {
-                            let filter = if unread { "unread" } else { "read" };
+                            let (filter, state) = if unread {
+                                ("unread", "read")
+                            } else {
+                                ("read", "unread")
+                            };
                             return Err(format!(
-                                "The `{filter}` filter returned a `{}` note that is the other",
+                                "The `{filter}` filter returned a {state} `{}` note",
                                 note_type(note)
                             )
                             .into());
