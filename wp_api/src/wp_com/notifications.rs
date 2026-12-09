@@ -660,6 +660,35 @@ pub struct NotificationParentComment {
     pub author_url: Option<String>,
 }
 
+/// Which kind of client is asking, sent as a request's `source`. The API uses it for its stats
+/// only, and counts a request without one as from an unknown client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NotificationsSource {
+    /// A mobile app.
+    Mobile,
+    /// WordPress.com's web notifications panel.
+    NotificationsPanel,
+    /// The Reader's conversations inbox.
+    ReaderConversations,
+}
+
+impl NotificationsSource {
+    /// Returns the name the API uses for this kind of client.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Mobile => "mobile",
+            Self::NotificationsPanel => "notifications-panel",
+            Self::ReaderConversations => "reader-conversations",
+        }
+    }
+}
+
+impl AsQueryValue for NotificationsSource {
+    fn as_query_value(&self) -> impl AsRef<str> {
+        self.as_str()
+    }
+}
+
 /// Which notes to list, newest first.
 ///
 /// A page with fewer notes than asked for, or none, doesn't mean there are no older ones: the
@@ -668,22 +697,24 @@ pub struct NotificationParentComment {
 /// comes back again.
 #[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsQuery {
-    /// How many notes to return: 200 at most.
+    /// How many notes to return: 200 at most. The API returns 9 without it.
     #[uniffi(default = None)]
     pub number: Option<u32>,
     /// Only notes from this second or earlier. Sent as seconds since 1970.
     #[uniffi(default = None)]
     pub before: Option<WpGmtDateTime>,
-    /// Only notes from this time on. Sent as seconds since 1970.
+    /// Only notes after this second. Sent as seconds since 1970.
     #[uniffi(default = None)]
     pub since: Option<WpGmtDateTime>,
     /// Only these notes.
     #[uniffi(default = [])]
     pub ids: Vec<NotificationId>,
-    /// Only notes of these types.
+    /// Only notes of these types. The API matches each type against a name it keeps for each
+    /// note, so a type can bring notes of other types: `like` also brings `comment_like` notes.
+    /// Check each note's [`WpComNotification::note_type`] as well.
     #[uniffi(default = [])]
     pub types: Vec<NotificationType>,
-    /// Only notes the user hasn't read.
+    /// Only notes the user hasn't read. With [`Self::read`] set too, the API lists only these.
     #[uniffi(default = false)]
     pub unread: bool,
     /// Only notes the user has read.
@@ -693,9 +724,8 @@ pub struct NotificationsQuery {
     /// language from the one before it changes every note's hash.
     #[uniffi(default = None)]
     pub locale: Option<WPComLanguage>,
-    /// A name for the app making the request. What it changes wasn't checked.
     #[uniffi(default = None)]
-    pub source: Option<String>,
+    pub source: Option<NotificationsSource>,
 }
 
 impl AppendUrlQueryPairs for NotificationsQuery {
@@ -765,9 +795,8 @@ pub struct NotificationParams {
     /// The language to write the note in, instead of the client's.
     #[uniffi(default = None)]
     pub locale: Option<WPComLanguage>,
-    /// A name for the app making the request. What it changes wasn't checked.
     #[uniffi(default = None)]
-    pub source: Option<String>,
+    pub source: Option<NotificationsSource>,
 }
 
 impl Default for NotificationParams {

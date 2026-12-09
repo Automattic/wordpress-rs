@@ -422,6 +422,7 @@ public typealias NotificationsRequestMarkSeenResponse = WordPressAPIInternal.Not
 public typealias NotificationsResponse = WordPressAPIInternal.NotificationsResponse
 public typealias NotificationsSeenParams = WordPressAPIInternal.NotificationsSeenParams
 public typealias NotificationsSeenResponse = WordPressAPIInternal.NotificationsSeenResponse
+public typealias NotificationsSource = WordPressAPIInternal.NotificationsSource
 public typealias UnreadableNotification = WordPressAPIInternal.UnreadableNotification
 public typealias WpComNotification = WordPressAPIInternal.WpComNotification
 public typealias WpComUnseenNotes = WordPressAPIInternal.WpComUnseenNotes

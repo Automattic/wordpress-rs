@@ -4,7 +4,7 @@
 //! it by a positive amount, down to none; marking it unread raises it with a negative amount.
 //! Every parameter of these requests goes in the body.
 
-use super::{NotificationId, lenient};
+use super::{NotificationId, NotificationsSource, lenient};
 use crate::date::WpGmtDateTime;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
@@ -29,10 +29,8 @@ pub struct NotificationsReadParams {
     /// The notes to mark. They can mix read and unread. Sent as `counts`, each note's ID with
     /// [`NOTIFICATION_READ_COUNT`] or [`NOTIFICATION_UNREAD_COUNT`].
     pub changes: Vec<NotificationReadChange>,
-    /// Which kind of client is asking: `mobile`, `notifications-panel` or
-    /// `reader-conversations`. The API uses it for its stats only.
     #[uniffi(default = None)]
-    pub source: Option<String>,
+    pub source: Option<NotificationsSource>,
 }
 
 impl Serialize for NotificationsReadParams {
@@ -56,7 +54,7 @@ impl Serialize for NotificationsReadParams {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("counts", &Counts(&self.changes))?;
         if let Some(source) = &self.source {
-            map.serialize_entry("source", source)?;
+            map.serialize_entry("source", source.as_str())?;
         }
         map.end()
     }
@@ -75,20 +73,22 @@ pub struct NotificationsReadResponse {
 }
 
 /// The body of `POST /notifications/read/all`.
+///
+/// The request also moves the time the user last saw their notifications to `time`, or to now
+/// without one, as `POST /notifications/seen` does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsReadAllParams {
     /// Only notes at or before this second are marked read, so a note that arrived after the
     /// user asked stays unread. `None` marks every note read. Sent as seconds since 1970.
     #[uniffi(default = None)]
     pub time: Option<WpGmtDateTime>,
-    /// As for [`NotificationsReadParams::source`].
     #[uniffi(default = None)]
-    pub source: Option<String>,
+    pub source: Option<NotificationsSource>,
 }
 
 impl Serialize for NotificationsReadAllParams {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_time_and_source(serializer, self.time, self.source.as_deref())
+        serialize_time_and_source(serializer, self.time, self.source)
     }
 }
 
@@ -113,15 +113,17 @@ pub struct NotificationsReadAllResponse {
 pub struct NotificationsSeenParams {
     /// The time of the newest note the user has seen. Sent as seconds since 1970: the API reads
     /// any other form as a number, and answers success without moving the time.
+    ///
+    /// The server keeps the latest time it was given, so an earlier time leaves it as it is. A
+    /// time after now counts as now.
     pub time: WpGmtDateTime,
-    /// As for [`NotificationsReadParams::source`].
     #[uniffi(default = None)]
-    pub source: Option<String>,
+    pub source: Option<NotificationsSource>,
 }
 
 impl Serialize for NotificationsSeenParams {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_time_and_source(serializer, Some(self.time), self.source.as_deref())
+        serialize_time_and_source(serializer, Some(self.time), self.source)
     }
 }
 
@@ -141,21 +143,22 @@ pub struct NotificationsSeenResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct WpComUnseenNotes {
     /// Whether the account has a note newer than the last time the user looked at their
-    /// notifications.
+    /// notifications. The server works it out from data it keeps for a while, and answers
+    /// `false` when it has none, so it can stay `false` for a time after a note arrives.
     pub has_unseen_notes: bool,
 }
 
 fn serialize_time_and_source<S: Serializer>(
     serializer: S,
     time: Option<WpGmtDateTime>,
-    source: Option<&str>,
+    source: Option<NotificationsSource>,
 ) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(None)?;
     if let Some(time) = time {
         map.serialize_entry("time", &time.0.timestamp())?;
     }
     if let Some(source) = source {
-        map.serialize_entry("source", source)?;
+        map.serialize_entry("source", source.as_str())?;
     }
     map.end()
 }
@@ -208,7 +211,7 @@ mod tests {
                     read: false,
                 },
             ],
-            source: Some("mobile".to_string()),
+            source: Some(NotificationsSource::Mobile),
         };
         assert_eq!(
             serde_json::to_value(&params).unwrap(),
@@ -233,7 +236,7 @@ mod tests {
     fn test_the_bodies_with_a_time_send_seconds() {
         let read_all = NotificationsReadAllParams {
             time: Some(date(1_800_000_000)),
-            source: Some("mobile".to_string()),
+            source: Some(NotificationsSource::Mobile),
         };
         assert_eq!(
             serde_json::to_value(&read_all).unwrap(),

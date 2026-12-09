@@ -71,7 +71,7 @@ mod tests {
                 validate_wp_com_rest_v1_1_endpoint,
             },
             language::WPComLanguage,
-            notifications::NotificationType,
+            notifications::{NotificationType, NotificationsSource},
         },
     };
     use rstest::*;
@@ -96,11 +96,11 @@ mod tests {
             unread: true,
             read: true,
             locale: Some(WPComLanguage::German),
-            source: Some("example-app".to_string()),
+            source: Some(NotificationsSource::Mobile),
         }
     }
 
-    const EVERY_FILTER: &str = "number=200&before=1772600767&since=1767312000&ids=10000000001%2C10000000002&type=like%2Ccomment_like%2Cexample_note&unread=1&read=1&locale=de&source=example-app";
+    const EVERY_FILTER: &str = "number=200&before=1772600767&since=1767312000&ids=10000000001%2C10000000002&type=like%2Ccomment_like%2Cexample_note&unread=1&read=1&locale=de&source=mobile";
 
     #[rstest]
     #[case::default(NotificationsParams::default(), format!("/notifications?{WHOLE_NOTE_FIELDS}%2Cheader%2Cbody"))]
@@ -160,9 +160,9 @@ mod tests {
             include_body: false,
             include_context: true,
             locale: Some(WPComLanguage::PortugueseBrazil),
-            source: Some("example-app".to_string()),
+            source: Some(NotificationsSource::Mobile),
         },
-        format!("/notifications/10000000001?locale=pt-br&source=example-app&{WHOLE_NOTE_FIELDS}%2Cnote_context")
+        format!("/notifications/10000000001?locale=pt-br&source=mobile&{WHOLE_NOTE_FIELDS}%2Cnote_context")
     )]
     fn get(
         endpoint: NotificationsRequestEndpoint,

@@ -54,15 +54,15 @@ A page of the user's notes, newest first. The library has three requests for it,
 
 Parameters the library sends, in the query (`NotificationsQuery`):
 
-- `number` (`u32`): How many notes to return: 200 at most.
+- `number` (`u32`): How many notes to return: 200 at most. The API returns 9 without it.
 - `before` (`WpGmtDateTime`): Only notes from this second or earlier, sent as seconds since 1970.
-- `since` (`WpGmtDateTime`): Only notes from this time on, sent as seconds since 1970.
+- `since` (`WpGmtDateTime`): Only notes after this second, sent as seconds since 1970.
 - `ids` (`Vec<NotificationId>`): Only these notes, comma-separated.
-- `type` (`Vec<NotificationType>`): Only notes of these types, comma-separated.
-- `unread` (`bool`): Only notes the user hasn't read. Sent as `1`, and only when set.
+- `type` (`Vec<NotificationType>`): Only notes of these types, comma-separated. The API matches each type against a name it keeps for each note, so `like` also brings `comment_like` notes.
+- `unread` (`bool`): Only notes the user hasn't read. Sent as `1`, and only when set. With `read` set too, the API lists only unread notes.
 - `read` (`bool`): Only notes the user has read. Sent as `1`, and only when set.
 - `locale` (`WPComLanguage`): The language to write the notes in.
-- `source` (`String`): A name for the app making the request.
+- `source` (`NotificationsSource`): Which kind of client is asking: `mobile`, `notifications-panel` or `reader-conversations`. Used for the API's stats only.
 - `fields` (`String`): What to send of each note. `NotificationsParams` sets it for whole notes:
   - `include_body` adds `header,body`. Without them a page is much smaller.
   - `include_context` adds `note_context`, which isn't a field: it turns on the note context in each note's `meta`.
@@ -81,7 +81,7 @@ Request `NotificationsRequest::Get`, response `NotificationsResponse`.
 Parameters the library sends, in the query (`NotificationParams`):
 
 - `locale` (`WPComLanguage`): As for the list.
-- `source` (`String`): As for the list.
+- `source` (`NotificationsSource`): As for the list.
 - `fields` (`String`): As for the list's whole notes, from `include_body` and `include_context`.
 
 Public documentation: not listed in WordPress.com's REST API reference.
@@ -95,7 +95,7 @@ Request `NotificationsRequest::MarkRead`, response `NotificationsReadResponse`.
 Parameters the library sends, in the body (`NotificationsReadParams`):
 
 - `counts` (from `changes: Vec<NotificationReadChange>`): Each note's ID, with `9999` to mark it read, as the WordPress apps send, or `-1` to mark it unread, as the web panel sends. Read and unread can be mixed.
-- `source` (`String`): Which kind of client is asking: `mobile`, `notifications-panel` or `reader-conversations`. Used for the API's stats only.
+- `source` (`NotificationsSource`): As for the list.
 
 What comes back: `success`, and `updated`, the notes of the request that are unread afterwards.
 
@@ -103,14 +103,14 @@ Public documentation: [`POST /notifications/read`](https://developer.wordpress.c
 
 ## `POST /rest/v1.1/notifications/read/all`
 
-Marks every note at or before a time read, without listing them.
+Marks every note at or before a time read, without listing them. It also moves the time the user last saw their notifications to that time, or to now without one, as `seen` does.
 
 Request `NotificationsRequest::MarkAllRead`, response `NotificationsReadAllResponse`.
 
 Parameters the library sends, in the body (`NotificationsReadAllParams`):
 
 - `time` (`WpGmtDateTime`): Only notes at or before this second, sent as seconds since 1970. Leaving it out marks every note read. Send the newest note the user saw, so one that arrived since stays unread.
-- `source` (`String`): As for `read`.
+- `source` (`NotificationsSource`): As for the list.
 
 What comes back: `success`, `count`, how many notes were marked, and `last_seen_time`.
 
@@ -118,14 +118,14 @@ Public documentation: [`POST /notifications/read/all`](https://developer.wordpre
 
 ## `POST /rest/v1.1/notifications/seen`
 
-Records the time of the newest note the user has seen. It clears the unseen flag, and can't be undone.
+Records the time of the newest note the user has seen. It clears the unseen flag, and can't be undone: the server keeps the latest time it was given, and counts a time after now as now.
 
 Request `NotificationsRequest::MarkSeen`, response `NotificationsSeenResponse`.
 
 Parameters the library sends, in the body (`NotificationsSeenParams`):
 
 - `time` (`WpGmtDateTime`): Sent as seconds since 1970. The API reads any other form as a number, and answers success without moving the time.
-- `source` (`String`): As for `read`.
+- `source` (`NotificationsSource`): As for the list.
 
 What comes back: `success`, and `last_seen_time` as the server now has it.
 
@@ -133,7 +133,7 @@ Public documentation: [`POST /notifications/seen`](https://developer.wordpress.c
 
 ## `GET /rest/v1.1/me?fields=has_unseen_notes`
 
-Whether the account has a note newer than the last seen time: the flag that lights the notifications bell. Request `MeRequest::UnseenNotes`, response `WpComUnseenNotes`. A missing flag is an error, not a clear bell.
+Whether the account has a note newer than the last seen time: the flag that lights the notifications bell. Request `MeRequest::UnseenNotes`, response `WpComUnseenNotes`. A missing flag is an error, not a clear bell. The server answers `false` when it has no data on the account's newest note, so the flag can lag behind a new note.
 
 ## Testing against WordPress.com
 
