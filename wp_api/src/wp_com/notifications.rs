@@ -9,9 +9,8 @@
 //! a block's type, a range's, a medium's, an action's — has a named case for the ones the apps
 //! treat specially, and `Other` with the name as the API sent it for the rest.
 //!
-//! A value that's missing, empty or of an unexpected type reads as `None` (or an empty list)
-//! rather than failing the note. A note that still can't be read doesn't fail its page: it's
-//! listed in the page's `unreadable_notes`.
+//! A note that can't be read doesn't fail its page: it's listed in the page's
+//! `unreadable_notes`.
 //!
 //! Every request needs a token.
 
@@ -237,69 +236,61 @@ notification_kind! {
 
 /// A notification.
 ///
-/// Only [`Self::id`] is certain. What else it has depends on the fields asked for: without
-/// `body` there's no header or body, and the note context in [`Self::meta`] is only there when
-/// asked for.
+/// Every note has an ID, a type, a read state, a time and a subject. The header and body come
+/// only when [`NotificationsParams::include_body`] is set, and the note context in
+/// [`Self::meta`] only when [`NotificationsParams::include_context`] is.
 //
 // Not called `Notification`: in Swift that name would hide Foundation's `Notification`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct WpComNotification {
-    #[serde(deserialize_with = "lenient::required_id")]
     pub id: NotificationId,
-    #[serde(rename = "type", default, deserialize_with = "lenient::kind")]
-    #[uniffi(default = None)]
-    pub note_type: Option<NotificationType>,
+    #[serde(rename = "type")]
+    pub note_type: NotificationType,
     /// A finer type within some types, such as what kind of thing a review is about.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub subtype: Option<String>,
     /// Which version of a note's wording it has, for types that are worded more than one way.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub variant: Option<String>,
     /// Whether the user has read it.
-    #[serde(default, deserialize_with = "lenient::flag")]
-    #[uniffi(default = None)]
-    pub read: Option<bool>,
+    #[serde(deserialize_with = "de::flag_number")]
+    pub read: bool,
     /// When it happened. A note with no date of its own has a time at the very start of 1970.
-    #[serde(default, deserialize_with = "lenient::date")]
-    #[uniffi(default = None)]
-    pub timestamp: Option<WpGmtDateTime>,
+    pub timestamp: WpGmtDateTime,
     /// An image for the note, such as the avatar of who it's from.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub icon: Option<String>,
     /// A character in the Noticons font that shows the note's type.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub noticon: Option<String>,
     /// A short title for the note's type, such as "Comment".
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub title: Option<String>,
-    /// Where the note leads, such as the comment's address. Many notes have none.
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// Where the note leads, such as the comment's address.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// Changes when anything in the note changes, including that it was read. Only sent when
-    /// asked for. It also changes between requests that ask for different fields or in a
-    /// different language, so only compare hashes from requests made the same way.
-    #[serde(default, deserialize_with = "lenient::unsigned")]
-    #[uniffi(default = None)]
-    pub note_hash: Option<u64>,
+    /// Changes when anything in the note changes, including that it was read. It also changes
+    /// between requests that ask for different fields or in a different language, so only
+    /// compare hashes from requests made the same way.
+    pub note_hash: u64,
     /// What the note says, in a line or two.
-    #[serde(default, deserialize_with = "lenient::list")]
-    #[uniffi(default = [])]
+    #[serde(deserialize_with = "de::list_or_empty_object")]
     pub subject: Vec<NotificationText>,
-    /// A line above the body, such as the post a comment is on. Most notes have none.
-    #[serde(default, deserialize_with = "lenient::list")]
+    /// A line above the body, such as the post a comment is on. Many notes have none.
+    #[serde(default)]
     #[uniffi(default = [])]
     pub header: Vec<NotificationText>,
     /// The note's details: who it's from, what they wrote, and what can be done about it.
-    #[serde(default, deserialize_with = "lenient::list")]
+    #[serde(default)]
     #[uniffi(default = [])]
     pub body: Vec<NotificationBlock>,
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub meta: Option<NotificationMeta>,
 }
@@ -308,12 +299,11 @@ pub struct WpComNotification {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationText {
     /// Plain text. It can be empty while its ranges and media still say something.
-    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub text: String,
-    #[serde(default, deserialize_with = "lenient::list")]
+    #[serde(default)]
     #[uniffi(default = [])]
     pub ranges: Vec<NotificationRange>,
-    #[serde(default, deserialize_with = "lenient::list")]
+    #[serde(default)]
     #[uniffi(default = [])]
     pub media: Vec<NotificationMedia>,
 }
@@ -322,39 +312,38 @@ pub struct NotificationText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationBlock {
     /// Plain text. It can be empty while its ranges and media still say something.
-    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub text: String,
-    #[serde(default, deserialize_with = "lenient::list")]
+    #[serde(default)]
     #[uniffi(default = [])]
     pub ranges: Vec<NotificationRange>,
-    #[serde(default, deserialize_with = "lenient::list")]
+    #[serde(default)]
     #[uniffi(default = [])]
     pub media: Vec<NotificationMedia>,
     /// `None` for a block of text.
-    #[serde(rename = "type", default, deserialize_with = "lenient::kind")]
+    #[serde(rename = "type", default)]
     #[uniffi(default = None)]
     pub kind: Option<NotificationBlockKind>,
     /// What the user can do with what the block shows, in the order the API sent them.
-    #[serde(default, deserialize_with = "lenient::actions")]
+    #[serde(default, deserialize_with = "de::actions")]
     #[uniffi(default = [])]
     pub actions: Vec<NotificationAction>,
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub meta: Option<NotificationBlockMeta>,
-    /// How deep a comment is in its thread.
-    #[serde(default, deserialize_with = "lenient::small_unsigned")]
+    /// How deep a comment is in its thread: 0 for a comment on the post, 1 for a reply.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub nest_level: Option<u32>,
-    /// Where a comment can be edited in the site's dashboard.
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// Where a comment can be edited. Empty when the user can't edit it.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub edit_comment_link: Option<String>,
     /// Where the site's comments can be moderated in its dashboard.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub moderate_comments_link: Option<String>,
     /// Where to start a new post, such as one that answers a blogging prompt.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub new_post_link: Option<String>,
 }
@@ -364,9 +353,7 @@ pub struct NotificationBlock {
 pub struct NotificationAction {
     pub kind: NotificationActionKind,
     /// Whether it's done: the comment is approved or liked, the post liked, the site followed.
-    /// `None` when the API sent something other than a yes or no.
-    #[uniffi(default = None)]
-    pub is_on: Option<bool>,
+    pub is_on: bool,
 }
 
 /// A part of a block's text that's styled, linked or stands for something.
@@ -374,93 +361,100 @@ pub struct NotificationAction {
 /// Ranges can overlap and nest, and one can cover no text at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationRange {
-    #[serde(rename = "type", default, deserialize_with = "lenient::kind")]
-    #[uniffi(default = None)]
-    pub kind: Option<NotificationRangeKind>,
+    #[serde(rename = "type")]
+    pub kind: NotificationRangeKind,
     /// Where it is in the text.
-    #[serde(default, deserialize_with = "lenient::indices")]
-    #[uniffi(default = None)]
-    pub indices: Option<NotificationIndices>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    pub indices: NotificationIndices,
+    #[serde(default)]
     #[uniffi(default = None)]
     pub url: Option<String>,
     /// What the API calls the range's ID, as text. For a person, site, post or comment range,
     /// it's that thing's ID. For other ranges it's a number that changes from one request to the
     /// next and means nothing outside the response: don't keep it, and don't compare notes by it.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub id: Option<String>,
     /// The `id` of the range this one is inside, in the same response. Like `id`, it means
     /// nothing outside the response.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub parent: Option<String>,
     /// The site a site, post or comment range is on.
-    #[serde(default, deserialize_with = "lenient::id")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub site_id: Option<WpComSiteId>,
     /// The post a comment range is on.
-    #[serde(default, deserialize_with = "lenient::id")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub post_id: Option<PostId>,
     /// The character a [`NotificationRangeKind::Noticon`] range shows.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub value: Option<String>,
     /// CSS classes for the range's element.
-    #[serde(rename = "class", default, deserialize_with = "lenient::text")]
+    #[serde(rename = "class", default)]
     #[uniffi(default = None)]
     pub class_name: Option<String>,
     /// CSS for the range's element.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub style: Option<String>,
     /// The name the web panel records a click on a [`NotificationRangeKind::Tracks`] or
     /// [`NotificationRangeKind::Button`] range under.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub context: Option<String>,
 }
 
 /// Where a range or medium is in its block's text, in UTF-16 units: from `start` up to, but not
-/// including, `end`. They're equal for one that covers no text.
+/// including, `end`. They're equal for one that covers no text. Sent as `[start, end]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(from = "(u32, u32)", into = "(u32, u32)")]
 pub struct NotificationIndices {
     pub start: u32,
     pub end: u32,
 }
 
+impl From<(u32, u32)> for NotificationIndices {
+    fn from((start, end): (u32, u32)) -> Self {
+        Self { start, end }
+    }
+}
+
+impl From<NotificationIndices> for (u32, u32) {
+    fn from(indices: NotificationIndices) -> Self {
+        (indices.start, indices.end)
+    }
+}
+
 /// An image in a block, such as an avatar or a badge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationMedia {
-    #[serde(rename = "type", default, deserialize_with = "lenient::kind")]
-    #[uniffi(default = None)]
-    pub kind: Option<NotificationMediaKind>,
+    #[serde(rename = "type")]
+    pub kind: NotificationMediaKind,
     /// Where it goes in the text. It usually covers no text, or the text it replaces.
-    #[serde(default, deserialize_with = "lenient::indices")]
-    #[uniffi(default = None)]
-    pub indices: Option<NotificationIndices>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    pub indices: NotificationIndices,
+    #[serde(default)]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// As sent: usually a number of pixels, but it can be a percentage or a word.
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// As the HTML had it: usually a number of pixels, but it can be a percentage or a word.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub width: Option<String>,
-    /// As sent: usually a number of pixels, but it can be a percentage or a word.
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// As the HTML had it: usually a number of pixels, but it can be a percentage or a word.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub height: Option<String>,
     /// Like a range's `id`, it means nothing outside the response.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub id: Option<String>,
     /// Like a range's `parent`, it means nothing outside the response.
-    #[serde(default, deserialize_with = "lenient::text")]
+    #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub parent: Option<String>,
     /// Whether it's an emoji drawn as an image, to be shown at the size of the text.
-    #[serde(default, deserialize_with = "lenient::flag")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub emoji: Option<bool>,
 }
@@ -468,18 +462,18 @@ pub struct NotificationMedia {
 /// What a body block refers to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationBlockMeta {
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub ids: Option<NotificationIds>,
     /// Sent as an empty list when there are none, which reads as `None`.
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default, deserialize_with = "de::object_or_empty_list")]
     #[uniffi(default = None)]
     pub links: Option<NotificationLinks>,
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub titles: Option<NotificationTitles>,
     /// Whether the block is a button that only the apps show.
-    #[serde(default, deserialize_with = "lenient::flag")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub is_mobile_button: Option<bool>,
 }
@@ -487,18 +481,16 @@ pub struct NotificationBlockMeta {
 /// The titles of a block's site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationTitles {
-    /// The site's name.
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub home: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// The site's name, or its address when it has no name.
+    pub home: String,
+    #[serde(default)]
     #[uniffi(default = None)]
     pub tagline: Option<String>,
 }
 
 /// What a note, or one of its blocks, refers to, by ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(from = "lenient::Entries")]
+#[serde(try_from = "HashMap<String, u64>")]
 pub struct NotificationIds {
     #[uniffi(default = None)]
     pub site: Option<WpComSiteId>,
@@ -514,15 +506,14 @@ pub struct NotificationIds {
     /// The user's own reply to [`Self::comment`].
     #[uniffi(default = None)]
     pub reply_comment: Option<CommentId>,
-    /// Other IDs some types send, such as an order's, by the API's name for them. Only those
-    /// that are numbers.
+    /// Other IDs some types send, such as an order's, by the API's name for them.
     pub other: HashMap<String, u64>,
 }
 
 /// Addresses of what a note, or one of its blocks, refers to. These are API addresses for a
 /// site, post, comment or user, and a web address for `home`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(from = "lenient::Entries")]
+#[serde(from = "HashMap<String, String>")]
 pub struct NotificationLinks {
     #[uniffi(default = None)]
     pub site: Option<String>,
@@ -546,38 +537,40 @@ pub struct NotificationLinks {
 /// What a note refers to, and, when the note context was asked for, a summary of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationMeta {
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub ids: Option<NotificationIds>,
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub links: Option<NotificationLinks>,
-    /// Who the note is from: the first of them when there's more than one. Note context.
-    #[serde(default, deserialize_with = "lenient::object")]
+    /// Who the note is from: the first of them when there's more than one. Note context, and
+    /// only for the types that have one.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub actor: Option<NotificationActor>,
-    /// How many people the note is from. Note context.
-    #[serde(default, deserialize_with = "lenient::unsigned")]
+    /// How many people the note is from. Sent with [`Self::actor`].
+    #[serde(default)]
     #[uniffi(default = None)]
     pub actor_count: Option<u64>,
-    /// A line that sums up the note. Note context.
-    #[serde(default, deserialize_with = "lenient::object")]
+    /// A line that sums up the note. Note context, and only some types have one.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub summary: Option<NotificationText>,
-    /// A heading for the note. Note context, and only some types have one.
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// A label for the people the body lists, such as "14 Likes". Note context, and only some
+    /// types have one.
+    #[serde(default)]
     #[uniffi(default = None)]
     pub heading: Option<String>,
     /// The post the note is about. Note context.
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub post: Option<NotificationPostContext>,
     /// The site the note is about. Note context.
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub site: Option<NotificationSiteContext>,
     /// The comment that a comment note replies to. Note context.
-    #[serde(default, deserialize_with = "lenient::object")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub parent_comment: Option<NotificationParentComment>,
 }
@@ -585,14 +578,11 @@ pub struct NotificationMeta {
 /// Who a note is from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationActor {
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub name: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// Their name, as plain text. It can be empty.
+    pub name: String,
     #[uniffi(default = None)]
     pub avatar: Option<String>,
-    /// Their website. Many have none.
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// Their WordPress.com profile, or else the website they gave.
     #[uniffi(default = None)]
     pub url: Option<String>,
 }
@@ -600,20 +590,14 @@ pub struct NotificationActor {
 /// The post a note is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationPostContext {
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub title: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub url: Option<String>,
+    /// As plain text.
+    pub title: String,
+    pub url: String,
     /// When it was published.
-    #[serde(default, deserialize_with = "lenient::date")]
     #[uniffi(default = None)]
     pub date: Option<WpGmtDateTime>,
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub author_name: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// As plain text. It can be empty.
+    pub author_name: String,
     #[uniffi(default = None)]
     pub author_avatar: Option<String>,
 }
@@ -621,13 +605,10 @@ pub struct NotificationPostContext {
 /// The site a note is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationSiteContext {
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub name: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// As plain text.
+    pub name: String,
     #[uniffi(default = None)]
     pub icon: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
     #[uniffi(default = None)]
     pub url: Option<String>,
 }
@@ -635,27 +616,18 @@ pub struct NotificationSiteContext {
 /// The comment a comment note replies to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationParentComment {
-    /// The comment as plain text.
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub text: Option<String>,
-    /// The comment with its ranges and media.
-    #[serde(default, deserialize_with = "lenient::object")]
-    #[uniffi(default = None)]
-    pub content: Option<NotificationBlock>,
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub url: Option<String>,
-    #[serde(default, deserialize_with = "lenient::date")]
+    /// The comment as plain text, cut short with an ellipsis when it's long.
+    pub text: String,
+    /// The start of the comment, with its ranges and media.
+    pub content: NotificationBlock,
+    pub url: String,
     #[uniffi(default = None)]
     pub date: Option<WpGmtDateTime>,
-    #[serde(default, deserialize_with = "lenient::text")]
-    #[uniffi(default = None)]
-    pub author_name: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// As plain text. It can be empty.
+    pub author_name: String,
     #[uniffi(default = None)]
     pub author_avatar: Option<String>,
-    #[serde(default, deserialize_with = "lenient::text")]
+    /// Their WordPress.com profile, or else the website they gave.
     #[uniffi(default = None)]
     pub author_url: Option<String>,
 }
@@ -855,16 +827,13 @@ pub struct NotificationsResponse {
     #[uniffi(default = [])]
     pub unreadable_notes: Vec<UnreadableNotification>,
     /// When the user last looked at their notifications.
-    #[uniffi(default = None)]
-    pub last_seen_time: Option<WpGmtDateTime>,
+    pub last_seen_time: WpGmtDateTime,
 }
 
 #[derive(Deserialize)]
 struct RawNotificationsResponse {
-    #[serde(default)]
-    notes: Option<LenientVec<WpComNotification>>,
-    #[serde(default, deserialize_with = "lenient::date")]
-    last_seen_time: Option<WpGmtDateTime>,
+    notes: LenientVec<WpComNotification>,
+    last_seen_time: WpGmtDateTime,
 }
 
 impl From<RawNotificationsResponse> for NotificationsResponse {
@@ -888,27 +857,22 @@ pub struct NotificationHashesResponse {
     #[uniffi(default = [])]
     pub unreadable_notes: Vec<UnreadableNotification>,
     /// When the user last looked at their notifications.
-    #[uniffi(default = None)]
-    pub last_seen_time: Option<WpGmtDateTime>,
+    pub last_seen_time: WpGmtDateTime,
 }
 
 /// A note's ID and hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationHash {
-    #[serde(deserialize_with = "lenient::required_id")]
     pub id: NotificationId,
-    /// See [`WpComNotification::note_hash`].
-    #[serde(default, deserialize_with = "lenient::unsigned")]
-    #[uniffi(default = None)]
-    pub note_hash: Option<u64>,
+    /// See [`WpComNotification::note_hash`]. A note whose hash the server doesn't have gets a
+    /// new one on every request, so it always looks changed.
+    pub note_hash: u64,
 }
 
 #[derive(Deserialize)]
 struct RawNotificationHashesResponse {
-    #[serde(default)]
-    notes: Option<LenientVec<NotificationHash>>,
-    #[serde(default, deserialize_with = "lenient::date")]
-    last_seen_time: Option<WpGmtDateTime>,
+    notes: LenientVec<NotificationHash>,
+    last_seen_time: WpGmtDateTime,
 }
 
 impl From<RawNotificationHashesResponse> for NotificationHashesResponse {
@@ -931,22 +895,18 @@ pub struct NotificationIdsResponse {
     #[uniffi(default = [])]
     pub unreadable_notes: Vec<UnreadableNotification>,
     /// When the user last looked at their notifications.
-    #[uniffi(default = None)]
-    pub last_seen_time: Option<WpGmtDateTime>,
+    pub last_seen_time: WpGmtDateTime,
 }
 
 #[derive(Deserialize)]
 struct NoteIdOnly {
-    #[serde(deserialize_with = "lenient::required_id")]
     id: NotificationId,
 }
 
 #[derive(Deserialize)]
 struct RawNotificationIdsResponse {
-    #[serde(default)]
-    notes: Option<LenientVec<NoteIdOnly>>,
-    #[serde(default, deserialize_with = "lenient::date")]
-    last_seen_time: Option<WpGmtDateTime>,
+    notes: LenientVec<NoteIdOnly>,
+    last_seen_time: WpGmtDateTime,
 }
 
 impl From<RawNotificationIdsResponse> for NotificationIdsResponse {
@@ -974,26 +934,22 @@ pub struct UnreadableNotification {
     pub error: String,
 }
 
-/// The ID and type of a note that couldn't be read, where those can be read.
-#[derive(Deserialize)]
-struct NoteIdentity {
-    #[serde(default, deserialize_with = "lenient::id")]
-    id: Option<NotificationId>,
-    #[serde(rename = "type", default, deserialize_with = "lenient::text")]
-    note_type: Option<String>,
-}
-
 /// Sorts a page's notes into the ones that were read and the ones that weren't.
-fn sort_notes<T>(notes: Option<LenientVec<T>>) -> (Vec<T>, Vec<UnreadableNotification>) {
-    let notes = notes.unwrap_or_default();
+fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnreadableNotification>) {
     let unreadable = notes
         .invalid
         .into_iter()
         .map(|note| {
-            let identity = serde_json::from_str::<NoteIdentity>(note.json.get()).ok();
+            // Whatever of the note's ID and type can be read, to say which note it was.
+            let identity = serde_json::from_str::<serde_json::Value>(note.json.get()).ok();
+            let field = |name| identity.as_ref().and_then(|note| note.get(name));
             UnreadableNotification {
-                id: identity.as_ref().and_then(|identity| identity.id),
-                note_type: identity.and_then(|identity| identity.note_type),
+                id: field("id")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(NotificationId),
+                note_type: field("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
                 error: note.error.to_string(),
             }
         })
@@ -1001,567 +957,167 @@ fn sort_notes<T>(notes: Option<LenientVec<T>>) -> (Vec<T>, Vec<UnreadableNotific
     (notes.valid, unreadable)
 }
 
-/// Readers that take whatever the API sends for a value and make the best of it: a value of the
-/// wrong type reads as absent rather than failing the note.
-mod lenient {
-    use super::{NotificationAction, NotificationIds, NotificationIndices, NotificationLinks};
+/// Readers for values the API sends in a form serde doesn't read on its own.
+mod de {
+    use super::{NotificationAction, NotificationIds, NotificationLinks};
     use crate::{
-        comments::CommentId, date::WpGmtDateTime, posts::PostId, wp_com::WpComSiteId,
-        wp_com::me::WpComUserId,
+        comments::CommentId,
+        posts::PostId,
+        wp_com::{WpComSiteId, me::WpComUserId},
     };
     use serde::{
         Deserialize, Deserializer,
-        de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
+        de::{self, IgnoredAny, MapAccess, Unexpected, Visitor},
     };
-    use std::{fmt, marker::PhantomData, str::FromStr};
+    use std::{collections::HashMap, fmt, marker::PhantomData};
 
-    /// Any JSON value, with only scalars kept.
-    pub(super) enum Scalar {
+    /// A flag sent as the number `0` or `1`.
+    pub(super) fn flag_number<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        match u64::deserialize(d)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(de::Error::invalid_value(
+                Unexpected::Unsigned(other),
+                &"0 or 1",
+            )),
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumberOrText {
+        Number(i64),
         Text(String),
-        Unsigned(u64),
-        Signed(i64),
-        Float(f64),
-        Bool(bool),
-        Null,
-        /// A list or an object, which was skipped.
-        Composite,
     }
 
-    impl Scalar {
-        /// A non-empty string, or a number written out.
-        fn into_text(self) -> Option<String> {
-            match self {
-                Scalar::Text(text) if !text.is_empty() => Some(text),
-                Scalar::Unsigned(number) => Some(number.to_string()),
-                Scalar::Signed(number) => Some(number.to_string()),
-                Scalar::Float(number) => Some(number.to_string()),
-                _ => None,
-            }
-        }
-
-        fn as_u64(&self) -> Option<u64> {
-            match self {
-                Scalar::Unsigned(number) => Some(*number),
-                Scalar::Text(text) => text.trim().parse().ok(),
-                _ => None,
-            }
-        }
-
-        fn as_bool(&self) -> Option<bool> {
-            match self {
-                Scalar::Bool(flag) => Some(*flag),
-                Scalar::Unsigned(0) => Some(false),
-                Scalar::Unsigned(1) => Some(true),
-                Scalar::Text(text) => match text.as_str() {
-                    "0" | "false" => Some(false),
-                    "1" | "true" => Some(true),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
+    /// A value the API sends as a number or as text, as text. `null` reads as `None`.
+    pub(super) fn number_or_text<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<String>, D::Error> {
+        Ok(
+            Option::<NumberOrText>::deserialize(d)?.map(|value| match value {
+                NumberOrText::Number(number) => number.to_string(),
+                NumberOrText::Text(text) => text,
+            }),
+        )
     }
 
-    impl<'de> Deserialize<'de> for Scalar {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_any(ScalarVisitor)
-        }
+    /// An object with nothing in it.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EmptyObject {}
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ListOrEmptyObject<T> {
+        List(Vec<T>),
+        Empty(EmptyObject),
     }
 
-    struct ScalarVisitor;
-
-    impl<'de> Visitor<'de> for ScalarVisitor {
-        type Value = Scalar;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("any JSON value")
-        }
-
-        fn visit_bool<E>(self, value: bool) -> Result<Scalar, E> {
-            Ok(Scalar::Bool(value))
-        }
-
-        fn visit_i64<E>(self, value: i64) -> Result<Scalar, E> {
-            Ok(u64::try_from(value).map_or(Scalar::Signed(value), Scalar::Unsigned))
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Scalar, E> {
-            Ok(Scalar::Unsigned(value))
-        }
-
-        fn visit_f64<E>(self, value: f64) -> Result<Scalar, E> {
-            Ok(Scalar::Float(value))
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Scalar, E> {
-            Ok(Scalar::Text(value.to_string()))
-        }
-
-        fn visit_string<E>(self, value: String) -> Result<Scalar, E> {
-            Ok(Scalar::Text(value))
-        }
-
-        fn visit_unit<E>(self) -> Result<Scalar, E> {
-            Ok(Scalar::Null)
-        }
-
-        fn visit_none<E>(self) -> Result<Scalar, E> {
-            Ok(Scalar::Null)
-        }
-
-        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Scalar, D::Error> {
-            Scalar::deserialize(deserializer)
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Scalar, A::Error> {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(Scalar::Composite)
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Scalar, A::Error> {
-            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            Ok(Scalar::Composite)
-        }
-    }
-
-    pub(super) fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-        Ok(Scalar::deserialize(d)?.into_text())
-    }
-
-    pub(super) fn text_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-        Ok(Scalar::deserialize(d)?.into_text().unwrap_or_default())
-    }
-
-    pub(super) fn kind<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+    /// A list, or the empty object the API sends in its place when there's nothing in it.
+    pub(super) fn list_or_empty_object<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
     where
         D: Deserializer<'de>,
-        T: From<String>,
+        T: Deserialize<'de>,
     {
-        Ok(text(d)?.map(T::from))
-    }
-
-    pub(super) fn unsigned<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-        Ok(Scalar::deserialize(d)?.as_u64())
-    }
-
-    pub(super) fn small_unsigned<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
-        Ok(unsigned(d)?.and_then(|number| u32::try_from(number).ok()))
-    }
-
-    pub(super) fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-        Ok(Scalar::deserialize(d)?.as_bool())
-    }
-
-    /// A date as text in any form [`WpGmtDateTime`] reads, or seconds since 1970 as a number.
-    pub(super) fn date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WpGmtDateTime>, D::Error> {
-        Ok(match Scalar::deserialize(d)? {
-            Scalar::Text(text) => WpGmtDateTime::from_str(text.trim()).ok(),
-            Scalar::Unsigned(seconds) => i64::try_from(seconds).ok().and_then(from_seconds),
-            Scalar::Signed(seconds) => from_seconds(seconds),
-            _ => None,
+        Ok(match ListOrEmptyObject::deserialize(d)? {
+            ListOrEmptyObject::List(list) => list,
+            ListOrEmptyObject::Empty(_) => Vec::new(),
         })
     }
 
-    fn from_seconds(seconds: i64) -> Option<WpGmtDateTime> {
-        wp_serde_helper::wp_date_time_from_timestamp(seconds)
-            .ok()
-            .map(WpGmtDateTime)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ObjectOrList<T> {
+        Object(T),
+        List(Vec<IgnoredAny>),
     }
 
-    /// The ID types a note holds.
-    pub(super) trait FromId: Sized {
-        fn from_id(id: u64) -> Option<Self>;
-    }
-
-    impl FromId for super::NotificationId {
-        fn from_id(id: u64) -> Option<Self> {
-            Some(Self(id))
-        }
-    }
-
-    impl FromId for WpComSiteId {
-        fn from_id(id: u64) -> Option<Self> {
-            Some(Self(id))
-        }
-    }
-
-    impl FromId for WpComUserId {
-        fn from_id(id: u64) -> Option<Self> {
-            Some(Self(id))
-        }
-    }
-
-    impl FromId for PostId {
-        fn from_id(id: u64) -> Option<Self> {
-            i64::try_from(id).ok().map(Self)
-        }
-    }
-
-    impl FromId for CommentId {
-        fn from_id(id: u64) -> Option<Self> {
-            i64::try_from(id).ok().map(Self)
-        }
-    }
-
-    fn scalar_id<T: FromId>(scalar: &Scalar) -> Option<T> {
-        scalar.as_u64().filter(|id| *id != 0).and_then(T::from_id)
-    }
-
-    /// An ID as a number or a string. `0` and anything else read as `None`.
-    pub(super) fn id<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: FromId,
-    {
-        Ok(scalar_id(&Scalar::deserialize(d)?))
-    }
-
-    /// An ID the value can't do without.
-    pub(super) fn required_id<'de, D, T>(d: D) -> Result<T, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: FromId,
-    {
-        id(d)?.ok_or_else(|| de::Error::custom("expected an ID that is a number above 0"))
-    }
-
-    /// `[start, end]`. Anything else reads as `None`.
-    pub(super) fn indices<'de, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<Option<NotificationIndices>, D::Error> {
-        struct IndicesVisitor;
-
-        impl<'de> Visitor<'de> for IndicesVisitor {
-            type Value = Option<NotificationIndices>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("any JSON value")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut positions = Vec::new();
-                while let Some(position) = seq.next_element::<Scalar>()? {
-                    positions.push(position.as_u64().and_then(|p| u32::try_from(p).ok()));
-                }
-                Ok(match positions[..] {
-                    [Some(start), Some(end)] => Some(NotificationIndices { start, end }),
-                    _ => None,
-                })
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                ScalarVisitor.visit_map(map).map(|_| None)
-            }
-
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-
-            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-                d.deserialize_any(IndicesVisitor)
-            }
-        }
-
-        d.deserialize_any(IndicesVisitor)
-    }
-
-    /// Reads an object as `T`, and anything else as `None`.
-    struct ObjectVisitor<T>(PhantomData<T>);
-
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-        type Value = Option<T>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("any JSON value")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            T::deserialize(MapAccessDeserializer::new(map)).map(Some)
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-            ScalarVisitor.visit_seq(seq).map(|_| None)
-        }
-
-        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_any(self)
-        }
-    }
-
-    /// An object, or `None` for anything else, such as the empty list the API sends for an
-    /// object with nothing in it.
-    pub(super) fn object<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+    /// An object, or the empty list the API sends in its place when there's nothing in it.
+    pub(super) fn object_or_empty_list<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de>,
     {
-        d.deserialize_any(ObjectVisitor(PhantomData))
-    }
-
-    /// One element of a [`list`].
-    struct Element<T>(Option<T>);
-
-    impl<'de, T: Deserialize<'de>> Deserialize<'de> for Element<T> {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            object(d).map(Element)
+        match ObjectOrList::deserialize(d)? {
+            ObjectOrList::Object(object) => Ok(Some(object)),
+            ObjectOrList::List(list) if list.is_empty() => Ok(None),
+            ObjectOrList::List(_) => Err(de::Error::invalid_value(
+                Unexpected::Seq,
+                &"an object, or an empty list",
+            )),
         }
     }
 
-    /// A list of objects. An element that isn't an object is left out, and anything that isn't
-    /// a list reads as an empty one.
-    pub(super) fn list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de>,
-    {
-        struct ListVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ListVisitor<T> {
-            type Value = Vec<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("any JSON value")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut elements = Vec::new();
-                while let Some(Element(element)) = seq.next_element::<Element<T>>()? {
-                    elements.extend(element);
-                }
-                Ok(elements)
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                ScalarVisitor.visit_map(map).map(|_| Vec::new())
-            }
-
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-
-            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-                d.deserialize_any(self)
-            }
-        }
-
-        d.deserialize_any(ListVisitor(PhantomData))
-    }
-
-    /// An object's entries in the order they arrived, with only scalar values kept. Anything
-    /// that isn't an object has none.
-    pub(super) struct Entries(Vec<(String, Scalar)>);
-
-    impl<'de> Deserialize<'de> for Entries {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct EntriesVisitor;
-
-            impl<'de> Visitor<'de> for EntriesVisitor {
-                type Value = Entries;
-
-                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                    formatter.write_str("any JSON value")
-                }
-
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
-                    let mut entries = Vec::new();
-                    while let Some(entry) = map.next_entry::<String, Scalar>()? {
-                        entries.push(entry);
-                    }
-                    Ok(Entries(entries))
-                }
-
-                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Entries, A::Error> {
-                    ScalarVisitor.visit_seq(seq).map(|_| Entries(Vec::new()))
-                }
-
-                fn visit_bool<E>(self, _: bool) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_i64<E>(self, _: i64) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_u64<E>(self, _: u64) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_f64<E>(self, _: f64) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_str<E>(self, _: &str) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_unit<E>(self) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_none<E>(self) -> Result<Entries, E> {
-                    Ok(Entries(Vec::new()))
-                }
-
-                fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Entries, D::Error> {
-                    d.deserialize_any(self)
-                }
-            }
-
-            d.deserialize_any(EntriesVisitor)
-        }
-    }
-
-    impl From<Entries> for NotificationIds {
-        fn from(Entries(entries): Entries) -> Self {
-            let mut ids = NotificationIds {
-                site: None,
-                post: None,
-                comment: None,
-                user: None,
-                parent_comment: None,
-                reply_comment: None,
-                other: Default::default(),
-            };
-            for (key, value) in entries {
-                match key.as_str() {
-                    "site" => ids.site = scalar_id(&value),
-                    "post" => ids.post = scalar_id(&value),
-                    "comment" => ids.comment = scalar_id(&value),
-                    "user" => ids.user = scalar_id(&value),
-                    "parent_comment" => ids.parent_comment = scalar_id(&value),
-                    "reply_comment" => ids.reply_comment = scalar_id(&value),
-                    _ => {
-                        if let Some(id) = value.as_u64() {
-                            ids.other.insert(key, id);
-                        }
-                    }
-                }
-            }
-            ids
-        }
-    }
-
-    impl From<Entries> for NotificationLinks {
-        fn from(Entries(entries): Entries) -> Self {
-            let mut links = NotificationLinks {
-                site: None,
-                post: None,
-                comment: None,
-                user: None,
-                parent_comment: None,
-                reply_comment: None,
-                home: None,
-                other: Default::default(),
-            };
-            for (key, value) in entries {
-                let Some(link) = value.into_text() else {
-                    continue;
-                };
-                match key.as_str() {
-                    "site" => links.site = Some(link),
-                    "post" => links.post = Some(link),
-                    "comment" => links.comment = Some(link),
-                    "user" => links.user = Some(link),
-                    "parent_comment" => links.parent_comment = Some(link),
-                    "reply_comment" => links.reply_comment = Some(link),
-                    "home" => links.home = Some(link),
-                    _ => {
-                        links.other.insert(key, link);
-                    }
-                }
-            }
-            links
-        }
-    }
-
-    /// A block's actions: an object of each action's name and whether it's on.
+    /// A block's actions: an object of each action's name and whether it's on, kept in the
+    /// order the API sent them.
     pub(super) fn actions<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<Vec<NotificationAction>, D::Error> {
-        let Entries(entries) = Entries::deserialize(d)?;
-        Ok(entries
-            .into_iter()
-            .map(|(name, value)| NotificationAction {
-                kind: name.into(),
-                is_on: value.as_bool(),
+        struct ActionsVisitor(PhantomData<NotificationAction>);
+
+        impl<'de> Visitor<'de> for ActionsVisitor {
+            type Value = Vec<NotificationAction>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("an object of action names and flags")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut actions = Vec::new();
+                while let Some((name, is_on)) = map.next_entry::<String, bool>()? {
+                    actions.push(NotificationAction {
+                        kind: name.into(),
+                        is_on,
+                    });
+                }
+                Ok(actions)
+            }
+        }
+
+        d.deserialize_map(ActionsVisitor(PhantomData))
+    }
+
+    impl TryFrom<HashMap<String, u64>> for NotificationIds {
+        type Error = String;
+
+        fn try_from(mut entries: HashMap<String, u64>) -> Result<Self, Self::Error> {
+            // Post and comment IDs are signed.
+            let mut signed = |name: &str| {
+                entries
+                    .remove(name)
+                    .map(|id| i64::try_from(id).map_err(|_| format!("`{name}` is too large: {id}")))
+                    .transpose()
+            };
+            let post = signed("post")?.map(PostId);
+            let comment = signed("comment")?.map(CommentId);
+            let parent_comment = signed("parent_comment")?.map(CommentId);
+            let reply_comment = signed("reply_comment")?.map(CommentId);
+            Ok(Self {
+                site: entries.remove("site").map(WpComSiteId),
+                user: entries.remove("user").map(WpComUserId),
+                post,
+                comment,
+                parent_comment,
+                reply_comment,
+                other: entries,
             })
-            .collect())
+        }
+    }
+
+    impl From<HashMap<String, String>> for NotificationLinks {
+        fn from(mut entries: HashMap<String, String>) -> Self {
+            Self {
+                site: entries.remove("site"),
+                post: entries.remove("post"),
+                comment: entries.remove("comment"),
+                user: entries.remove("user"),
+                parent_comment: entries.remove("parent_comment"),
+                reply_comment: entries.remove("reply_comment"),
+                home: entries.remove("home"),
+                other: entries,
+            }
+        }
     }
 }
 
@@ -1583,12 +1139,24 @@ mod tests {
         serde_json::from_str(json).expect("the page parses")
     }
 
-    fn note(value: serde_json::Value) -> WpComNotification {
-        serde_json::from_value(value).expect("the note parses")
+    fn note(value: serde_json::Value) -> Result<WpComNotification, serde_json::Error> {
+        serde_json::from_value(value)
     }
 
-    fn date(text: &str) -> Option<WpGmtDateTime> {
-        Some(text.parse().unwrap())
+    /// A note with only what every note has.
+    fn minimal_note() -> serde_json::Value {
+        json!({
+            "id": 10000000001u64,
+            "type": "like",
+            "read": 0,
+            "timestamp": "2026-01-02T03:04:05+00:00",
+            "note_hash": 4000000001u64,
+            "subject": [ { "text": "Kim Example liked Hello World" } ]
+        })
+    }
+
+    fn date(text: &str) -> WpGmtDateTime {
+        text.parse().expect("a valid date")
     }
 
     /// A hand-built page with a comment, a like, a type the apps don't treat specially, and a
@@ -1604,31 +1172,29 @@ mod tests {
         };
 
         assert_eq!(comment.id, NotificationId(10_000_000_004));
-        assert_eq!(comment.note_type, Some(NotificationType::Comment));
-        assert_eq!(comment.read, Some(false));
+        assert_eq!(comment.note_type, NotificationType::Comment);
+        assert!(!comment.read);
         assert_eq!(comment.timestamp, date("2026-01-03T10:20:30Z"));
-        assert_eq!(comment.noticon.as_deref(), Some("\u{f300}"));
         assert_eq!(comment.title.as_deref(), Some("Comment"));
-        assert_eq!(comment.note_hash, Some(4_000_000_001));
+        assert_eq!(comment.note_hash, 4_000_000_001);
         assert_eq!(comment.subject.len(), 2);
         let user_range = &comment.subject[0].ranges[0];
-        assert_eq!(user_range.kind, Some(NotificationRangeKind::User));
+        assert_eq!(user_range.kind, NotificationRangeKind::User);
         assert_eq!(
             user_range.indices,
-            Some(NotificationIndices { start: 0, end: 11 })
+            NotificationIndices { start: 0, end: 11 }
         );
         assert_eq!(user_range.id.as_deref(), Some("701"), "Sent as a number");
-        assert_eq!(user_range.parent, None);
+        assert_eq!(user_range.parent, None, "Sent as `null`");
         assert_eq!(user_range.site_id, Some(WpComSiteId(801)));
         let comment_range = &comment.subject[1].ranges[0];
-        assert_eq!(comment_range.kind, Some(NotificationRangeKind::Comment));
+        assert_eq!(comment_range.kind, NotificationRangeKind::Comment);
         assert_eq!(comment_range.post_id, Some(PostId(601)));
         assert_eq!(comment.header.len(), 2);
-        assert_eq!(
-            comment.header[0].media[0].kind,
-            Some(NotificationMediaKind::Image)
-        );
-        assert_eq!(comment.header[0].media[0].width.as_deref(), Some("256"));
+        let avatar = &comment.header[0].media[0];
+        assert_eq!(avatar.kind, NotificationMediaKind::Image);
+        assert_eq!(avatar.width.as_deref(), Some("256"));
+        assert_eq!(avatar.id.as_deref(), Some("1"), "Sent as text");
 
         let [user_block, comment_block] = &comment.body[..] else {
             panic!("Expected two blocks");
@@ -1638,7 +1204,7 @@ mod tests {
             user_block.actions,
             [NotificationAction {
                 kind: NotificationActionKind::Follow,
-                is_on: Some(false),
+                is_on: false,
             }]
         );
         let user_meta = user_block.meta.as_ref().expect("block meta");
@@ -1653,13 +1219,9 @@ mod tests {
                 .and_then(|links| links.home.as_deref()),
             Some("https://sam.example.org")
         );
-        assert_eq!(
-            user_meta
-                .titles
-                .as_ref()
-                .and_then(|titles| titles.tagline.as_deref()),
-            Some("Notes from the garden")
-        );
+        let titles = user_meta.titles.as_ref().expect("titles");
+        assert_eq!(titles.home, "Sam's Garden");
+        assert_eq!(titles.tagline.as_deref(), Some("Notes from the garden"));
         assert_eq!(comment_block.kind, Some(NotificationBlockKind::Comment));
         assert_eq!(comment_block.nest_level, Some(0));
         assert!(comment_block.edit_comment_link.is_some());
@@ -1671,12 +1233,12 @@ mod tests {
         assert_eq!(
             actions,
             [
-                (NotificationActionKind::SpamComment, Some(false)),
-                (NotificationActionKind::TrashComment, Some(false)),
-                (NotificationActionKind::ApproveComment, Some(true)),
-                (NotificationActionKind::EditComment, Some(true)),
-                (NotificationActionKind::ReplyToComment, Some(true)),
-                (NotificationActionKind::LikeComment, Some(false)),
+                (NotificationActionKind::SpamComment, false),
+                (NotificationActionKind::TrashComment, false),
+                (NotificationActionKind::ApproveComment, true),
+                (NotificationActionKind::EditComment, true),
+                (NotificationActionKind::ReplyToComment, true),
+                (NotificationActionKind::LikeComment, false),
             ],
             "In the order the API sent them"
         );
@@ -1685,9 +1247,9 @@ mod tests {
         };
         assert_eq!(
             paragraph.kind,
-            Some(NotificationRangeKind::Other("p".to_string()))
+            NotificationRangeKind::Other("p".to_string())
         );
-        assert_eq!(bold.kind, Some(NotificationRangeKind::Bold));
+        assert_eq!(bold.kind, NotificationRangeKind::Bold);
         assert_eq!(bold.parent.as_deref(), Some("10"));
 
         let meta = comment.meta.as_ref().expect("meta");
@@ -1698,7 +1260,7 @@ mod tests {
         assert_eq!(ids.parent_comment, Some(CommentId(500)));
         assert!(ids.other.is_empty());
         let actor = meta.actor.as_ref().expect("an actor");
-        assert_eq!(actor.name.as_deref(), Some("Sam Example"));
+        assert_eq!(actor.name, "Sam Example");
         assert_eq!(actor.url, None, "Sent as `null`");
         assert_eq!(meta.actor_count, Some(1));
         assert_eq!(
@@ -1706,26 +1268,23 @@ mod tests {
             Some("Sam Example commented on your post")
         );
         let post = meta.post.as_ref().expect("a post");
-        assert_eq!(post.title.as_deref(), Some("Hello World"));
-        assert_eq!(post.date, date("2026-01-02T08:00:00Z"));
+        assert_eq!(post.title, "Hello World");
+        assert_eq!(post.date, Some(date("2026-01-02T08:00:00Z")));
         assert_eq!(
-            meta.site.as_ref().and_then(|site| site.name.as_deref()),
+            meta.site.as_ref().map(|site| site.name.as_str()),
             Some("Example Site")
         );
         let parent = meta.parent_comment.as_ref().expect("a parent comment");
-        assert_eq!(parent.text.as_deref(), Some("What did everyone think?"));
-        assert_eq!(
-            parent.content.as_ref().map(|content| content.ranges.len()),
-            Some(1)
-        );
-        assert_eq!(parent.date, date("2026-01-03T09:00:00Z"));
+        assert_eq!(parent.text, "What did everyone think?");
+        assert_eq!(parent.content.ranges.len(), 1);
+        assert_eq!(parent.date, Some(date("2026-01-03T09:00:00Z")));
 
-        assert_eq!(like.note_type, Some(NotificationType::Like));
-        assert_eq!(like.read, Some(true));
+        assert_eq!(like.note_type, NotificationType::Like);
+        assert!(like.read);
         assert!(like.header.is_empty());
         let like_meta = like.body[0].meta.as_ref().expect("block meta");
         assert_eq!(like_meta.links, None, "Sent as an empty list");
-        assert_eq!(like.body[0].actions[0].is_on, Some(true));
+        assert!(like.body[0].actions[0].is_on);
         assert_eq!(
             like.meta.as_ref().and_then(|meta| meta.actor_count),
             Some(3)
@@ -1733,29 +1292,26 @@ mod tests {
 
         assert_eq!(
             other.note_type,
-            Some(NotificationType::Other("example_reminder_note".to_string()))
+            NotificationType::Other("example_reminder_note".to_string())
         );
         assert_eq!(other.subtype.as_deref(), Some("monthly"));
         assert_eq!(other.variant.as_deref(), Some("v2"));
-        assert_eq!(other.url, None, "Sent as an empty string");
         assert!(other.subject[0].ranges.is_empty());
         let reminder = &other.body[0];
         assert_eq!(reminder.kind, None);
-        assert_eq!(reminder.media[0].kind, Some(NotificationMediaKind::Badge));
+        assert_eq!(reminder.media[0].kind, NotificationMediaKind::Badge);
         assert_eq!(reminder.media[0].height.as_deref(), Some("100%"));
-        assert_eq!(reminder.ranges[0].kind, Some(NotificationRangeKind::Tracks));
+        assert_eq!(reminder.ranges[0].kind, NotificationRangeKind::Tracks);
         assert_eq!(
             reminder.ranges[0].context.as_deref(),
             Some("example_reminder_clicked")
         );
         assert_eq!(
             reminder.ranges[1].kind,
-            Some(NotificationRangeKind::Other(
-                "example_highlight".to_string()
-            ))
+            NotificationRangeKind::Other("example_highlight".to_string())
         );
         let button = &other.body[1];
-        assert_eq!(button.ranges[0].kind, Some(NotificationRangeKind::Button));
+        assert_eq!(button.ranges[0].kind, NotificationRangeKind::Button);
         assert_eq!(
             button.ranges[0].class_name.as_deref(),
             Some("example-button")
@@ -1777,7 +1333,7 @@ mod tests {
             Some("https://example.com/orders/901".to_string())
         );
 
-        assert_eq!(follow.note_type, Some(NotificationType::Follow));
+        assert_eq!(follow.note_type, NotificationType::Follow);
         assert_eq!(
             follow.timestamp,
             date("1970-01-01T00:00:00Z"),
@@ -1795,21 +1351,21 @@ mod tests {
         let page: NotificationHashesResponse = serde_json::from_str(include_str!(
             "../../tests/wpcom/notifications/note_hashes.json"
         ))
-        .unwrap();
+        .expect("the page parses");
         assert_eq!(
             page.notes,
             [
                 NotificationHash {
                     id: NotificationId(10_000_000_003),
-                    note_hash: Some(4_000_000_011),
+                    note_hash: 4_000_000_011,
                 },
                 NotificationHash {
                     id: NotificationId(10_000_000_002),
-                    note_hash: Some(4_000_000_012),
+                    note_hash: 4_000_000_012,
                 },
                 NotificationHash {
                     id: NotificationId(10_000_000_001),
-                    note_hash: Some(4_000_000_013),
+                    note_hash: 4_000_000_013,
                 },
             ]
         );
@@ -1822,7 +1378,7 @@ mod tests {
         let page: NotificationIdsResponse = serde_json::from_str(include_str!(
             "../../tests/wpcom/notifications/note_ids.json"
         ))
-        .unwrap();
+        .expect("the page parses");
         assert_eq!(
             page.ids,
             [
@@ -1832,6 +1388,7 @@ mod tests {
             ]
         );
         assert!(page.unreadable_notes.is_empty());
+        assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
     /// Fetching a note that doesn't exist is a success with no notes.
@@ -1845,19 +1402,27 @@ mod tests {
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
-    /// A note without an ID can't be read, nor can something that isn't a note, but neither
-    /// fails the notes around them.
+    /// A note that can't be read is listed with whatever of its ID and type could be read, and
+    /// doesn't fail the notes around it.
     #[test]
     fn test_one_unreadable_note_does_not_fail_the_page() {
+        let mut no_read_state = minimal_note();
+        no_read_state["id"] = json!(10000000002u64);
+        no_read_state
+            .as_object_mut()
+            .expect("an object")
+            .remove("read");
+        let mut first = minimal_note();
+        first["id"] = json!(10000000003u64);
         let page = page(
             &json!({
                 "last_seen_time": "1767312000",
                 "notes": [
-                    { "id": 10000000003u64, "type": "like" },
+                    first,
+                    no_read_state,
                     { "id": "not a number", "type": "example_type" },
-                    { "type": "comment" },
                     "not a note",
-                    { "id": 10000000001u64, "type": "follow" }
+                    minimal_note()
                 ]
             })
             .to_string(),
@@ -1879,8 +1444,8 @@ mod tests {
         assert_eq!(
             unreadable,
             [
+                (Some(NotificationId(10_000_000_002)), Some("like")),
                 (None, Some("example_type")),
-                (None, Some("comment")),
                 (None, None)
             ]
         );
@@ -1891,138 +1456,74 @@ mod tests {
         );
     }
 
-    /// A note with only an ID is what `fields=id` sends, and it's still a note.
-    #[test]
-    fn test_note_with_only_an_id() {
-        let note = note(json!({ "id": 10000000001u64 }));
-        assert_eq!(note.id, NotificationId(10_000_000_001));
-        assert_eq!(note.note_type, None);
-        assert_eq!(note.read, None);
-        assert_eq!(note.timestamp, None);
-        assert!(note.subject.is_empty() && note.header.is_empty() && note.body.is_empty());
-        assert_eq!(note.meta, None);
-    }
-
-    /// Note IDs are above ten billion, and can come as strings.
-    #[rstest]
-    #[case(json!(12_345_678_901u64))]
-    #[case(json!("12345678901"))]
-    fn test_note_id_needs_64_bits(#[case] id: serde_json::Value) {
-        assert_eq!(note(json!({ "id": id })).id, NotificationId(12_345_678_901));
-    }
-
     #[rstest]
     #[case(json!(0), Some(false))]
     #[case(json!(1), Some(true))]
-    #[case(json!(true), Some(true))]
-    #[case(json!("1"), Some(true))]
-    #[case(json!("0"), Some(false))]
     #[case(json!(2), None)]
-    #[case(json!(null), None)]
-    #[case(json!({}), None)]
-    fn test_read_state(#[case] read: serde_json::Value, #[case] expected: Option<bool>) {
-        assert_eq!(note(json!({ "id": 1, "read": read })).read, expected);
-    }
-
-    /// Missing, empty and oddly typed values read as absent rather than failing the note.
-    #[test]
-    fn test_odd_values_do_not_fail_a_note() {
-        let note = note(json!({
-            "id": 1,
-            "type": 42,
-            "read": "yes",
-            "timestamp": "not a date",
-            "icon": false,
-            "title": "",
-            "url": [],
-            "note_hash": "not a number",
-            "subject": { "text": "an object, not a list" },
-            "header": null,
-            "body": [
-                "not a block",
-                null,
-                {
-                    "text": 5,
-                    "type": "",
-                    "ranges": [
-                        { "type": "user", "indices": [3], "id": null, "site_id": "0" },
-                        { "type": "post", "indices": "0,4", "site_id": "801", "post_id": -1 },
-                        { "indices": [1, "two"] }
-                    ],
-                    "media": [ { "type": "image", "width": 640, "emoji": "maybe" } ],
-                    "actions": [],
-                    "meta": { "ids": { "site": "801", "prompt": true }, "links": "none" },
-                    "nest_level": -1
-                }
-            ],
-            "meta": "not an object"
-        }));
-
-        assert_eq!(
-            note.note_type,
-            Some(NotificationType::Other("42".to_string()))
-        );
-        assert_eq!(note.read, None);
-        assert_eq!(note.timestamp, None);
-        assert_eq!(note.icon, None);
-        assert_eq!(note.title, None);
-        assert_eq!(note.url, None);
-        assert_eq!(note.note_hash, None);
-        assert!(note.subject.is_empty());
-        assert!(note.header.is_empty());
-        assert_eq!(note.meta, None);
-
-        let [block] = &note.body[..] else {
-            panic!("Expected the one block that is an object");
-        };
-        assert_eq!(block.text, "5");
-        assert_eq!(block.kind, None);
-        assert!(block.actions.is_empty());
-        assert_eq!(block.nest_level, None);
-        let [user, post, untyped] = &block.ranges[..] else {
-            panic!("Expected three ranges");
-        };
-        assert_eq!(user.indices, None);
-        assert_eq!(user.id, None);
-        assert_eq!(user.site_id, None, "Sent as \"0\"");
-        assert_eq!(post.indices, None);
-        assert_eq!(post.site_id, Some(WpComSiteId(801)), "Sent as a string");
-        assert_eq!(post.post_id, None);
-        assert_eq!(untyped.kind, None);
-        assert_eq!(untyped.indices, None);
-        assert_eq!(block.media[0].width.as_deref(), Some("640"));
-        assert_eq!(block.media[0].emoji, None);
-        let meta = block.meta.as_ref().expect("block meta");
-        let ids = meta.ids.as_ref().expect("ids");
-        assert_eq!(ids.site, Some(WpComSiteId(801)));
-        assert!(ids.other.is_empty(), "A flag isn't an ID");
-        assert_eq!(meta.links, None);
-    }
-
-    /// A note's time can come as seconds since 1970, and the list's last-seen time as text.
-    #[rstest]
-    #[case(json!("2026-01-02T03:04:05+00:00"))]
-    #[case(json!("2026-01-02T04:04:05+01:00"))]
-    #[case(json!(1767323045))]
-    #[case(json!("1767323045"))]
-    fn test_timestamp_forms(#[case] timestamp: serde_json::Value) {
-        assert_eq!(
-            note(json!({ "id": 1, "timestamp": timestamp })).timestamp,
-            date("2026-01-02T03:04:05Z")
-        );
-    }
-
-    #[rstest]
-    #[case(json!({ "notes": [] }), None)]
-    #[case(json!({ "last_seen_time": 1767312000, "notes": [] }), date("2026-01-02T00:00:00Z"))]
-    #[case(json!({ "last_seen_time": "", "notes": [] }), None)]
-    #[case(json!({ "last_seen_time": false }), None)]
-    fn test_last_seen_time(
-        #[case] page: serde_json::Value,
-        #[case] expected: Option<WpGmtDateTime>,
+    #[case(json!(true), None)]
+    #[case(json!("1"), None)]
+    fn test_read_state_is_sent_as_0_or_1(
+        #[case] read: serde_json::Value,
+        #[case] expected: Option<bool>,
     ) {
-        let page: NotificationsResponse = serde_json::from_value(page).unwrap();
-        assert_eq!(page.last_seen_time, expected);
+        let mut value = minimal_note();
+        value["read"] = read;
+        assert_eq!(note(value).ok().map(|note| note.read), expected);
+    }
+
+    /// A note's subject is an empty object when its builder didn't write one.
+    #[test]
+    fn test_subject_sent_as_an_empty_object() {
+        let mut value = minimal_note();
+        value["subject"] = json!({});
+        assert!(note(value).expect("the note parses").subject.is_empty());
+
+        let mut value = minimal_note();
+        value["subject"] = json!({ "text": "not a list" });
+        assert!(note(value).is_err());
+    }
+
+    /// The links of a block are an empty list when there are none, and anything else that isn't
+    /// an object fails the note.
+    #[rstest]
+    #[case(json!([]), Some(None))]
+    #[case(json!({ "home": "https://example.com" }), Some(Some("https://example.com")))]
+    #[case(json!(["https://example.com"]), None)]
+    fn test_block_links(#[case] links: serde_json::Value, #[case] expected: Option<Option<&str>>) {
+        let mut value = minimal_note();
+        value["body"] = json!([ { "text": "", "meta": { "links": links } } ]);
+        let home = note(value).ok().map(|note| {
+            note.body[0]
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.links.as_ref())
+                .and_then(|links| links.home.clone())
+        });
+        assert_eq!(home.as_ref().map(|home| home.as_deref()), expected);
+    }
+
+    /// A range's indices are `[start, end]`.
+    #[rstest]
+    #[case(json!([3, 7]), true)]
+    #[case(json!([3]), false)]
+    #[case(json!([3, 7, 9]), false)]
+    #[case(json!("3,7"), false)]
+    fn test_range_indices(#[case] indices: serde_json::Value, #[case] parses: bool) {
+        let mut value = minimal_note();
+        value["subject"] =
+            json!([ { "text": "", "ranges": [ { "type": "b", "indices": indices } ] } ]);
+        assert_eq!(note(value).is_ok(), parses);
+    }
+
+    /// The last-seen time comes as a number or as text of seconds since 1970.
+    #[rstest]
+    #[case(json!(1767312000))]
+    #[case(json!("1767312000"))]
+    fn test_last_seen_time(#[case] last_seen_time: serde_json::Value) {
+        let page: NotificationsResponse =
+            serde_json::from_value(json!({ "last_seen_time": last_seen_time, "notes": [] }))
+                .expect("the page parses");
+        assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
     #[test]
@@ -2036,11 +1537,11 @@ mod tests {
             "example_type"
         );
         assert_eq!(
-            serde_json::to_value(NotificationActionKind::ReplyToComment).unwrap(),
+            serde_json::to_value(NotificationActionKind::ReplyToComment).expect("serializes"),
             json!("replyto-comment")
         );
         assert_eq!(
-            serde_json::from_value::<NotificationRangeKind>(json!("a")).unwrap(),
+            serde_json::from_value::<NotificationRangeKind>(json!("a")).expect("deserializes"),
             NotificationRangeKind::Anchor
         );
     }

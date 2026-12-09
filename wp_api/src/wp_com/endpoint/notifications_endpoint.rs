@@ -82,8 +82,8 @@ mod tests {
     fn every_filter() -> NotificationsQuery {
         NotificationsQuery {
             number: Some(200),
-            before: Some("2026-03-04T05:06:07Z".parse().unwrap()),
-            since: Some("2026-01-02T00:00:00Z".parse().unwrap()),
+            before: Some("2026-03-04T05:06:07Z".parse().expect("a valid date")),
+            since: Some("2026-01-02T00:00:00Z".parse().expect("a valid date")),
             ids: vec![
                 NotificationId(10_000_000_001),
                 NotificationId(10_000_000_002),

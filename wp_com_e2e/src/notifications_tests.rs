@@ -33,15 +33,12 @@ fn no_unreadable(unreadable: &[UnreadableNotification]) -> Result<(), Failed> {
 }
 
 fn note_type(note: &WpComNotification) -> &str {
-    note.note_type
-        .as_ref()
-        .map_or("(no type)", NotificationType::as_str)
+    note.note_type.as_str()
 }
 
 /// A note at the very start of 1970, which is how the API sends a note with no date.
 fn undated(note: &WpComNotification) -> bool {
-    note.timestamp
-        .is_none_or(|timestamp| timestamp.0.timestamp() < 86_400)
+    note.timestamp.0.timestamp() < 86_400
 }
 
 async fn list(
@@ -88,9 +85,6 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             move || {
                 ctx.runtime.block_on(async {
                     let page = list(&ctx, first_page(), true, true).await?;
-                    if page.last_seen_time.is_none() {
-                        return Err("The page has no last-seen time".into());
-                    }
                     if page.notes.len() > PAGE_SIZE as usize {
                         return Err(
                             format!("{} notes on a page of {PAGE_SIZE}", page.notes.len()).into(),
@@ -100,25 +94,12 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     if ids.len() != page.notes.len() {
                         return Err("A note is on the page twice".into());
                     }
-                    for note in &page.notes {
-                        let missing = [
-                            ("type", note.note_type.is_none()),
-                            ("read", note.read.is_none()),
-                            ("timestamp", note.timestamp.is_none()),
-                            ("note_hash", note.note_hash.is_none()),
-                        ];
-                        if let Some((field, _)) = missing.iter().find(|(_, missing)| *missing) {
-                            return Err(
-                                format!("A `{}` note has no `{field}`", note_type(note)).into()
-                            );
-                        }
-                    }
                     // Newest first. A note without a date can be anywhere.
                     let dated: Vec<_> = page
                         .notes
                         .iter()
                         .filter(|note| !undated(note))
-                        .filter_map(|note| note.timestamp)
+                        .map(|note| note.timestamp)
                         .collect();
                     if dated.windows(2).any(|pair| pair[0].0 < pair[1].0) {
                         return Err("The notes aren't newest first".into());
@@ -187,9 +168,6 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .map_err(|e| e.to_string())?
                         .data;
                     no_unreadable(&page.unreadable_notes)?;
-                    if page.notes.iter().any(|note| note.note_hash.is_none()) {
-                        return Err("A note has no hash".into());
-                    }
                     let ids: HashSet<_> = page.notes.iter().map(|note| note.id).collect();
                     if ids.len() != page.notes.len() {
                         return Err("A note is on the page twice".into());
@@ -296,12 +274,12 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         .notes
                         .iter()
                         .filter(|note| !undated(note))
-                        .min_by_key(|note| note.timestamp.map(|time| time.0));
+                        .min_by_key(|note| note.timestamp.0);
                     let Some(oldest) = oldest else {
                         println!("The account has no dated notes, so there's nothing to page");
                         return Ok(());
                     };
-                    let before = oldest.timestamp.expect("a dated note has a time");
+                    let before = oldest.timestamp;
                     let next = list(
                         &ctx,
                         NotificationsQuery {
@@ -312,9 +290,11 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         false,
                     )
                     .await?;
-                    if let Some(newer) = next.notes.iter().find(|note| {
-                        !undated(note) && note.timestamp.is_some_and(|t| t.0 > before.0)
-                    }) {
+                    if let Some(newer) = next
+                        .notes
+                        .iter()
+                        .find(|note| !undated(note) && note.timestamp.0 > before.0)
+                    {
                         return Err(format!(
                             "A `{}` note newer than `before` came back",
                             note_type(newer)
@@ -324,7 +304,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     // `before` includes its second, so the oldest note comes back, unless more
                     // notes share that second than fit on the page.
                     let all_in_that_second = next.notes.len() == SMALL_PAGE as usize
-                        && next.notes.iter().all(|note| note.timestamp == Some(before));
+                        && next.notes.iter().all(|note| note.timestamp == before);
                     if !all_in_that_second && !next.notes.iter().any(|note| note.id == oldest.id) {
                         return Err(
                             "The oldest note of the first page isn't on the next page".into()
@@ -333,7 +313,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     let older = next
                         .notes
                         .iter()
-                        .filter(|note| note.timestamp.is_some_and(|t| t.0 < before.0))
+                        .filter(|note| note.timestamp.0 < before.0)
                         .count();
                     println!(
                         "The next page has {} notes, {older} of them older than the first page",
@@ -354,15 +334,11 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                             ..first_page()
                         };
                         let page = list(&ctx, query, false, false).await?;
-                        if let Some(note) =
-                            page.notes.iter().find(|note| note.read != Some(!unread))
-                        {
+                        if let Some(note) = page.notes.iter().find(|note| note.read == unread) {
                             let filter = if unread { "unread" } else { "read" };
                             return Err(format!(
-                                "The `{filter}` filter returned a `{}` note whose read state is \
-                                 {:?}",
-                                note_type(note),
-                                note.read
+                                "The `{filter}` filter returned a `{}` note that is the other",
+                                note_type(note)
                             )
                             .into());
                         }
@@ -381,35 +357,29 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     let first = list(&ctx, first_page(), false, false).await?;
                     let wanted = first
                         .notes
-                        .iter()
-                        .find_map(|note| note.note_type.clone())
-                        .unwrap_or(NotificationType::Like);
+                        .first()
+                        .map_or(NotificationType::Like, |note| note.note_type.clone());
                     let query = NotificationsQuery {
                         types: vec![wanted.clone()],
                         ..first_page()
                     };
+                    // The API matches a type against a name it keeps for each note, so other
+                    // types can come back too: `like` also brings `comment_like` notes.
                     let page = list(&ctx, query, false, false).await?;
-                    if let Some(note) = page
+                    let matching = page
                         .notes
                         .iter()
-                        .find(|note| note.note_type.as_ref() != Some(&wanted))
-                    {
-                        return Err(format!(
-                            "Asked for `{}` notes, got a `{}` note",
-                            wanted.as_str(),
-                            note_type(note)
-                        )
-                        .into());
-                    }
-                    if first
-                        .notes
-                        .iter()
-                        .any(|note| note.note_type.as_ref() == Some(&wanted))
-                        && page.notes.is_empty()
-                    {
+                        .filter(|note| note.note_type == wanted)
+                        .count();
+                    if first.notes.iter().any(|note| note.note_type == wanted) && matching == 0 {
                         return Err(format!("No `{}` notes came back", wanted.as_str()).into());
                     }
-                    println!("{} `{}` notes", page.notes.len(), wanted.as_str());
+                    println!(
+                        "{} notes, {matching} of them `{}`: {:?}",
+                        page.notes.len(),
+                        wanted.as_str(),
+                        types(&page.notes)
+                    );
                     Ok(())
                 })
             }

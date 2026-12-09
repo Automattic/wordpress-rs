@@ -4,7 +4,7 @@
 //! it by a positive amount, down to none; marking it unread raises it with a negative amount.
 //! Every parameter of these requests goes in the body.
 
-use super::{NotificationId, NotificationsSource, lenient};
+use super::{NotificationId, NotificationsSource};
 use crate::date::WpGmtDateTime;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
@@ -63,13 +63,10 @@ impl Serialize for NotificationsReadParams {
 /// The answer to `POST /notifications/read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationsReadResponse {
-    /// Whether the server made the change. `false` when the answer doesn't say.
-    #[serde(default, deserialize_with = "flag_or_false")]
     pub success: bool,
-    /// The notes of the request that are unread afterwards. `None` when the answer has no list.
-    #[serde(default, deserialize_with = "ids")]
-    #[uniffi(default = None)]
-    pub updated: Option<Vec<NotificationId>>,
+    /// The notes of the request that are unread afterwards.
+    #[serde(deserialize_with = "ids")]
+    pub updated: Vec<NotificationId>,
 }
 
 /// The body of `POST /notifications/read/all`.
@@ -95,17 +92,11 @@ impl Serialize for NotificationsReadAllParams {
 /// The answer to `POST /notifications/read/all`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationsReadAllResponse {
-    /// Whether the server made the change. `false` when the answer doesn't say.
-    #[serde(default, deserialize_with = "flag_or_false")]
     pub success: bool,
     /// How many notes were marked read.
-    #[serde(default, deserialize_with = "lenient::unsigned")]
-    #[uniffi(default = None)]
-    pub count: Option<u64>,
-    /// When the user last looked at their notifications.
-    #[serde(default, deserialize_with = "lenient::date")]
-    #[uniffi(default = None)]
-    pub last_seen_time: Option<WpGmtDateTime>,
+    pub count: u64,
+    /// When the user last looked at their notifications, as the server now has it.
+    pub last_seen_time: WpGmtDateTime,
 }
 
 /// The body of `POST /notifications/seen`.
@@ -130,13 +121,9 @@ impl Serialize for NotificationsSeenParams {
 /// The answer to `POST /notifications/seen`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationsSeenResponse {
-    /// Whether the server took the time. `false` when the answer doesn't say.
-    #[serde(default, deserialize_with = "flag_or_false")]
     pub success: bool,
     /// When the user last looked at their notifications, as the server now has it.
-    #[serde(default, deserialize_with = "lenient::date")]
-    #[uniffi(default = None)]
-    pub last_seen_time: Option<WpGmtDateTime>,
+    pub last_seen_time: WpGmtDateTime,
 }
 
 /// The answer to `GET /me?fields=has_unseen_notes`: the flag that lights the notifications bell.
@@ -163,28 +150,24 @@ fn serialize_time_and_source<S: Serializer>(
     map.end()
 }
 
-fn flag_or_false<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(lenient::flag(d)?.unwrap_or(false))
-}
+/// A list of note IDs, each sent as a number or as text.
+fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NotificationId>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Number(u64),
+        Text(String),
+    }
 
-/// A list of IDs, each a number or a string. An entry that isn't an ID is left out. Anything but
-/// a list reads as `None`.
-fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<NotificationId>>, D::Error> {
-    let serde_json::Value::Array(values) = serde_json::Value::deserialize(d)? else {
-        return Ok(None);
-    };
-    Ok(Some(
-        values
-            .iter()
-            .filter_map(|value| match value {
-                serde_json::Value::Number(number) => number.as_u64(),
-                serde_json::Value::String(text) => text.trim().parse().ok(),
-                _ => None,
-            })
-            .filter(|id| *id != 0)
-            .map(NotificationId)
-            .collect(),
-    ))
+    Vec::<Id>::deserialize(d)?
+        .into_iter()
+        .map(|id| match id {
+            Id::Number(id) => Ok(NotificationId(id)),
+            Id::Text(text) => text.parse().map(NotificationId).map_err(|_| {
+                serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &"a note ID")
+            }),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -195,7 +178,7 @@ mod tests {
     use serde_json::json;
 
     fn date(seconds: i64) -> WpGmtDateTime {
-        WpGmtDateTime(chrono::DateTime::from_timestamp(seconds, 0).unwrap())
+        WpGmtDateTime(chrono::DateTime::from_timestamp(seconds, 0).expect("a valid time"))
     }
 
     #[test]
@@ -214,7 +197,7 @@ mod tests {
             source: Some(NotificationsSource::Mobile),
         };
         assert_eq!(
-            serde_json::to_value(&params).unwrap(),
+            serde_json::to_value(&params).expect("serializes"),
             json!({
                 "counts": { "10000000001": 9999, "10000000002": -1 },
                 "source": "mobile",
@@ -226,7 +209,7 @@ mod tests {
         };
         assert!(
             serde_json::to_value(&no_source)
-                .unwrap()
+                .expect("serializes")
                 .get("source")
                 .is_none()
         );
@@ -239,11 +222,11 @@ mod tests {
             source: Some(NotificationsSource::Mobile),
         };
         assert_eq!(
-            serde_json::to_value(&read_all).unwrap(),
+            serde_json::to_value(&read_all).expect("serializes"),
             json!({ "time": 1_800_000_000, "source": "mobile" })
         );
         assert_eq!(
-            serde_json::to_value(NotificationsReadAllParams::default()).unwrap(),
+            serde_json::to_value(NotificationsReadAllParams::default()).expect("serializes"),
             json!({})
         );
         let seen = NotificationsSeenParams {
@@ -251,7 +234,7 @@ mod tests {
             source: None,
         };
         assert_eq!(
-            serde_json::to_value(&seen).unwrap(),
+            serde_json::to_value(&seen).expect("serializes"),
             json!({ "time": 1_800_000_100 })
         );
     }
@@ -259,28 +242,25 @@ mod tests {
     #[test]
     fn test_the_answer_to_marking_notes() {
         let answer: NotificationsReadResponse = serde_json::from_value(
-            json!({ "success": true, "updated": [10_000_000_002u64, "10000000003", "x", 0] }),
+            json!({ "success": true, "updated": [10_000_000_002u64, "10000000003"] }),
         )
-        .unwrap();
+        .expect("the answer parses");
         assert!(answer.success);
         assert_eq!(
             answer.updated,
-            Some(vec![
+            [
                 NotificationId(10_000_000_002),
                 NotificationId(10_000_000_003)
-            ])
+            ],
+            "Sent as numbers or as text"
         );
 
-        let answer: NotificationsReadResponse =
-            serde_json::from_value(json!({ "success": 1 })).unwrap();
-        assert!(answer.success);
-        assert_eq!(answer.updated, None);
-
-        // An answer that doesn't say it worked didn't.
-        let answer: NotificationsReadResponse =
-            serde_json::from_value(json!({ "updated": false })).unwrap();
-        assert!(!answer.success);
-        assert_eq!(answer.updated, None);
+        assert!(
+            serde_json::from_value::<NotificationsReadResponse>(
+                json!({ "success": true, "updated": ["x"] })
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -288,13 +268,13 @@ mod tests {
         let answer: NotificationsReadAllResponse = serde_json::from_value(
             json!({ "success": true, "count": 3, "last_seen_time": "1800000000" }),
         )
-        .unwrap();
+        .expect("the answer parses");
         assert_eq!(
             answer,
             NotificationsReadAllResponse {
                 success: true,
-                count: Some(3),
-                last_seen_time: Some(date(1_800_000_000)),
+                count: 3,
+                last_seen_time: date(1_800_000_000),
             }
         );
     }
@@ -305,20 +285,16 @@ mod tests {
             let answer: NotificationsSeenResponse = serde_json::from_value(
                 json!({ "success": true, "last_seen_time": last_seen_time }),
             )
-            .unwrap();
+            .expect("the answer parses");
             assert!(answer.success);
-            assert_eq!(answer.last_seen_time, Some(date(1_800_000_100)));
+            assert_eq!(answer.last_seen_time, date(1_800_000_100));
         }
-        let answer: NotificationsSeenResponse =
-            serde_json::from_value(json!({ "success": false })).unwrap();
-        assert!(!answer.success);
-        assert_eq!(answer.last_seen_time, None);
     }
 
     #[test]
     fn test_the_unseen_flag() {
         let flag: WpComUnseenNotes =
-            serde_json::from_value(json!({ "has_unseen_notes": true })).unwrap();
+            serde_json::from_value(json!({ "has_unseen_notes": true })).expect("the answer parses");
         assert!(flag.has_unseen_notes);
         // A missing flag is an error, not a clear bell.
         assert!(serde_json::from_value::<WpComUnseenNotes>(json!({})).is_err());
