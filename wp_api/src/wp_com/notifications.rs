@@ -28,7 +28,7 @@ use wp_serde_helper::LenientVec;
 
 wp_content_u64_id!(NotificationId);
 
-/// Defines a kind the API sends as a name: a case for each name the apps treat specially, and
+/// Defines a kind the API sends as a name: a case for each name the library knows, and
 /// `Other` for the rest. It reads from and writes to the name.
 macro_rules! notification_kind {
     (
