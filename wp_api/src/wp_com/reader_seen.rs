@@ -3,9 +3,8 @@
 //! A post has a seen status when the stream sends `is_seen` for it, as the Following stream does.
 //! A post from a WordPress.com or Jetpack site is marked by its site and post IDs, and a post from
 //! an RSS feed by its feed and feed item IDs.
-//! [`ReaderPostSaveIdentity::is_feed_item`](crate::wp_com::reader_saved::ReaderPostSaveIdentity::is_feed_item)
-//! tells which. That includes a feed item with no post ID (`0`), which the API sends with
-//! `is_external: false`.
+//! [`reader_post_is_feed_item`](crate::wp_com::reader_saved::reader_post_is_feed_item) tells which.
+//! That includes a feed item with no post ID (`0`), which the API sends with `is_external: false`.
 
 use crate::{
     posts::PostId,
