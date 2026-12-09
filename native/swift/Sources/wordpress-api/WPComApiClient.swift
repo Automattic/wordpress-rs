@@ -141,6 +141,10 @@ public final class WPComApiClient: Sendable {
         internalClient.statsVisits()
     }
 
+    public var statsEmailOpens: StatsEmailOpensRequestExecutor {
+        internalClient.statsEmailOpens()
+    }
+
     public var publicize: PublicizeRequestExecutor {
         internalClient.publicize()
     }
