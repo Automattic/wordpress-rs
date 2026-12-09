@@ -76,8 +76,8 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                 ctx.runtime.block_on(async {
                     // The newest followed post with a seen state.
                     let Some(post) = seen_posts(&ctx).await?.into_iter().next() else {
-                        return Err("The account follows no posts with a seen state, so the \
-                                    seen endpoints can't be tested"
+                        return Err("None of the account's 20 newest followed posts has a \
+                                    seen state, so the seen endpoints can't be tested"
                             .into());
                     };
                     let was = post.is_seen == Some(true);
