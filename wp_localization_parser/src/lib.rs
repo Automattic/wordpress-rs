@@ -21,9 +21,11 @@ impl EntryPlaceable {
     }
 }
 
-/// Adds the variables a pattern reads to `placeables`, each once, and its text to
-/// `documentation`. A select expression, such as a plural, reads its selector and every
-/// variable in its variants; its documentation is its default variant.
+/// Reads a message's pattern: each variable it uses goes into `placeables` once, and its text
+/// goes into `documentation`.
+///
+/// A select expression, such as a plural, contributes its selector variable and the variables
+/// of all its variants. Only its default variant's text goes into `documentation`.
 fn read_pattern<'s, S>(
     elements: &[PatternElement<S>],
     placeables: &mut Vec<EntryPlaceable>,
@@ -50,15 +52,11 @@ fn read_pattern<'s, S>(
                 }
                 for variant in variants {
                     let mut variant_documentation = String::new();
-                    let mut variant_placeables = Vec::new();
                     read_pattern(
                         &variant.value.elements,
-                        &mut variant_placeables,
+                        placeables,
                         &mut variant_documentation,
                     );
-                    for placeable in variant_placeables {
-                        add(placeable, placeables);
-                    }
                     if variant.default {
                         documentation.push_str(&variant_documentation);
                     }
@@ -151,5 +149,27 @@ mod tests {
             ]
         );
         assert_eq!(entry.documentation, "{$count} likes by {$name}");
+    }
+
+    #[test]
+    fn reads_a_plural_selector_that_no_variant_shows() {
+        let entry = entry("likes = { $count ->\n    [one] One like\n   *[other] Many likes\n}\n");
+        assert_eq!(entry.placeables, [EntryPlaceable("count".to_string())]);
+        assert_eq!(entry.documentation, "Many likes");
+    }
+
+    #[test]
+    fn documents_the_text_around_a_plural() {
+        let entry = entry(
+            "likes = {$name} has { $count ->\n    [one] one like\n   *[other] {$count} likes\n} today.\n",
+        );
+        assert_eq!(
+            entry.placeables,
+            [
+                EntryPlaceable("name".to_string()),
+                EntryPlaceable("count".to_string())
+            ]
+        );
+        assert_eq!(entry.documentation, "{$name} has {$count} likes today.");
     }
 }
