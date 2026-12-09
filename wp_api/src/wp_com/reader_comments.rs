@@ -260,8 +260,8 @@ pub struct ReaderComment {
     /// The number of likes. `None` for a Jetpack site's comment requested without `force=wpcom`.
     #[uniffi(default = None)]
     pub like_count: Option<u64>,
-    /// Whether the signed-in user likes it: `false` when signed out, and `None` whenever
-    /// [`Self::like_count`] is `None`.
+    /// Whether the signed-in user likes it: `false` when signed out. `None` for a Jetpack site's
+    /// comment requested without `force=wpcom`, as [`Self::like_count`] is.
     #[uniffi(default = None)]
     pub i_like: Option<bool>,
     /// Whether the signed-in user has replied to it. When signed out, it says whether anyone
