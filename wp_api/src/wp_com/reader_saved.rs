@@ -404,6 +404,13 @@ impl ReaderPostSaveIdentity {
     }
 }
 
+/// Whether a Reader post is a feed item rather than a post from a WordPress.com or Jetpack site. See
+/// [`ReaderPostSaveIdentity::is_feed_item`].
+#[uniffi::export]
+pub fn reader_post_is_feed_item(post: ReaderPostSaveIdentity) -> bool {
+    post.is_feed_item()
+}
+
 /// The key to save a post under: `feed_item_id` for an RSS post, `blog_id` + `post_id` for
 /// everything else, or `None` when the post is missing the IDs it needs.
 ///
