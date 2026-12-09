@@ -31,7 +31,7 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **A short page is not the end.** A page can have fewer notes than asked for, or none, while older notes exist. The API leaves out notes it can't show, and a page that left some out can be short. To page back, send the oldest note's time as `before`.
 - **A list of IDs or hashes has notes a list of whole notes leaves out.** The notes the API can't show are left out of whole notes, but `list_ids` and `list_hashes` still list them. Take an ID to fetch from a list of whole notes.
 - **`before` includes its second**, so the oldest note of one page comes back at the top of the next.
-- **A hash changes with how the note was built.** A note's hash changes when anything in it changes, including that it was read. The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context, or in another language, gives it a new hash.
+- **A hash changes with how the note was built.** A note's hash changes when anything in it changes, including that it was read. The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context gives it a new hash.
 - **Send one fixed language.** A request in a different `locale` from the one before it gives a new hash to every note it lists, so send the same `locale` on every request.
 - **A note that doesn't exist is an empty success.** Fetching a note that doesn't exist, or that the user can't see, returns a page with no notes, not an error.
 - **A time at the very start of 1970 means no date.** Some notes have no date of their own, and come with a time on 1 January 1970.
@@ -66,8 +66,8 @@ Parameters the library sends, in the query (`NotificationsQuery`):
 - `source` (`NotificationsSource`): Which kind of client is asking: `mobile`, `notifications-panel` or `reader-conversations`. Used for the API's stats only.
 - `fields` (`String`): What to send of each note. `NotificationsParams` sets it for whole notes:
   - `include_body` adds `header,body`. Without them a page is much smaller.
-  - `include_context` adds `note_context`, which isn't a field: it turns on the note context in each note's `meta`.
-  - `note_hash` is always asked for. Like `note_context`, it's sent only when asked for.
+  - `include_context` adds `note_context`. It isn't a field, and turns on the note context in each note's `meta`.
+  - `note_hash` is always added. The API sends a note's hash only when it's asked for.
 
 What comes back: the notes, the notes that couldn't be parsed, and `last_seen_time`, when the user last looked at their notifications. The API sends that time as seconds since 1970, as a number or as text.
 
@@ -95,10 +95,10 @@ Request `NotificationsRequest::MarkRead`, response `NotificationsReadResponse`.
 
 Parameters the library sends, in the body (`NotificationsReadParams`):
 
-- `counts` (from `changes: Vec<NotificationReadChange>`): Each note's ID, with `9999` to mark it read or `-1` to mark it unread. The server lowers a note's count of unread updates by a positive amount, down to none. Read and unread can be mixed.
+- `counts` (from `changes: Vec<NotificationReadChange>`): Each note's ID, with `9999` to mark it read or `-1` to mark it unread. Read and unread can be mixed.
 - `source` (`NotificationsSource`): As for the list.
 
-What comes back: `success`, and `updated`, the notes of the request that are unread afterwards: 40 at most, without notes on sites the user can no longer read.
+What comes back: `success`, and `updated`, the notes of the request that are unread afterwards: 40 at most, without notes on sites the user can no longer see.
 
 Public documentation: [`POST /notifications/read`](https://developer.wordpress.com/docs/api/1/post/notifications/read/).
 
@@ -119,7 +119,7 @@ Public documentation: [`POST /notifications/read/all`](https://developer.wordpre
 
 ## `POST /rest/v1.1/notifications/seen`
 
-Records the time of the newest note the user has seen. The bell goes off once no note is newer than that time. It can't be undone: the server keeps the latest time it was given, and counts a time after now as now.
+Records the time of the newest note the user has seen. The bell goes off once no note is newer than that time. It can't be undone, because the server keeps the latest time it was given. It counts a time after now as now.
 
 Request `NotificationsRequest::MarkSeen`, response `NotificationsSeenResponse`.
 
