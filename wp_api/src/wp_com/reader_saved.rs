@@ -414,7 +414,10 @@ pub fn reader_post_is_feed_item(post: ReaderPostSaveIdentity) -> bool {
 /// The key to save a post under: `feed_item_id` for an RSS post, `blog_id` + `post_id` for
 /// everything else, or `None` when the post is missing the IDs it needs.
 ///
-/// Matches `savedKeyForPost()` in wp-calypso, so a post is saved the same way on every platform.
+/// Matches `savedKeyForPost()` in wp-calypso, so a post is saved the same way on every platform,
+/// with one difference: a post with no post ID (`0`) and a feed item ID is a feed item (see
+/// [`ReaderPostSaveIdentity::is_feed_item`]), and is keyed by its feed item. wp-calypso gives such
+/// a post no key, though its streams key it by its feed and feed item.
 #[uniffi::export]
 pub fn reader_saved_key_for_post(post: ReaderPostSaveIdentity) -> Option<ReaderSavedKey> {
     if post.is_snapshot() && post.nonzero_feed_item_id().is_none() {
@@ -424,7 +427,7 @@ pub fn reader_saved_key_for_post(post: ReaderPostSaveIdentity) -> Option<ReaderS
             .map(|url| ReaderSavedKey::Url { url });
     }
 
-    if post.is_external {
+    if post.is_feed_item() {
         let feed_item_id = post
             .nonzero_feed_item_id()
             .or(Some(ReaderFeedItemId(post.id)))
@@ -447,7 +450,7 @@ pub fn reader_saved_key_for_post(post: ReaderPostSaveIdentity) -> Option<ReaderS
 /// of these keys is, and unsave with the keys that matched.
 #[uniffi::export]
 pub fn reader_saved_keys_for_post(post: ReaderPostSaveIdentity) -> Vec<ReaderSavedKey> {
-    let feed_item_id = post.nonzero_feed_item_id().filter(|_| !post.is_external);
+    let feed_item_id = post.nonzero_feed_item_id().filter(|_| !post.is_feed_item());
     let Some(key) = reader_saved_key_for_post(post) else {
         return vec![];
     };
@@ -617,6 +620,17 @@ mod tests {
         }
     }
 
+    /// An item of a feed whose site the API no longer serves: `ID` is `0`, it isn't external, and
+    /// it has its site's ID.
+    fn feed_item_with_no_post_id() -> ReaderPostSaveIdentity {
+        ReaderPostSaveIdentity {
+            id: 0,
+            feed_id: Some(ReaderFeedId(5)),
+            feed_item_id: Some(ReaderFeedItemId(789)),
+            ..identity()
+        }
+    }
+
     #[rstest]
     #[case::wp_com_post(identity(), false)]
     #[case::wp_com_post_read_through_following(
@@ -628,17 +642,7 @@ mod tests {
         false
     )]
     #[case::rss_post(ReaderPostSaveIdentity { is_external: true, ..identity() }, true)]
-    // An item of a feed whose site the API no longer serves: `ID` is `0`, it isn't external, and
-    // it has its site's ID.
-    #[case::feed_item_with_no_post_id(
-        ReaderPostSaveIdentity {
-            id: 0,
-            feed_id: Some(ReaderFeedId(5)),
-            feed_item_id: Some(ReaderFeedItemId(789)),
-            ..identity()
-        },
-        true
-    )]
+    #[case::feed_item_with_no_post_id(feed_item_with_no_post_id(), true)]
     #[case::zero_post(ReaderPostSaveIdentity { id: 0, ..identity() }, false)]
     fn test_is_feed_item(#[case] post: ReaderPostSaveIdentity, #[case] is_feed_item: bool) {
         assert_eq!(post.is_feed_item(), is_feed_item);
@@ -1295,6 +1299,8 @@ mod tests {
         ReaderPostSaveIdentity { id: 0, is_external: true, ..identity() },
         None
     )]
+    // A feed whose site the API no longer serves sends its items this way.
+    #[case::feed_item_with_no_post_id(feed_item_with_no_post_id(), Some(feed_item_key(789)))]
     #[case::url_save(deleted_feed_item_or_url_save(), Some(url_key()))]
     #[case::url_save_without_url(
         ReaderPostSaveIdentity { url: None, ..deleted_feed_item_or_url_save() },
@@ -1328,6 +1334,7 @@ mod tests {
         },
         vec![feed_item_key(789)]
     )]
+    #[case::feed_item_with_no_post_id(feed_item_with_no_post_id(), vec![feed_item_key(789)])]
     #[case::unsaveable(ReaderPostSaveIdentity { id: 0, ..identity() }, vec![])]
     fn test_saved_keys_for_post(
         #[case] post: ReaderPostSaveIdentity,
