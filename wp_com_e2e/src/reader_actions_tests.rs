@@ -174,9 +174,12 @@ async fn mark(ctx: &TestContext, post: &ReaderPost, seen: bool) -> Result<(), Fa
     let marked = if identity.is_feed_item() {
         let params = ReaderSeenFeedItemsParams {
             feed_id: identity.feed_id.ok_or("An RSS post has no feed ID")?,
+            // A `feed_item_ID` of `0` isn't one, as in `reader_saved_key_for_post`. An RSS post's
+            // `ID` is its feed item ID.
             feed_item_ids: vec![
                 identity
                     .feed_item_id
+                    .filter(|id| id.0 != 0)
                     .unwrap_or(ReaderFeedItemId(identity.id)),
             ],
             source,
