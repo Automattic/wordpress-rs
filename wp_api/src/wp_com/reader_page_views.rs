@@ -66,8 +66,9 @@ fn user_agent_header(user_agent: &str) -> Option<HeaderValue> {
 }
 
 impl ReaderPageView {
-    /// The request that counts the view, or `None` if [`Self::site_url`] has no host or
-    /// [`Self::user_agent`] is one that isn't counted.
+    /// The request that counts the view, or `None` if [`Self::site_id`] or [`Self::post_id`]
+    /// isn't a positive ID, [`Self::site_url`] has no host, or [`Self::user_agent`] is one that
+    /// isn't counted.
     pub fn request(&self) -> Option<WpNetworkRequest> {
         // A number that differs each time, so the request is never answered from a cache.
         let nonce = Uuid::new_v4().as_u128() as u32;
@@ -75,6 +76,9 @@ impl ReaderPageView {
     }
 
     fn request_with_nonce(&self, nonce: u32) -> Option<WpNetworkRequest> {
+        if self.site_id.0 == 0 || self.post_id.0 <= 0 {
+            return None;
+        }
         let user_agent = user_agent_header(&self.user_agent)?;
         let host = Url::parse(&self.site_url)
             .ok()?
@@ -110,9 +114,9 @@ impl ReaderPageView {
     }
 }
 
-/// The request that counts a view of a post in the Reader, or `None` if the site's URL has no
-/// host or the view's `User-Agent` isn't one that's counted. Send it with the app's request
-/// executor.
+/// The request that counts a view of a post in the Reader, or `None` if the view's site or post ID
+/// isn't a positive ID, the site's URL has no host, or the view's `User-Agent` isn't one that's
+/// counted. Send it with the app's request executor.
 #[uniffi::export]
 pub fn reader_page_view_request(view: ReaderPageView) -> Option<Arc<WpNetworkRequest>> {
     view.request().map(Arc::new)
@@ -122,6 +126,7 @@ pub fn reader_page_view_request(view: ReaderPageView) -> Option<Arc<WpNetworkReq
 mod tests {
     use super::*;
     use crate::request::{NetworkRequestAccessor, user_agent::default_user_agent};
+    use rstest::rstest;
 
     const USER_AGENT_OF_AN_APP: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 wp-iphone/26.4";
 
@@ -220,6 +225,22 @@ mod tests {
                 user_agent.trim()
             );
         }
+    }
+
+    #[rstest]
+    #[case::no_site(WpComSiteId(0), PostId(456))]
+    #[case::no_post(WpComSiteId(123), PostId(0))]
+    #[case::negative_post(WpComSiteId(123), PostId(-1))]
+    fn test_a_view_without_a_site_or_post_has_no_request(
+        #[case] site_id: WpComSiteId,
+        #[case] post_id: PostId,
+    ) {
+        let view = ReaderPageView {
+            site_id,
+            post_id,
+            ..view()
+        };
+        assert!(view.request().is_none());
     }
 
     #[test]
