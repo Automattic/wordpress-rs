@@ -2,8 +2,8 @@ import Foundation
 import WordPressAPIInternal
 
 extension ReaderPageView {
-    /// The request that counts this view in its site's stats, or `nil` if `siteUrl` has no host or `userAgent`
-    /// isn't one that's counted. Send it with the app's request executor.
+    /// The request that counts this view in its site's stats, or `nil` if `siteId` or `postId` isn't a positive
+    /// ID, `siteUrl` has no host, or `userAgent` isn't one that's counted. Send it with the app's request executor.
     public var request: WpNetworkRequest? {
         readerPageViewRequest(view: self)
     }
