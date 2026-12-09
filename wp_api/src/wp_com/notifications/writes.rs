@@ -1,4 +1,4 @@
-//! Marking notes read, unread and seen.
+//! Marking notes read, unread and seen, and whether the notifications bell is lit.
 //!
 //! A note's read state is a count of unread updates the server keeps. Marking a note read lowers
 //! it by a positive amount, down to none; marking it unread raises it with a negative amount.
@@ -8,12 +8,11 @@ use super::{NotificationId, NotificationsSource};
 use crate::date::WpGmtDateTime;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
-/// The amount that marks a note read: more than any note's count of unread updates. The WordPress
-/// apps for iOS and Android send it.
-pub const NOTIFICATION_READ_COUNT: i64 = 9999;
+/// The amount that marks a note read. The server lowers a note's count by it, down to none.
+const NOTIFICATION_READ_COUNT: i64 = 9999;
 
-/// The amount that marks a note unread, as WordPress.com's web notifications panel sends it.
-pub const NOTIFICATION_UNREAD_COUNT: i64 = -1;
+/// The amount that marks a note unread.
+const NOTIFICATION_UNREAD_COUNT: i64 = -1;
 
 /// A note to mark read or unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -27,7 +26,7 @@ pub struct NotificationReadChange {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsReadParams {
     /// The notes to mark. They can mix read and unread. Sent as `counts`, each note's ID with
-    /// [`NOTIFICATION_READ_COUNT`] or [`NOTIFICATION_UNREAD_COUNT`].
+    /// `9999` to mark it read or `-1` to mark it unread.
     pub changes: Vec<NotificationReadChange>,
     #[uniffi(default = None)]
     pub source: Option<NotificationsSource>,
@@ -64,7 +63,8 @@ impl Serialize for NotificationsReadParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationsReadResponse {
     pub success: bool,
-    /// The notes of the request that are unread afterwards.
+    /// The notes of the request that are unread afterwards. It lists 40 at most, and leaves out
+    /// notes on sites the user can no longer read.
     #[serde(deserialize_with = "ids")]
     pub updated: Vec<NotificationId>,
 }
@@ -102,11 +102,11 @@ pub struct NotificationsReadAllResponse {
 /// The body of `POST /notifications/seen`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsSeenParams {
-    /// The time of the newest note the user has seen. Sent as seconds since 1970: the API reads
-    /// any other form as a number, and answers success without moving the time.
+    /// The time of the newest note the user has seen. Sent as seconds since 1970.
     ///
-    /// The server keeps the latest time it was given, so an earlier time leaves it as it is. A
-    /// time after now counts as now.
+    /// The server keeps the latest time it was given, so an earlier time leaves it as it is,
+    /// and the answer is still a success: read its `last_seen_time`. A time after now counts as
+    /// now.
     pub time: WpGmtDateTime,
     #[uniffi(default = None)]
     pub source: Option<NotificationsSource>,

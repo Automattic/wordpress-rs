@@ -139,7 +139,7 @@
           "type": "user",
           "ranges": [ { "type": "user", "indices": [0, 11], "id": 702, "parent": null, "site_id": 803 } ],
           "actions": { "follow": true },
-          "meta": { "ids": { "user": 702, "site": 803 }, "links": [] }
+          "meta": { "ids": { "user": 702, "site": 803 }, "links": {} }
         }
       ],
       "meta": {

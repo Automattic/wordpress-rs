@@ -3,7 +3,7 @@
 //! CI runs these with an account that may have few notes or none, while new ones can arrive
 //! between two requests. So each trial checks only what the API promises of one answer, and a
 //! trial that needs a note and finds none passes and says so. No trial prints anything from a
-//! note but its type. No request sends a `locale`, which would change every note's hash.
+//! note but its type. No request sends a `locale`, which would give the notes it lists new hashes.
 
 use libtest_mimic::{Failed, Trial};
 use std::collections::{BTreeMap, HashSet};
@@ -353,25 +353,36 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // A type the account has, or a common one when it has none.
+                    // The API matches a type against a name it keeps for each note. Only these
+                    // types match the names of their own notes; others can miss them, and any can
+                    // bring other types' notes, such as `like` bringing `comment_like` notes.
+                    let matched_by_name = [
+                        NotificationType::Like,
+                        NotificationType::CommentLike,
+                        NotificationType::Follow,
+                        NotificationType::Reblog,
+                    ];
                     let first = list(&ctx, first_page(), false, false).await?;
-                    let wanted = first
+                    let Some(wanted) = first
                         .notes
-                        .first()
-                        .map_or(NotificationType::Like, |note| note.note_type.clone());
+                        .iter()
+                        .map(|note| note.note_type.clone())
+                        .find(|note_type| matched_by_name.contains(note_type))
+                    else {
+                        println!("The first page has no note of a type the filter matches by name");
+                        return Ok(());
+                    };
                     let query = NotificationsQuery {
                         types: vec![wanted.clone()],
                         ..first_page()
                     };
-                    // The API matches a type against a name it keeps for each note, so other
-                    // types can come back too: `like` also brings `comment_like` notes.
                     let page = list(&ctx, query, false, false).await?;
                     let matching = page
                         .notes
                         .iter()
                         .filter(|note| note.note_type == wanted)
                         .count();
-                    if first.notes.iter().any(|note| note.note_type == wanted) && matching == 0 {
+                    if matching == 0 {
                         return Err(format!("No `{}` notes came back", wanted.as_str()).into());
                     }
                     println!(

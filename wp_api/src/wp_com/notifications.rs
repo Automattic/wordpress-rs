@@ -85,8 +85,8 @@ macro_rules! notification_kind {
 }
 
 notification_kind! {
-    /// What a notification is about. These are the types the WordPress apps and the web
-    /// notifications panel show in their own way; every other type is `Other`.
+    /// What a notification is about. Every type without a case here is `Other`, with the name
+    /// the API sent.
     NotificationType {
         /// A comment on one of the user's posts, or a reply to one of their comments.
         Comment => "comment",
@@ -104,16 +104,12 @@ notification_kind! {
         Reblog => "reblog",
         /// The user's site reached a number of views.
         ViewMilestone => "view_milestone",
-        /// A request to approve a sign-in.
-        PushAuth => "push_auth",
         /// A blogging prompt.
         BloggingPrompt => "blogging_prompts_note",
         /// Someone on the fediverse followed the user's site.
         ActivityPubFollowed => "activitypub_followed_note",
         /// Someone on the fediverse interacted with the user's post.
         ActivityPubInteraction => "activitypub_interaction_note",
-        Post => "post",
-        User => "user",
     }
 }
 
@@ -259,25 +255,21 @@ pub struct WpComNotification {
     pub read: bool,
     /// When it happened. A note with no date of its own has a time at the very start of 1970.
     pub timestamp: WpGmtDateTime,
-    /// An image for the note, such as the avatar of who it's from.
-    #[serde(default)]
-    #[uniffi(default = None)]
-    pub icon: Option<String>,
-    /// A character in the Noticons font that shows the note's type.
-    #[serde(default)]
-    #[uniffi(default = None)]
-    pub noticon: Option<String>,
+    /// An image for the note, such as the avatar of who it's from. Empty when it has none.
+    pub icon: String,
+    /// A character in the Noticons font that shows the note's type. Empty when it has none.
+    pub noticon: String,
     /// A short title for the note's type, such as "Comment".
     #[serde(default)]
     #[uniffi(default = None)]
     pub title: Option<String>,
-    /// Where the note leads, such as the comment's address.
-    #[serde(default)]
-    #[uniffi(default = None)]
-    pub url: Option<String>,
-    /// Changes when anything in the note changes, including that it was read. It also changes
-    /// between requests that ask for different fields or in a different language, so only
-    /// compare hashes from requests made the same way.
+    /// Where the note leads, such as the comment's address. Empty when it has none.
+    pub url: String,
+    /// Changes when anything in the note changes, including that it was read.
+    ///
+    /// The server keeps one hash per note for every client of the account, and stores it when
+    /// it builds the whole note. Building it with or without the note context, or in another
+    /// language, gives it a new hash.
     pub note_hash: u64,
     /// What the note says, in a line or two.
     #[serde(deserialize_with = "de::list_or_empty_object")]
@@ -352,7 +344,8 @@ pub struct NotificationBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationAction {
     pub kind: NotificationActionKind,
-    /// Whether it's done: the comment is approved or liked, the post liked, the site followed.
+    /// Its state now, such as whether the comment is approved or liked, the post liked or the
+    /// site followed. For replying, whether the post takes comments.
     pub is_on: bool,
 }
 
@@ -465,14 +458,13 @@ pub struct NotificationBlockMeta {
     #[serde(default)]
     #[uniffi(default = None)]
     pub ids: Option<NotificationIds>,
-    /// Sent as an empty list when there are none, which reads as `None`.
-    #[serde(default, deserialize_with = "de::object_or_empty_list")]
+    #[serde(default)]
     #[uniffi(default = None)]
     pub links: Option<NotificationLinks>,
     #[serde(default)]
     #[uniffi(default = None)]
     pub titles: Option<NotificationTitles>,
-    /// Whether the block is a button that only the apps show.
+    /// Whether the apps show the block as a button.
     #[serde(default)]
     #[uniffi(default = None)]
     pub is_mobile_button: Option<bool>,
@@ -481,16 +473,17 @@ pub struct NotificationBlockMeta {
 /// The titles of a block's site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationTitles {
-    /// The site's name, or its address when it has no name.
+    /// The site's name, or its address when it has no name. For a recommended site, why it's
+    /// recommended, such as "3 of your readers follow this".
     pub home: String,
     #[serde(default)]
     #[uniffi(default = None)]
     pub tagline: Option<String>,
 }
 
-/// What a note, or one of its blocks, refers to, by ID.
+/// What a note, or one of its blocks, refers to, by ID. Each ID is sent as a number or as text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-#[serde(try_from = "HashMap<String, u64>")]
+#[serde(try_from = "HashMap<String, de::IdEntry>")]
 pub struct NotificationIds {
     #[uniffi(default = None)]
     pub site: Option<WpComSiteId>,
@@ -506,6 +499,9 @@ pub struct NotificationIds {
     /// The user's own reply to [`Self::comment`].
     #[uniffi(default = None)]
     pub reply_comment: Option<CommentId>,
+    /// Set on a blogging prompt's block.
+    #[uniffi(default = None)]
+    pub prompt: Option<bool>,
     /// Other IDs some types send, such as an order's, by the API's name for them.
     pub other: HashMap<String, u64>,
 }
@@ -543,8 +539,8 @@ pub struct NotificationMeta {
     #[serde(default)]
     #[uniffi(default = None)]
     pub links: Option<NotificationLinks>,
-    /// Who the note is from: the first of them when there's more than one. Note context, and
-    /// only for the types that have one.
+    /// The person most relevant to the note, such as who commented. Note context, and only for
+    /// the types that have one.
     #[serde(default)]
     #[uniffi(default = None)]
     pub actor: Option<NotificationActor>,
@@ -569,7 +565,7 @@ pub struct NotificationMeta {
     #[serde(default)]
     #[uniffi(default = None)]
     pub site: Option<NotificationSiteContext>,
-    /// The comment that a comment note replies to. Note context.
+    /// The comment that a comment replies to, or the comment that was liked. Note context.
     #[serde(default)]
     #[uniffi(default = None)]
     pub parent_comment: Option<NotificationParentComment>,
@@ -613,7 +609,7 @@ pub struct NotificationSiteContext {
     pub url: Option<String>,
 }
 
-/// The comment a comment note replies to.
+/// The comment a comment replies to, or the comment that was liked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationParentComment {
     /// The comment as plain text, cut short with an ellipsis when it's long.
@@ -681,9 +677,10 @@ pub struct NotificationsQuery {
     /// Only these notes.
     #[uniffi(default = [])]
     pub ids: Vec<NotificationId>,
-    /// Only notes of these types. The API matches each type against a name it keeps for each
-    /// note, so a type can bring notes of other types: `like` also brings `comment_like` notes.
-    /// Check each note's [`WpComNotification::note_type`] as well.
+    /// Notes of these types. The API matches each type against a name it keeps for each note,
+    /// so a type can bring other types' notes, such as `like` bringing `comment_like` notes. A
+    /// type can also miss its own notes: `activitypub_interaction_note` brings none. Check each
+    /// note's [`WpComNotification::note_type`] as well.
     #[uniffi(default = [])]
     pub types: Vec<NotificationType>,
     /// Only notes the user hasn't read. With [`Self::read`] set too, the API lists only these.
@@ -967,7 +964,7 @@ mod de {
     };
     use serde::{
         Deserialize, Deserializer,
-        de::{self, IgnoredAny, MapAccess, Unexpected, Visitor},
+        de::{self, MapAccess, Unexpected, Visitor},
     };
     use std::{collections::HashMap, fmt, marker::PhantomData};
 
@@ -1026,29 +1023,6 @@ mod de {
         })
     }
 
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum ObjectOrList<T> {
-        Object(T),
-        List(Vec<IgnoredAny>),
-    }
-
-    /// An object, or the empty list the API sends in its place when there's nothing in it.
-    pub(super) fn object_or_empty_list<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de>,
-    {
-        match ObjectOrList::deserialize(d)? {
-            ObjectOrList::Object(object) => Ok(Some(object)),
-            ObjectOrList::List(list) if list.is_empty() => Ok(None),
-            ObjectOrList::List(_) => Err(de::Error::invalid_value(
-                Unexpected::Seq,
-                &"an object, or an empty list",
-            )),
-        }
-    }
-
     /// A block's actions: an object of each action's name and whether it's on, kept in the
     /// order the API sent them.
     pub(super) fn actions<'de, D: Deserializer<'de>>(
@@ -1078,29 +1052,63 @@ mod de {
         d.deserialize_map(ActionsVisitor(PhantomData))
     }
 
-    impl TryFrom<HashMap<String, u64>> for NotificationIds {
+    /// A value in a note's or block's `ids`: an ID as a number or as text, or a flag.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    pub(super) enum IdEntry {
+        Number(u64),
+        Text(String),
+        Flag(bool),
+    }
+
+    impl TryFrom<HashMap<String, IdEntry>> for NotificationIds {
         type Error = String;
 
-        fn try_from(mut entries: HashMap<String, u64>) -> Result<Self, Self::Error> {
-            // Post and comment IDs are signed.
-            let mut signed = |name: &str| {
+        fn try_from(mut entries: HashMap<String, IdEntry>) -> Result<Self, Self::Error> {
+            fn id(name: &str, entry: IdEntry) -> Result<u64, String> {
+                match entry {
+                    IdEntry::Number(id) => Ok(id),
+                    IdEntry::Text(text) => text
+                        .parse()
+                        .map_err(|_| format!("`{name}` isn't an ID: {text:?}")),
+                    IdEntry::Flag(flag) => Err(format!("`{name}` isn't an ID: {flag}")),
+                }
+            }
+            let mut take = |name: &str| {
                 entries
                     .remove(name)
-                    .map(|id| i64::try_from(id).map_err(|_| format!("`{name}` is too large: {id}")))
+                    .map(|entry| id(name, entry))
                     .transpose()
             };
-            let post = signed("post")?.map(PostId);
-            let comment = signed("comment")?.map(CommentId);
-            let parent_comment = signed("parent_comment")?.map(CommentId);
-            let reply_comment = signed("reply_comment")?.map(CommentId);
+            // Post and comment IDs are signed.
+            let signed = |name: &str, id: Option<u64>| {
+                id.map(|id| i64::try_from(id).map_err(|_| format!("`{name}` is too large: {id}")))
+                    .transpose()
+            };
+            let site = take("site")?.map(WpComSiteId);
+            let user = take("user")?.map(WpComUserId);
+            let post = signed("post", take("post")?)?.map(PostId);
+            let comment = signed("comment", take("comment")?)?.map(CommentId);
+            let parent_comment = signed("parent_comment", take("parent_comment")?)?.map(CommentId);
+            let reply_comment = signed("reply_comment", take("reply_comment")?)?.map(CommentId);
+            let prompt = match entries.remove("prompt") {
+                None => None,
+                Some(IdEntry::Flag(flag)) => Some(flag),
+                Some(_) => return Err("`prompt` isn't a flag".to_string()),
+            };
+            let other = entries
+                .into_iter()
+                .map(|(name, entry)| id(&name, entry).map(|id| (name, id)))
+                .collect::<Result<_, _>>()?;
             Ok(Self {
-                site: entries.remove("site").map(WpComSiteId),
-                user: entries.remove("user").map(WpComUserId),
+                site,
                 post,
                 comment,
+                user,
                 parent_comment,
                 reply_comment,
-                other: entries,
+                prompt,
+                other,
             })
         }
     }
@@ -1123,10 +1131,9 @@ mod de {
 
 mod writes;
 pub use writes::{
-    NOTIFICATION_READ_COUNT, NOTIFICATION_UNREAD_COUNT, NotificationReadChange,
-    NotificationsReadAllParams, NotificationsReadAllResponse, NotificationsReadParams,
-    NotificationsReadResponse, NotificationsSeenParams, NotificationsSeenResponse,
-    WpComUnseenNotes,
+    NotificationReadChange, NotificationsReadAllParams, NotificationsReadAllResponse,
+    NotificationsReadParams, NotificationsReadResponse, NotificationsSeenParams,
+    NotificationsSeenResponse, WpComUnseenNotes,
 };
 
 #[cfg(test)]
@@ -1150,6 +1157,9 @@ mod tests {
             "type": "like",
             "read": 0,
             "timestamp": "2026-01-02T03:04:05+00:00",
+            "icon": "",
+            "noticon": "",
+            "url": "",
             "note_hash": 4000000001u64,
             "subject": [ { "text": "Kim Example liked Hello World" } ]
         })
@@ -1283,7 +1293,11 @@ mod tests {
         assert!(like.read);
         assert!(like.header.is_empty());
         let like_meta = like.body[0].meta.as_ref().expect("block meta");
-        assert_eq!(like_meta.links, None, "Sent as an empty list");
+        let links = like_meta.links.as_ref().expect("links");
+        assert!(
+            links.home.is_none() && links.other.is_empty(),
+            "Sent as `{{}}`"
+        );
         assert!(like.body[0].actions[0].is_on);
         assert_eq!(
             like.meta.as_ref().and_then(|meta| meta.actor_count),
@@ -1483,23 +1497,35 @@ mod tests {
         assert!(note(value).is_err());
     }
 
-    /// The links of a block are an empty list when there are none, and anything else that isn't
-    /// an object fails the note.
-    #[rstest]
-    #[case(json!([]), Some(None))]
-    #[case(json!({ "home": "https://example.com" }), Some(Some("https://example.com")))]
-    #[case(json!(["https://example.com"]), None)]
-    fn test_block_links(#[case] links: serde_json::Value, #[case] expected: Option<Option<&str>>) {
+    /// A blogging prompt's block marks itself with `prompt` among its IDs, and sends its site's
+    /// ID as text.
+    #[test]
+    fn test_ids_as_text_and_the_prompt_flag() {
         let mut value = minimal_note();
-        value["body"] = json!([ { "text": "", "meta": { "links": links } } ]);
-        let home = note(value).ok().map(|note| {
-            note.body[0]
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.links.as_ref())
-                .and_then(|links| links.home.clone())
-        });
-        assert_eq!(home.as_ref().map(|home| home.as_deref()), expected);
+        value["body"] = json!([ {
+            "text": "",
+            "actions": { "answer-prompt": true },
+            "meta": { "ids": { "prompt": true, "site": "801", "order": "901" } }
+        } ]);
+        let note = note(value).expect("the note parses");
+        let ids = note.body[0]
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.ids.as_ref())
+            .expect("ids");
+        assert_eq!(ids.site, Some(WpComSiteId(801)));
+        assert_eq!(ids.prompt, Some(true));
+        assert_eq!(ids.other, HashMap::from([("order".to_string(), 901)]));
+    }
+
+    #[rstest]
+    #[case(json!({ "site": "not a number" }))]
+    #[case(json!({ "site": true }))]
+    #[case(json!({ "prompt": 1 }))]
+    fn test_ids_that_fail_the_note(#[case] ids: serde_json::Value) {
+        let mut value = minimal_note();
+        value["meta"] = json!({ "ids": ids });
+        assert!(note(value).is_err());
     }
 
     /// A range's indices are `[start, end]`.

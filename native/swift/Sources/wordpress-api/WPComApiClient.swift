@@ -103,7 +103,8 @@ public final class WPComApiClient: Sendable {
         internalClient.readerLikes()
     }
 
-    /// The user's notifications: a page of them, their IDs and hashes, or one note.
+    /// The user's notifications: a page of them, their IDs and hashes, or one note, and marking
+    /// them read, unread and seen.
     public var notifications: NotificationsRequestExecutor {
         internalClient.notifications()
     }
