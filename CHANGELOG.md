@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `reader_likes().get_comment_like_state` returns whether the current user likes a WordPress.com comment and its total like count.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added
