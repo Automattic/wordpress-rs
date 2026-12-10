@@ -239,6 +239,13 @@ pub struct ReaderPostLikeResponse {
     pub liker: ReaderLiker,
 }
 
+/// The current user's like state and the total number of likes on a comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ReaderCommentLikeState {
+    pub i_like: bool,
+    pub like_count: u64,
+}
+
 /// The answer to liking or unliking a comment. Both answer in the same shape. Unlike a post's, it
 /// has no IDs and no user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -550,6 +557,15 @@ mod tests {
         assert_eq!(answer.liker.id, WpComUserId(1001));
         assert_eq!(answer.liker.login, "exampleuser1");
         assert_eq!(answer.liker.site_id, Some(WpComSiteId(2001)));
+    }
+
+    #[test]
+    fn test_deserialize_comment_like_state() {
+        let state: ReaderCommentLikeState =
+            serde_json::from_str(r#"{ "i_like": true, "like_count": 3 }"#).unwrap();
+
+        assert!(state.i_like);
+        assert_eq!(state.like_count, 3);
     }
 
     /// The answer to unliking a comment the user doesn't like, recorded from WordPress.com, with

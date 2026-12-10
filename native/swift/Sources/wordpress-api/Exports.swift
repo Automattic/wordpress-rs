@@ -310,12 +310,15 @@ public typealias WPComLanguage = WordPressAPIInternal.WpComLanguage
 
 // MARK: Reader Likes
 public typealias ReaderCommentLikeResponse = WordPressAPIInternal.ReaderCommentLikeResponse
+public typealias ReaderCommentLikeState = WordPressAPIInternal.ReaderCommentLikeState
 public typealias ReaderLike = WordPressAPIInternal.ReaderLike
 public typealias ReaderLikePreferredBlog = WordPressAPIInternal.ReaderLikePreferredBlog
 public typealias ReaderLiker = WordPressAPIInternal.ReaderLiker
 public typealias ReaderLikesParams = WordPressAPIInternal.ReaderLikesParams
 public typealias ReaderLikesRequestCommentLikesResponse = WordPressAPIInternal.ReaderLikesRequestCommentLikesResponse
 public typealias ReaderLikesRequestExecutor = WordPressAPIInternal.ReaderLikesRequestExecutor
+public typealias ReaderLikesRequestGetCommentLikeStateResponse = WordPressAPIInternal
+    .ReaderLikesRequestGetCommentLikeStateResponse
 public typealias ReaderLikesRequestLikeCommentResponse = WordPressAPIInternal.ReaderLikesRequestLikeCommentResponse
 public typealias ReaderLikesRequestLikePostResponse = WordPressAPIInternal.ReaderLikesRequestLikePostResponse
 public typealias ReaderLikesRequestPostLikesResponse = WordPressAPIInternal.ReaderLikesRequestPostLikesResponse
