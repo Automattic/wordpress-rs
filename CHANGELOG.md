@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `redact_header_value_for_log` (`redactHeaderValueForLog` in Swift and Kotlin): a header's value as it can be printed for debugging. The value of `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-WP-Nonce`, matched without regard to case, becomes `REDACTED`. An `Authorization` or `Proxy-Authorization` value keeps a scheme of `Basic`, `Bearer`, `Digest` or `Negotiate` in front.
 - `redact_json_body_for_log` (`redactJsonBodyForLog` in Swift and Kotlin): a JSON object or array with the value of each secret member, such as `access_token` or `password`, replaced by `"REDACTED"` at any depth. The secret names are those `redact_request_url_for_log` redacts in a query, except `code`. A body that starts with `{` or `[` but doesn't parse, such as a truncated one, becomes its size only, and so does any other body with a `{` followed, after any whitespace, by `"`, such as JSON after a PHP notice. Any other body is returned as it is.
 
+### Fixed
+
+- A media upload file that exists but can't be read is now reported as `MediaFileUnreadable` on both platforms, and `MediaFileNotFound` is reserved for a path with nothing at it. Swift reported every field-construction failure (including permission and sandbox denials) as `MediaFileNotFound`, and Kotlin did the same for a directory or a file without read permission, while the other platform reported `MediaFileUnreadable` for the same input. The rustdoc for both variants now describes this split, which is by what's at the path rather than by when the read failed.
+
 ### Changed
 
 - **Internal:** Disabled Dependabot updates for rusqlite to preserve compatibility with Apple's system SQLite on iOS 18.
