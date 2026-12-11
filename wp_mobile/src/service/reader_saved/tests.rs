@@ -1358,7 +1358,10 @@ async fn the_observer_can_read_the_state_back() {
     executor.push(Step::Respond(200, keys_response(&[])));
     executor.push(Step::Respond(200, write_response(true, post_json(1), 1)));
     executor.push(Step::Respond(200, keys_response(&[post_json(1)])));
-    executor.push(Step::Respond(200, json!({ "posts": [listed_post(1)] })));
+    executor.push(Step::Respond(
+        200,
+        json!({ "posts": [listed_post(1)], "found": 1 }),
+    ));
 
     service.sync().await.unwrap();
     service.save(identity(1)).await.unwrap();
