@@ -103,6 +103,12 @@ public final class WPComApiClient: Sendable {
         internalClient.readerLikes()
     }
 
+    /// The user's notifications: a page of them, their IDs and hashes, or one note, and marking
+    /// them read, unread and seen.
+    public var notifications: NotificationsRequestExecutor {
+        internalClient.notifications()
+    }
+
     /// Creates the account's saved Reader posts service. Prefer it over `readerSaved` for anything a
     /// user sees: a save or unsave shows straight away and survives a relaunch, and one the server
     /// hasn't got yet is sent by a later call.

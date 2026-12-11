@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Reading the user's WordPress.com notifications, through `WpComApiClient::notifications`. `list` returns a page of notes, newest first, and `get` fetches one. `list_hashes` returns only each note's ID and hash, a number that changes when the server rebuilds a note that changed, and `list_ids` only its ID. Comparing hashes lets an app find the notes that changed without downloading them all. A note that can't be parsed is listed in the page's `unparsable_notes` without failing the page. Swift has these as `WPComApiClient.notifications`.
+- Marking WordPress.com notifications read, unread and seen, with `mark_read`, `mark_all_read` and `mark_seen` on the same `notifications`. `mark_read` takes a `NotificationReadChanges`, a `first` change and the `rest`, so a request always has at least one note. `WpComApiClient::me().unseen_notes()` says whether the notifications bell should be lit.
+- **Internal:** `non_empty_list!` declares a list type that always has at least one item, for parameters an empty list would break. It's a record with a required `first` item and the `rest`, so Swift and Kotlin can't build an empty one either.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
