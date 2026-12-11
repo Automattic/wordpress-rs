@@ -26,16 +26,19 @@ steps:
     key: "rust"
     steps:
       - label: ":rust: Build and Test"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Building + Testing"
           make test-rust-lib
           make test-rust-doc
       - label: ":rust: Test `#[derive(WpDerivedRequest)]` Parser"
+        skip: "$SKIP_CORE"
         command: |
           # Once we have integration tests running in CI, we can remove this separate step
           echo "--- :rust: Testing `#[derive(WpDerivedRequest)]` Parser"
           make test-rust-wp-derived-request-parser
       - label: ":rust: Lint"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Running Clippy"
           make lint-rust
@@ -43,12 +46,14 @@ steps:
           echo "--- :rust: Ensuring Code Conforms to rustfmt"
           make fmt-check-rust
       - label: ":rust: Build Docs"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Building Documentation"
           make docs-archive
         artifact_paths:
           - docs.tar.gz
       - label: ":rust: Validate Localization Files"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Validate localization files"
           make validate-localizations
@@ -64,6 +69,7 @@ steps:
     key: "swift"
     steps:
       - label: ":rust: :darwin: Build {{matrix}}"
+        skip: "$SKIP_SWIFT_ARTIFACT"
         key: "apple-build"
         command: .buildkite/build-apple-platform.sh {{matrix}}
         artifact_paths:
@@ -80,6 +86,7 @@ steps:
         agents:
           queue: mac
       - label: ":swift: :darwin: Assemble xcframework"
+        skip: "$SKIP_SWIFT_ARTIFACT"
         key: "xcframework"
         depends_on: "apple-build"
         command: |
@@ -105,6 +112,7 @@ steps:
         agents:
           queue: mac
       - label: ":swift: :package: Publish PR XCFramework"
+        skip: "$SKIP_SWIFT_ARTIFACT"
         command: .buildkite/publish-pr-xcframework.sh
         depends_on: xcframework
         plugins: [$CI_TOOLKIT]
@@ -112,6 +120,7 @@ steps:
           queue: mac
         if: build.pull_request.id != null
       - label: ":swift: :package: Publish trunk XCFramework"
+        skip: "$SKIP_SWIFT_ARTIFACT"
         command: .buildkite/publish-trunk-xcframework.sh
         depends_on: xcframework
         plugins: [$CI_TOOLKIT]
@@ -119,6 +128,7 @@ steps:
           queue: mac
         if: build.branch == "trunk" && build.env("NEW_VERSION") == null
       - label: ":swift: Build Docs"
+        skip: "$SKIP_SWIFT"
         command: |
           .buildkite/download-xcframework.sh
 
@@ -130,18 +140,21 @@ steps:
         artifact_paths:
           - swift-docs.tar.gz
       - label: ":swift: :darwin: Build + Test on Simulators"
+        skip: "$SKIP_SWIFT"
         command: .buildkite/swift-test.sh run_tests
         depends_on: xcframework
         plugins: [$CI_TOOLKIT]
         agents:
           queue: mac
       - label: ":swift: :darwin: Build for Real Devices"
+        skip: "$SKIP_SWIFT"
         command: .buildkite/swift-test.sh build_for_real_device
         depends_on: xcframework
         plugins: [$CI_TOOLKIT]
         agents:
           queue: mac
       - label: ":swift: Lint"
+        skip: "$SKIP_SWIFT"
         command: |
           .buildkite/download-xcframework.sh
           echo "--- :swift: swift-format lint"
@@ -150,6 +163,7 @@ steps:
         agents:
           queue: mac
       - label: ":swift: Validate Package.resolved"
+        skip: "$SKIP_SWIFT"
         command: |
           .buildkite/download-xcframework.sh
           echo "--- :swift: Validate Package.resolved"
@@ -160,6 +174,7 @@ steps:
           queue: mac
 
       - label: ":swift: Example Apps"
+        skip: "$SKIP_SWIFT"
         command: |
           .buildkite/download-xcframework.sh
 
@@ -181,6 +196,7 @@ steps:
     key: "kotlin"
     steps:
       - label: ":kotlin: Detekt"
+        skip: "$SKIP_KOTLIN"
         key: "kotlin-detekt"
         plugins: [$CI_TOOLKIT]
         artifact_paths:
@@ -205,6 +221,7 @@ steps:
         agents:
           queue: android
       - label: ":kotlin: buildSrc Unit Tests"
+        skip: "$SKIP_KOTLIN"
         key: "kotlin-buildsrc-tests"
         plugins:
           - $CI_TOOLKIT
@@ -222,6 +239,7 @@ steps:
         agents:
           queue: android
       - label: ":rust: Build host library"
+        skip: "$SKIP_KOTLIN_ARTIFACT"
         key: "rust-build-host"
         artifact_paths:
           - "target/release/libwp_mobile.so"
@@ -239,6 +257,7 @@ steps:
         agents:
           queue: android
       - label: ":rust: Build Android {{matrix}}"
+        skip: "$SKIP_KOTLIN_ARTIFACT"
         key: "rust-build-android"
         plugins: [$CI_TOOLKIT]
         artifact_paths:
@@ -252,6 +271,7 @@ steps:
         agents:
           queue: android
       - label: ":kotlin: Publish `rs.wordpress.api:kotlin`"
+        skip: "$SKIP_KOTLIN_ARTIFACT"
         key: "publish-wp-api-kotlin"
         plugins: [$CI_TOOLKIT]
         depends_on:
@@ -270,6 +290,7 @@ steps:
         agents:
           queue: android
       - label: ":kotlin: Publish `rs.wordpress.api:android`"
+        skip: "$SKIP_KOTLIN_ARTIFACT"
         key: "publish-wp-api-android"
         plugins: [$CI_TOOLKIT]
         depends_on:
@@ -290,6 +311,7 @@ steps:
           queue: android
 
       - label: ":android: Build Example App"
+        skip: "$SKIP_KOTLIN"
         plugins: [$CI_TOOLKIT]
         depends_on:
           - "publish-wp-api-android"
@@ -310,6 +332,7 @@ steps:
     key: "e2e"
     steps:
       - label: ":wordpress: :rust: WordPress {{matrix}}"
+        skip: "$SKIP_CORE"
         command: |
           # Give read/write permissions to `./` for all users
           chmod -R a+rw ./
@@ -324,11 +347,13 @@ steps:
         matrix: *wordpress_version_matrix
 
       - label: ":wordpress: :rust: WordPress.org API"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Testing"
           make test-rust-integration-wordpress-org-api
 
       - label: ":wordpress: :rust: Remote Login Discovery (flaky)"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Running external login-discovery tests (ignored in the main suite)"
           make test-rust-integration-remote-login
@@ -337,6 +362,7 @@ steps:
         soft_fail: true
 
       - label: ":wordpress: :kotlin: WordPress {{matrix}}"
+        skip: "$SKIP_KOTLIN"
         command: ".buildkite/commands/run-kotlin-integration-tests.sh"
         env:
           WORDPRESS_VERSION: "{{matrix}}"
@@ -350,6 +376,7 @@ steps:
           - "native/kotlin/api/kotlin/build/test-results/integrationTest/*.xml"
 
       - label: ":wordpress: :swift: WordPress {{matrix}}"
+        skip: "$SKIP_SWIFT"
         command: ".buildkite/commands/run-swift-tests-linux.sh"
         env:
           WORDPRESS_VERSION: "{{matrix}}"
@@ -359,6 +386,7 @@ steps:
       # compiled on macOS. The macOS VMs can't run Docker, so it installs the test server straight
       # into the VM.
       - label: ":wordpress: :swift: :darwin: WordPress {{matrix}}"
+        skip: "$SKIP_SWIFT"
         command: ".buildkite/commands/run-swift-integration-tests-native.sh"
         depends_on: xcframework
         env:
@@ -370,6 +398,7 @@ steps:
           queue: mac
 
       - label: ":wordpress: WordPress.com e2e Tests"
+        skip: "$SKIP_CORE"
         command: |
           echo "--- :rust: Installing Rust"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -v -y
