@@ -15,7 +15,8 @@ use wp_derive_request_builder::WpDerivedRequest;
 
 #[derive(WpDerivedRequest)]
 enum NotificationsRequest {
-    // A page of the user's notes, newest first, with everything in each note.
+    // A page of the user's notes, newest first, with each note's fields, and its body and note
+    // context when the params ask for them.
     #[get(url = "/notifications", params = &NotificationsParams, output = NotificationsResponse)]
     List,
     // A page of the user's notes as IDs and hashes, to find the ones that changed.

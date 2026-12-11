@@ -92,7 +92,8 @@ notification_kind! {
     /// What a notification is about. Every type without a case here is `Other`, with the name
     /// the API sent.
     NotificationType {
-        /// A comment on one of the user's posts, or a reply to one of their comments.
+        /// A comment: one on a post, a reply to a comment, a mention in a comment, a product
+        /// review or a pingback.
         Comment => "comment",
         /// Someone liked the user's comment.
         CommentLike => "comment_like",
@@ -100,7 +101,7 @@ notification_kind! {
         Like => "like",
         /// Someone followed the user's site.
         Follow => "follow",
-        /// Someone mentioned the user, or a term the user watches.
+        /// A post that mentions the user, or a term the user watches.
         Automattcher => "automattcher",
         /// A site the user follows published a post.
         NewPost => "new_post",
@@ -124,9 +125,9 @@ impl AsQueryValue for NotificationType {
 }
 
 notification_kind! {
-    /// What a body block shows. Most blocks have no type, and are text.
+    /// What a body block shows. Most blocks have no type.
     NotificationBlockKind {
-        /// A person, such as who commented or liked.
+        /// A person or a site, such as who commented, or the site a pingback came from.
         User => "user",
         /// A comment, which the actions in the block act on.
         Comment => "comment",
@@ -140,25 +141,25 @@ notification_kind! {
     ///
     /// Many ranges are named after HTML elements and mark up the text the way that element
     /// would. Elements that only group text, such as `p`, `div` and `span`, have no case and are
-    /// `Other`. The text usually already has a line break wherever one of them would start a new
-    /// line.
+    /// `Other`. The text has a line break after each `p` but the last.
     NotificationRangeKind {
-        /// A person. The range's `id` is their user ID, and its `site_id` their site.
+        /// A person. When they have a WordPress.com account, the range's `id` is their user ID,
+        /// and its `site_id` their site.
         User => "user",
-        /// A post. The range's `id` is the post's ID, and its `site_id` the post's site.
+        /// A post. When the range names one, its `id` is the post's ID, and its `site_id` the
+        /// post's site.
         Post => "post",
-        /// A page, with the same IDs as a post.
         Page => "page",
         /// A site. The range's `id` is the site's ID.
         Site => "site",
         /// A comment. The range's `id` is the comment's ID, and its `post_id` and `site_id`
         /// the post and site it's on.
         Comment => "comment",
-        /// A link to the site's stats.
+        /// A link into the site's dashboard, usually its stats.
         Stat => "stat",
         /// A link to a security scan's results.
         Scan => "scan",
-        /// Quoted text, such as the comment being replied to.
+        /// Quoted text.
         Blockquote => "blockquote",
         Follow => "follow",
         /// An icon from the Noticons font, whose character is the range's `value`.
@@ -201,9 +202,8 @@ notification_kind! {
         HorizontalRule => "hr",
         /// A button that opens the range's `url`.
         Button => "button",
-        /// A link whose clicks the web panel records under the range's `context`.
+        /// A link with a `context`, which the server sends for tracking clicks on it.
         Tracks => "tracks",
-        /// A link to a backup that's ready to download.
         RewindDownloadReady => "rewind_download_ready",
     }
 }
@@ -212,7 +212,7 @@ notification_kind! {
     /// What a medium in a block is.
     NotificationMediaKind {
         Image => "image",
-        /// An achievement's badge.
+        /// An image shown as a badge, such as an achievement's.
         Badge => "badge",
     }
 }
@@ -246,7 +246,8 @@ pub struct WpComNotification {
     pub id: NotificationId,
     #[serde(rename = "type")]
     pub note_type: NotificationType,
-    /// A finer type within some types, such as what kind of thing a review is about.
+    /// A finer type within some types, such as `store_review` on a comment that's a product
+    /// review.
     #[serde(default)]
     #[uniffi(default = None)]
     pub subtype: Option<String>,
@@ -263,17 +264,19 @@ pub struct WpComNotification {
     pub icon: String,
     /// A character in the Noticons font that shows the note's type. Empty when it has none.
     pub noticon: String,
-    /// A short title for the note's type, such as "Comment".
+    /// A short title, such as "Comment" or "3 Likes".
     #[serde(default)]
     #[uniffi(default = None)]
     pub title: Option<String>,
     /// Where the note leads, such as the comment's address. Empty when it has none.
     pub url: String,
-    /// Changes when anything in the note changes, including that it was read.
+    /// Changes when the server builds the whole note again and something in it changed,
+    /// including whether it was read.
     ///
     /// The server keeps one hash per note for every client of the account, and stores it when
-    /// it builds the whole note. Building it with or without the note context, or in another
-    /// language, gives it a new hash.
+    /// it builds the whole note with its body. Building it with or without the note context can
+    /// give it a new hash. A request in a different language from the account's previous request,
+    /// from any client, gives new hashes to the notes it matches, up to 200.
     pub note_hash: u64,
     /// What the note says, in a line or two.
     #[serde(deserialize_with = "de::list_or_empty_object")]
@@ -315,7 +318,7 @@ pub struct NotificationBlock {
     #[serde(default)]
     #[uniffi(default = [])]
     pub media: Vec<NotificationMedia>,
-    /// `None` for a block of text.
+    /// `None` for most blocks, such as a block of text.
     #[serde(rename = "type", default)]
     #[uniffi(default = None)]
     pub kind: Option<NotificationBlockKind>,
@@ -326,7 +329,7 @@ pub struct NotificationBlock {
     #[serde(default)]
     #[uniffi(default = None)]
     pub meta: Option<NotificationBlockMeta>,
-    /// How deep a comment is in its thread: 0 for a comment on the post, 1 for a reply.
+    /// 0 for a comment on the post, and 1 for a reply to a comment, however deep in its thread.
     #[serde(default)]
     #[uniffi(default = None)]
     pub nest_level: Option<u32>,
@@ -365,18 +368,21 @@ pub struct NotificationRange {
     #[serde(default)]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// What the API calls the range's ID, as text. For a person, site, post, page or comment
-    /// range, it's that thing's ID. For other ranges it changes from one request to the next, and means
-    /// nothing outside the response. Don't keep it, and don't compare notes by it.
+    /// What the API calls the range's ID, as text. For a person, site, post or comment range
+    /// that names one, it's that thing's ID, and a link can carry an ID from its HTML. Otherwise
+    /// it's a number the server counts up while it builds the response, which means nothing
+    /// outside the response. Don't keep it, and don't compare notes by it.
     #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub id: Option<String>,
-    /// The `id` of the range this one is inside, in the same response. Like `id`, it means
-    /// nothing outside the response.
+    /// The number the server gave the element this range is inside, in the same block. It can
+    /// match no range there: a range that names a person, post, comment or site, or a link with
+    /// an ID of its own, is sent with that ID instead. It means nothing outside the response.
     #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub parent: Option<String>,
-    /// The site a site, post or comment range is on.
+    /// The site the range refers to or is on, such as a person's own site. Some links have one
+    /// too.
     #[serde(default)]
     #[uniffi(default = None)]
     pub site_id: Option<WpComSiteId>,
@@ -396,8 +402,8 @@ pub struct NotificationRange {
     #[serde(default)]
     #[uniffi(default = None)]
     pub style: Option<String>,
-    /// The name the web panel records a click on a [`NotificationRangeKind::Tracks`] or
-    /// [`NotificationRangeKind::Button`] range under.
+    /// A name the server sends with some links, such as a [`NotificationRangeKind::Tracks`]
+    /// range, for tracking clicks on them.
     #[serde(default)]
     #[uniffi(default = None)]
     pub context: Option<String>,
@@ -468,7 +474,7 @@ pub struct NotificationBlockMeta {
     #[serde(default)]
     #[uniffi(default = None)]
     pub titles: Option<NotificationTitles>,
-    /// Whether the apps show the block as a button.
+    /// Whether a mobile app should show the block's link as a button.
     #[serde(default)]
     #[uniffi(default = None)]
     pub is_mobile_button: Option<bool>,
@@ -478,7 +484,8 @@ pub struct NotificationBlockMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationTitles {
     /// The site's name, or its address when it has no name. For a recommended site, why it's
-    /// recommended, such as "3 of your readers follow this".
+    /// recommended, such as "3 of your readers follow this". For a pingback, the linking site's
+    /// name as the pingback gave it, which can be empty.
     pub home: String,
     #[serde(default)]
     #[uniffi(default = None)]
@@ -528,7 +535,7 @@ pub struct NotificationLinks {
     pub parent_comment: Option<String>,
     #[uniffi(default = None)]
     pub reply_comment: Option<String>,
-    /// The site's home page.
+    /// A web address for what the block shows, such as a person's website.
     #[uniffi(default = None)]
     pub home: Option<String>,
     /// Other addresses some types send, by the API's name for them.
@@ -670,8 +677,8 @@ impl AsQueryValue for NotificationsSource {
 /// A page of whole notes with fewer notes than asked for, or none, doesn't mean there are no
 /// older ones. The API picks the notes first, then leaves out the ones it can't show: notes on a
 /// site the user can no longer read, notes of a type the user turned off, and notes it fails to
-/// build. A list of IDs or hashes doesn't leave any out, so one with fewer than asked for is the
-/// last page.
+/// build. A list of IDs or hashes doesn't leave any out, so with `number` at 200 or less, one
+/// with fewer than asked for is the last page.
 #[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsQuery {
     /// How many notes to return: 200 at most. The API returns 9 without it.
@@ -699,7 +706,9 @@ pub struct NotificationsQuery {
     #[uniffi(default = false)]
     pub read: bool,
     /// The language to write the notes in, instead of the client's. A request in a different
-    /// language from the one before it gives new hashes to the notes it lists.
+    /// language from the account's previous request, from any client, gives new hashes to the
+    /// notes it matches. Without one, the API uses the client's language, or the account's when
+    /// the client has none.
     #[uniffi(default = None)]
     pub locale: Option<WPComLanguage>,
     #[uniffi(default = None)]
@@ -732,7 +741,7 @@ impl AppendUrlQueryPairs for NotificationsQuery {
 pub struct NotificationsParams {
     pub query: NotificationsQuery,
     /// Send each note's header and body. Leave it off when the subject is enough, such as for a
-    /// list: the page is much smaller.
+    /// list: the page is smaller.
     #[uniffi(default = true)]
     pub include_body: bool,
     /// Send the note context in each note's [`WpComNotification::meta`]: who it's from, and a
@@ -871,7 +880,7 @@ pub struct NotificationHashesResponse {
 pub struct NotificationHash {
     pub id: NotificationId,
     /// See [`WpComNotification::note_hash`]. A note whose hash the server doesn't have gets a
-    /// new one on every request, so it always looks changed.
+    /// new one on every request, so it looks changed until the server stores one.
     pub note_hash: u64,
 }
 

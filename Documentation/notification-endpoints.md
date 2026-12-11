@@ -33,15 +33,15 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **Note context:** a summary of who a note is from and the post, site and comment it's about, in the note's `meta`: `actor`, `actor_count`, `summary`, `heading`, `post`, `site` and `parent_comment`. The API sends it only when `include_context` asks for it.
 - **Seen time:** the time of the newest note the user has seen, which the server keeps for the account. Responses send it as `last_seen_time`.
 - **The bell:** the notifications icon. It's lit while a note is newer than the seen time.
-- **Hash:** a number the server keeps for each note, which changes when the note changes. Comparing hashes shows which notes changed.
+- **Hash:** a number the server keeps for each note. It changes when the server builds the whole note again and something in it changed. Comparing hashes shows which notes changed.
 
 ## Traps
 
-- **A short page of whole notes is not the end.** The API picks the newest notes first, then leaves out the ones it can't show: notes on a site the user can no longer read, notes of a type the user turned off, and notes it fails to build. So a page from `list` can have fewer notes than asked for, or none, while older notes exist. `list_ids` and `list_hashes` don't leave any out, so a page from either with fewer notes than asked for is the last.
+- **A short page of whole notes is not the end.** The API picks the newest notes first, then leaves out the ones it can't show: notes on a site the user can no longer read, notes of a type the user turned off, and notes it fails to build. So a page from `list` can have fewer notes than asked for, or none, while older notes exist. `list_ids` and `list_hashes` don't leave any out, so with `number` at 200 or less, a page from either with fewer notes than asked for is the last.
 - **Fetch a note by an ID from `list`.** `list_ids` and `list_hashes` also list the notes `list` leaves out, and fetching one of those returns no note.
-- **To page back, send the oldest dated note's time as `before`.** `before` includes its second, so that note comes back at the top of the next page. A note with no date has a time at the very start of 1970, and can be anywhere on a page.
-- **A hash changes with how the note was built.** The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context gives it a new hash. So fetch notes the same way every time.
-- **Send one fixed language.** A request in a different `locale` from the one before it gives a new hash to every note it lists, so send the same `locale` on every request.
+- **To page back, send the oldest dated note's time as `before`.** `before` includes its second, so that note comes back at the top of the next page. A note with no date has a time at the very start of 1970, so it comes last.
+- **A hash changes with how the note was built.** The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context can give it a new hash. So fetch notes the same way every time.
+- **Send one fixed language.** A request in a different language from the account's previous request, from any client, gives a new hash to every note it matches, up to 200. Without a `locale`, the API uses the client's language, or the account's when the client has none. So send the same language on every request.
 - **A note that doesn't exist is an empty success.** Fetching a note that doesn't exist, or that the user can't see, returns a page with no notes, not an error. A note that can't be parsed also leaves `notes` empty, and is listed in `unparsable_notes`.
 - **Positions count UTF-16 units.** A range's or medium's `indices` count UTF-16 units, as a Kotlin `String` and an `NSString` do. Ranges can nest, overlap and cover no text, and some end past their text.
 - **A note that can't be parsed doesn't fail its page.** It's listed in the page's `unparsable_notes`, with its ID and type when those could be parsed.
@@ -74,9 +74,9 @@ Parameters the library sends in the query, from `NotificationsQuery`:
 
 The query also has `fields`, which says what to send of each note. `list_hashes` and `list_ids` send the fixed value in the table. For `list`, `NotificationsParams` builds it:
 
-- `include_body` adds `header,body`. Without them a page is much smaller.
-- `include_context` adds `note_context`. It isn't a field, and turns on the note context in each note's `meta`.
-- `note_hash` is always added. The API sends a note's hash only when it's asked for.
+- `include_body` adds `header,body`. Without them a page is smaller.
+- `include_context` adds `note_context`. It isn't a field. It turns on the note context, which notes of some types carry in `meta`.
+- `note_hash` is always added. When a request sends `fields`, the API sends a note's hash only if `fields` lists it.
 
 What comes back: the notes, the notes that couldn't be parsed, and `last_seen_time`. The API sends that time as seconds since 1970, as a number or as text.
 

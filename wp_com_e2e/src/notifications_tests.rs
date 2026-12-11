@@ -100,7 +100,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                     if ids.len() != page.notes.len() {
                         return Err("A note is on the page twice".into());
                     }
-                    // Newest first. A note without a date can be anywhere.
+                    // Newest first, compared among the dated notes only.
                     let dated: Vec<_> = page
                         .notes
                         .iter()
@@ -250,7 +250,7 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // Far beyond the IDs the API hands out.
+                    // An ID the account's notes are very unlikely to have.
                     let id = NotificationId(999_999_999_999_999);
                     let page = ctx
                         .client
@@ -363,9 +363,10 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             let ctx = Arc::clone(&ctx);
             move || {
                 ctx.runtime.block_on(async {
-                    // The API matches a type against a name it keeps for each note. Only these
-                    // types match the names of their own notes; others can miss them, and any can
-                    // bring other types' notes, such as `like` bringing `comment_like` notes.
+                    // The API matches a type against a name it keeps for each note. These types
+                    // match the names of their own notes. Some types miss their own notes, such
+                    // as `activitypub_followed_note`, and some bring other types' notes, such as
+                    // `like` bringing `comment_like` notes.
                     let matched_by_name = [
                         NotificationType::Like,
                         NotificationType::CommentLike,
