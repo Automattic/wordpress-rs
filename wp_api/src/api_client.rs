@@ -7,6 +7,7 @@ use crate::{
         RequestExecutor,
         endpoint::{
             ApiUrlResolver,
+            abilities_endpoint::{AbilitiesRequestBuilder, AbilitiesRequestExecutor},
             api_root_endpoint::{ApiRootRequestBuilder, ApiRootRequestExecutor},
             application_passwords_endpoint::{
                 ApplicationPasswordsRequestBuilder, ApplicationPasswordsRequestExecutor,
@@ -89,6 +90,7 @@ use crate::{
 use std::sync::Arc;
 
 pub struct WpApiRequestBuilder {
+    abilities: Arc<AbilitiesRequestBuilder>,
     api_root: Arc<ApiRootRequestBuilder>,
     application_passwords: Arc<ApplicationPasswordsRequestBuilder>,
     block_directory: Arc<BlockDirectoryRequestBuilder>,
@@ -147,6 +149,7 @@ impl WpApiRequestBuilder {
             api_url_resolver,
             auth_provider,
             language_provider;
+            abilities,
             api_root,
             application_passwords,
             block_directory,
@@ -212,6 +215,7 @@ impl UniffiWpApiClient {
 }
 
 pub struct WpApiClient {
+    abilities: Arc<AbilitiesRequestExecutor>,
     api_root: Arc<ApiRootRequestExecutor>,
     application_passwords: Arc<ApplicationPasswordsRequestExecutor>,
     block_directory: Arc<BlockDirectoryRequestExecutor>,
@@ -264,6 +268,7 @@ impl WpApiClient {
         api_client_generate_api_client!(
             api_url_resolver,
             delegate;
+            abilities,
             api_root,
             application_passwords,
             block_directory,
@@ -330,6 +335,7 @@ pub trait IsWpApiClientDelegate {
     fn get_delegate(&self) -> &WpApiClientDelegate;
 }
 
+api_client_generate_endpoint_impl!(WpApi, abilities);
 api_client_generate_endpoint_impl!(WpApi, api_root);
 api_client_generate_endpoint_impl!(WpApi, application_passwords);
 api_client_generate_endpoint_impl!(WpApi, block_directory);

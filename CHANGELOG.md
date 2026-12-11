@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The WordPress [Abilities API](https://developer.wordpress.org/rest-api/reference/abilities/)'s run route, through `WpApiClient::abilities`, with `run_get_site_info` for the `core/get-site-info` ability. `AbilityGetSiteInfoResponse.version` is the WordPress version a self-hosted site runs — the one piece of site information the REST API publishes nowhere else, so that reading it no longer needs `wp.getOptions` over XML-RPC. Every field of the response is optional, because `AbilityGetSiteInfoParams.fields` narrows what the ability returns; an empty list returns all of them (`name`, `description`, `url`, `wpurl`, `admin_email`, `charset`, `language` and `version`). The ability requires `manage_options` and answers `rest_ability_cannot_execute` otherwise, 401 without credentials and 403 with a non-administrator's. It arrived in WordPress 6.9, which is also when `wp-abilities/v1` joined the REST API root's `namespaces`, so `WpApiDetails::has_namespace` already says whether to ask; an older site answers `rest_no_route` instead. The namespace is not a guarantee either, since a plugin can unregister a core ability and the standalone Abilities API feature plugin can register the namespace on an older core — both answer `rest_ability_not_found`. New error codes: `AbilityCannotExecute`, `AbilityInvalidInput`, `AbilityInvalidMethod`, `AbilityNotFound` and `NoRoute`.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
