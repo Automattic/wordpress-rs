@@ -18,7 +18,7 @@
 
 use crate::{
     impl_as_query_value_from_to_string,
-    url_query::{AppendUrlQueryPairs, AsQueryValue, QueryPairs},
+    url_query::{AppendUrlQueryPairs, QueryPairs, QueryPairsExtension},
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,23 +30,20 @@ pub struct AbilityGetSiteInfoParams {
     /// This is the ability's own input, not the REST API's `_fields`: the run
     /// route is registered with `data_processing => false`, so the response is
     /// the ability's raw output and the REST API's field filtering never sees
-    /// it.
+    /// it. Asking for a name the site's ability doesn't define answers
+    /// [`crate::api_error::WpErrorCode::AbilityInvalidInput`].
     #[uniffi(default = [])]
     pub fields: Vec<AbilityGetSiteInfoField>,
 }
 
 impl AppendUrlQueryPairs for AbilityGetSiteInfoParams {
     fn append_query_pairs(&self, query_pairs_mut: &mut QueryPairs) {
-        // Not `append_vec_query_value_pair`: that joins a list into one
-        // comma-separated pair, and the ability's input schema wants a JSON
-        // array. The run route reads its `input` from the query string on GET,
-        // and PHP reads a repeated `input[fields][]=version&input[fields][]=url`
-        // as `input => ['fields' => ['version', 'url']]`, which is that array.
-        // Sending no pair at all leaves `input` unset, which the ability reads
-        // as "every field".
-        self.fields.iter().for_each(|field| {
-            query_pairs_mut.append_pair("input[fields][]", field.as_query_value().as_ref());
-        });
+        // The run route reads its `input` from the query string on a GET, and
+        // the ability's input schema declares `fields` as an array — so this is
+        // the PHP-array form rather than a comma-separated pair. Sending no
+        // pair at all leaves `input` unset, which the ability reads as "every
+        // field".
+        query_pairs_mut.append_php_array_query_value_pairs("input[fields]", &self.fields);
     }
 }
 
@@ -60,12 +57,12 @@ impl AppendUrlQueryPairs for AbilityGetSiteInfoParams {
     Eq,
     PartialOrd,
     Ord,
-    Hash,
     Serialize,
     Deserialize,
     uniffi::Enum,
     strum_macros::EnumString,
     strum_macros::Display,
+    strum_macros::EnumIter,
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
@@ -115,8 +112,9 @@ pub struct AbilityGetSiteInfoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit_test_common::assert_expected_query_pairs;
+    use crate::{unit_test_common::assert_expected_query_pairs, url_query::AsQueryValue};
     use rstest::*;
+    use strum::IntoEnumIterator;
 
     #[rstest]
     #[case(AbilityGetSiteInfoParams::default(), "")]
@@ -243,16 +241,10 @@ mod tests {
         assert_eq!(field.as_query_value().as_ref(), expected);
     }
 
+    /// Every field, in declaration order. Derived from the enum so that a field
+    /// added later lands in the `all_fields` case above rather than leaving it
+    /// quietly asserting on a subset.
     fn all_fields() -> Vec<AbilityGetSiteInfoField> {
-        vec![
-            AbilityGetSiteInfoField::Name,
-            AbilityGetSiteInfoField::Description,
-            AbilityGetSiteInfoField::Url,
-            AbilityGetSiteInfoField::Wpurl,
-            AbilityGetSiteInfoField::AdminEmail,
-            AbilityGetSiteInfoField::Charset,
-            AbilityGetSiteInfoField::Language,
-            AbilityGetSiteInfoField::Version,
-        ]
+        AbilityGetSiteInfoField::iter().collect()
     }
 }

@@ -351,9 +351,13 @@ pub enum WpErrorCode {
     MenuExists,
     #[serde(rename = "rest_menu_location_invalid")]
     MenuLocationInvalid,
-    /// No route matched the request. The Abilities API's run route answers with
-    /// this on WordPress before 6.9, which doesn't have the `wp-abilities/v1`
-    /// namespace at all.
+    /// No route matched the request — WordPress's generic answer for any route
+    /// it doesn't have registered.
+    ///
+    /// Notably, it is what the Abilities API's run route answers on WordPress
+    /// before 6.9, which has no `wp-abilities/v1` namespace at all. Don't read
+    /// it as "the site is older than 6.9" on its own, though: any unregistered
+    /// route on any version answers the same way.
     #[serde(rename = "rest_no_route")]
     NoRoute,
     #[serde(rename = "rest_no_search_term_defined")]
@@ -423,6 +427,32 @@ pub enum WpErrorCode {
     // ------------------------------------------------------------------------------------
     // Untested, because we are unable to create the necessary conditions for them
     // ------------------------------------------------------------------------------------
+    /// The caller may not run this ability: it lacks the ability's
+    /// `required_capabilities`, such as `manage_options` for
+    /// `core/get-site-info`. The status is 401 when the request carried no
+    /// credentials and 403 when it did.
+    ///
+    /// Accepted alongside [`Self::NoRoute`] by the abilities integration tests,
+    /// since the Abilities API arrived in WordPress 6.9 and the test server
+    /// runs the version in `.buildkite/pipeline.yml`'s matrix.
+    #[serde(rename = "rest_ability_cannot_execute")]
+    AbilityCannotExecute,
+    /// The input doesn't match the ability's input schema, such as a `fields`
+    /// entry the site's ability doesn't define. Note that core raises this one
+    /// without the `rest_` prefix.
+    #[serde(rename = "ability_invalid_input")]
+    AbilityInvalidInput,
+    /// The HTTP method doesn't match the ability's annotations: a `readonly`
+    /// ability takes a GET, a `destructive` and `idempotent` one a PUT or a
+    /// DELETE, and any other a POST.
+    #[serde(rename = "rest_ability_invalid_method")]
+    AbilityInvalidMethod,
+    /// No such ability is registered, or it isn't exposed over REST. A plugin
+    /// can unregister a core ability, and the standalone Abilities API feature
+    /// plugin registers the namespace on an older core with no core abilities
+    /// behind it.
+    #[serde(rename = "rest_ability_not_found")]
+    AbilityNotFound,
     #[serde(rename = "application_passwords_disabled")]
     ApplicationPasswordsDisabled,
     #[serde(rename = "application_passwords_disabled_for_user")]
@@ -501,33 +531,6 @@ pub enum WpErrorCode {
     UnknownAttachment,
     #[serde(rename = "rest_unknown_image_file_type")]
     UnknownImageFileType,
-    // ------------------------------------------------------------------------------------
-    // Untested, because the Abilities API arrived in WordPress 6.9 and the integration test
-    // server runs 6.8.1, where the run route doesn't exist and answers `rest_no_route`
-    // instead. The integration tests accept either code for that reason.
-    // ------------------------------------------------------------------------------------
-    /// The caller may not run this ability: it lacks the ability's
-    /// `required_capabilities`, such as `manage_options` for
-    /// `core/get-site-info`. The status is 401 when the request carried no
-    /// credentials and 403 when it did.
-    #[serde(rename = "rest_ability_cannot_execute")]
-    AbilityCannotExecute,
-    /// The input doesn't match the ability's input schema, such as a `fields`
-    /// entry the site's ability doesn't define. Note that core raises this one
-    /// without the `rest_` prefix.
-    #[serde(rename = "ability_invalid_input")]
-    AbilityInvalidInput,
-    /// The HTTP method doesn't match the ability's annotations: a `readonly`
-    /// ability takes a GET, a `destructive` and `idempotent` one a PUT or a
-    /// DELETE, and any other a POST.
-    #[serde(rename = "rest_ability_invalid_method")]
-    AbilityInvalidMethod,
-    /// No such ability is registered, or it isn't exposed over REST. A plugin
-    /// can unregister a core ability, and the standalone Abilities API feature
-    /// plugin registers the namespace on an older core with no core abilities
-    /// behind it.
-    #[serde(rename = "rest_ability_not_found")]
-    AbilityNotFound,
     // ------------------------------------------------------------------------------------
     // Untested, because we believe these errors require multisite
     // ------------------------------------------------------------------------------------

@@ -33,7 +33,8 @@ class AbilitiesEndpointTest {
 
         if (hasAbilitiesNamespace()) {
             val siteInfo = result.assertSuccessAndRetrieveData().data
-            assertTrue(assertNotNull(siteInfo.version).isNotEmpty())
+            val version = assertNotNull(siteInfo.version)
+            assertTrue(version.isNotEmpty())
             // The ability returns only the fields the request asked for.
             assertNull(siteInfo.name)
         } else {
