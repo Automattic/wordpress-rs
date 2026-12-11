@@ -1,0 +1,10 @@
+{
+    "name": "My WordPress Site",
+    "description": "Just another WordPress site",
+    "url": "https://example.com",
+    "wpurl": "https://example.com/wp",
+    "admin_email": "admin@example.com",
+    "charset": "UTF-8",
+    "language": "en-US",
+    "version": "7.2"
+}
