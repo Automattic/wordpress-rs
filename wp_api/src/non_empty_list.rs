@@ -44,7 +44,9 @@ macro_rules! non_empty_list {
         impl ::core::convert::TryFrom<::std::vec::Vec<$item>> for $name {
             type Error = $crate::non_empty_list::EmptyListError;
 
-            fn try_from(items: ::std::vec::Vec<$item>) -> ::core::result::Result<Self, Self::Error> {
+            fn try_from(
+                items: ::std::vec::Vec<$item>,
+            ) -> ::core::result::Result<Self, Self::Error> {
                 let mut items = items.into_iter();
                 let first = items.next().ok_or($crate::non_empty_list::EmptyListError)?;
                 Ok(Self {

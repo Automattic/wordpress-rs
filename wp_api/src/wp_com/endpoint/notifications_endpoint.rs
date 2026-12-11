@@ -35,8 +35,8 @@ enum NotificationsRequest {
     // `time` and `source`, and a `time` in the address.
     #[post(url = "/notifications/read/all", params = &NotificationsReadAllParams, output = NotificationsReadAllResponse)]
     MarkAllRead,
-    // Sets the seen time to the time sent, the newest note the user has seen. The bell goes off once no note is
-    // newer than that time.
+    // Records the seen time: the time sent, which should be the newest note the user has seen.
+    // The bell goes off once no note is newer than the seen time.
     #[post(url = "/notifications/seen", params = &NotificationsSeenParams, output = NotificationsSeenResponse)]
     MarkSeen,
 }

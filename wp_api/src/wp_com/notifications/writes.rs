@@ -27,9 +27,9 @@ pub struct NotificationReadChange {
 crate::non_empty_list!(
     /// The notes to mark read or unread: at least one.
     ///
-    /// The API can't take none. Given no notes, it marks nothing, and answers with up to 40 of
-    /// the account's newest unread notes in [`NotificationsReadResponse::updated`], none of them
-    /// from the request.
+    /// An empty request goes wrong without an error. Given no notes, the API marks nothing, and
+    /// answers with up to 40 of the account's newest unread notes in
+    /// [`NotificationsReadResponse::updated`], as if they came from the request.
     NotificationReadChanges,
     NotificationReadChange
 );
@@ -119,9 +119,8 @@ pub struct NotificationsSeenParams {
     /// The time of the newest note the user has seen. Sent as seconds since 1970.
     ///
     /// The server keeps the later of its seen time and this one, so an earlier time leaves it as
-    /// it is. The exception is a seen time the server has that's after now, which any time
-    /// replaces. The answer is a success either way, so read its `last_seen_time`. A time after
-    /// now counts as now.
+    /// it is. If the server's seen time is after now, any time replaces it. The answer is a
+    /// success either way, so read its `last_seen_time`. A time after now counts as now.
     pub time: WpGmtDateTime,
     #[uniffi(default = None)]
     pub source: Option<NotificationsSource>,
