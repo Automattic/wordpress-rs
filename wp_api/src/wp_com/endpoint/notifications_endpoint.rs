@@ -15,7 +15,7 @@ use wp_derive_request_builder::WpDerivedRequest;
 
 #[derive(WpDerivedRequest)]
 enum NotificationsRequest {
-    // A page of the user's notes, newest first, whole.
+    // A page of the user's notes, newest first, with everything in each note.
     #[get(url = "/notifications", params = &NotificationsParams, output = NotificationsResponse)]
     List,
     // A page of the user's notes as IDs and hashes, to find the ones that changed.
@@ -42,8 +42,8 @@ enum NotificationsRequest {
 
 impl DerivedRequest for NotificationsRequest {
     fn additional_query_pairs(&self) -> Vec<(&str, String)> {
-        // Whole notes name their fields in their params, which say whether to send the body
-        // and the note context.
+        // The lists of hashes and IDs send fixed `fields`. `List` and `Get` send none here: their
+        // params build `fields` from `include_body` and `include_context`.
         match self {
             NotificationsRequest::ListHashes => vec![("fields", NOTE_HASH_FIELDS.to_string())],
             NotificationsRequest::ListIds => vec![("fields", NOTE_ID_FIELDS.to_string())],
@@ -178,7 +178,7 @@ mod tests {
     /// Every parameter of a write goes in the body. Only the client's language is in the
     /// address.
     #[rstest]
-    fn writes(
+    fn writes_send_only_the_language_in_the_address(
         endpoint: NotificationsRequestEndpoint,
         fixture_wp_com_api_url_resolver: Arc<dyn ApiUrlResolver>,
     ) {

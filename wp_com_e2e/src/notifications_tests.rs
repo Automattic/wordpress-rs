@@ -1,9 +1,14 @@
 //! The user's notifications, read only: nothing here marks a note read or seen.
 //!
 //! CI runs these with an account that may have few notes or none, while new ones can arrive
-//! between two requests. So each trial checks only what the API promises of one answer, and a
-//! trial that needs a note and finds none passes and says so. No trial prints anything from a
-//! note but its type. No request sends a `locale`, which would give the notes it lists new hashes.
+//! between two requests. So each trial checks only what the API promises, never what the account
+//! holds, and a trial that needs a note and finds none passes and says so.
+//!
+//! The notes are a real account's, so no trial prints anything from a note but its type.
+//!
+//! The server stores a note's hash when it builds the note with its body, and the hash changes
+//! with how it was built. So every trial that gets notes back with their bodies also asks for the
+//! note context, and no request sends a `locale`: the trials build each note one way.
 
 use libtest_mimic::{Failed, Trial};
 use std::collections::{BTreeMap, HashSet};
@@ -36,7 +41,8 @@ fn note_type(note: &WpComNotification) -> &str {
     note.note_type.as_str()
 }
 
-/// A note at the very start of 1970, which is how the API sends a note with no date.
+/// A note within the first day of 1970: the API sends a note with no date at the very start of
+/// 1970.
 fn undated(note: &WpComNotification) -> bool {
     note.timestamp.0.timestamp() < 86_400
 }

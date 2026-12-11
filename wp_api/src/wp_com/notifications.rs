@@ -12,6 +12,10 @@
 //! A note that can't be parsed doesn't fail its page: it's listed in the page's
 //! `unparsable_notes`.
 //!
+//! The server keeps a seen time for the account: the time of the newest note the user has seen.
+//! The notifications bell, the icon that shows there are new notes, is lit while a note is newer
+//! than the seen time. Each page of notes comes with it as `last_seen_time`.
+//!
 //! Every request needs a token.
 
 use crate::{
@@ -135,9 +139,9 @@ notification_kind! {
     /// What a range of a block's text is.
     ///
     /// Many ranges are named after HTML elements and mark up the text the way that element
-    /// would. Those that change how the text looks have a case. Those that only give it
-    /// structure, such as `p`, `div` and `span`, are `Other`. The text usually already breaks its
-    /// lines where they do.
+    /// would. Elements that only group text, such as `p`, `div` and `span`, have no case and are
+    /// `Other`. The text usually already has a line break wherever one of them would start a new
+    /// line.
     NotificationRangeKind {
         /// A person. The range's `id` is their user ID, and its `site_id` their site.
         User => "user",
@@ -232,9 +236,9 @@ notification_kind! {
 
 /// A notification.
 ///
-/// Every note has an ID, a type, a read state, a time and a subject. The header and body come
-/// only when [`NotificationsParams::include_body`] is set, and the note context in
-/// [`Self::meta`] only when [`NotificationsParams::include_context`] is.
+/// Every note has an ID, a type, a read state, a time and a subject, which can be empty. The
+/// header and body come only when [`NotificationsParams::include_body`] is set, and the note
+/// context in [`Self::meta`] only when [`NotificationsParams::include_context`] is.
 //
 // Not called `Notification`: in Swift that name would hide Foundation's `Notification`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -361,8 +365,8 @@ pub struct NotificationRange {
     #[serde(default)]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// What the API calls the range's ID, as text. For a person, site, post or comment range,
-    /// it's that thing's ID. For other ranges it changes from one request to the next, and means
+    /// What the API calls the range's ID, as text. For a person, site, post, page or comment
+    /// range, it's that thing's ID. For other ranges it changes from one request to the next, and means
     /// nothing outside the response. Don't keep it, and don't compare notes by it.
     #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
@@ -481,7 +485,8 @@ pub struct NotificationTitles {
     pub tagline: Option<String>,
 }
 
-/// What a note, or one of its blocks, refers to, by ID. Each ID is sent as a number or as text.
+/// What a note, or one of its blocks, refers to, by ID. Each ID is sent as a number or as text,
+/// and one that isn't a number fails the note. [`Self::prompt`] is a flag, not an ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(try_from = "HashMap<String, de::IdEntry>")]
 pub struct NotificationIds {
@@ -506,8 +511,8 @@ pub struct NotificationIds {
     pub other: HashMap<String, u64>,
 }
 
-/// Addresses of what a note, or one of its blocks, refers to. These are API addresses for a
-/// site, post, comment or user, and a web address for `home`.
+/// Addresses of what a note, or one of its blocks, refers to. A site, post, comment or user has
+/// its REST API URL, and `home` is a web address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "HashMap<String, String>")]
 pub struct NotificationLinks {
@@ -659,10 +664,14 @@ impl AsQueryValue for NotificationsSource {
 
 /// Which notes to list, newest first.
 ///
-/// A page with fewer notes than asked for, or none, doesn't mean there are no older ones: the
-/// API can leave out notes it can't show after it has picked the page. To ask for older notes,
-/// set `before` to the oldest note's time. `before` includes that second, so the oldest note
-/// comes back again.
+/// To ask for older notes, set `before` to the time of the page's oldest dated note. `before`
+/// includes that second, so that note comes back again.
+///
+/// A page of whole notes with fewer notes than asked for, or none, doesn't mean there are no
+/// older ones. The API picks the notes first, then leaves out the ones it can't show: notes on a
+/// site the user can no longer read, notes of a type the user turned off, and notes it fails to
+/// build. A list of IDs or hashes doesn't leave any out, so one with fewer than asked for is the
+/// last page.
 #[derive(Debug, Default, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsQuery {
     /// How many notes to return: 200 at most. The API returns 9 without it.
@@ -722,8 +731,8 @@ impl AppendUrlQueryPairs for NotificationsQuery {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsParams {
     pub query: NotificationsQuery,
-    /// Send each note's header and body. Without them a page is much smaller, which is enough
-    /// for a list.
+    /// Send each note's header and body. Leave it off when the subject is enough, such as for a
+    /// list: the page is much smaller.
     #[uniffi(default = true)]
     pub include_body: bool,
     /// Send the note context in each note's [`WpComNotification::meta`]: who it's from, and a
@@ -823,7 +832,7 @@ pub struct NotificationsResponse {
     /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
     pub unparsable_notes: Vec<UnparsableNotification>,
-    /// When the user last looked at their notifications.
+    /// The account's seen time: the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -844,8 +853,8 @@ impl From<RawNotificationsResponse> for NotificationsResponse {
     }
 }
 
-/// A page of notes' IDs and hashes, newest first. Comparing them with the ones kept shows which
-/// notes changed.
+/// A page of notes' IDs and hashes, newest first. Comparing them with the hashes your app stored
+/// from an earlier request shows which notes changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawNotificationHashesResponse")]
 pub struct NotificationHashesResponse {
@@ -853,7 +862,7 @@ pub struct NotificationHashesResponse {
     /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
     pub unparsable_notes: Vec<UnparsableNotification>,
-    /// When the user last looked at their notifications.
+    /// The account's seen time: the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -891,7 +900,7 @@ pub struct NotificationIdsResponse {
     /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
     pub unparsable_notes: Vec<UnparsableNotification>,
-    /// When the user last looked at their notifications.
+    /// The account's seen time: the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -927,7 +936,8 @@ pub struct UnparsableNotification {
     /// The note's type, as the API sent it, when that could be parsed.
     #[uniffi(default = None)]
     pub note_type: Option<String>,
-    /// Why it couldn't be parsed. A line and column in it count from the start of the note.
+    /// Why it couldn't be parsed. When it gives a line and column, they count from the start of
+    /// the note's JSON, not the page's.
     pub error: String,
 }
 
@@ -952,6 +962,16 @@ fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnparsableNotification>) 
         })
         .collect();
     (notes.valid, unparsable)
+}
+
+/// The answer to `GET /me?fields=has_unseen_notes`: whether the notifications bell should be
+/// lit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WpComUnseenNotes {
+    /// Whether the account has a note newer than its seen time. The server answers `false` when
+    /// it has no record of the account's newest note, so it can stay `false` for a while after a
+    /// note arrives.
+    pub has_unseen_notes: bool,
 }
 
 /// Readers for values the API sends in a form serde doesn't read on its own.
@@ -1133,7 +1153,7 @@ mod writes;
 pub use writes::{
     NotificationReadChange, NotificationsReadAllParams, NotificationsReadAllResponse,
     NotificationsReadParams, NotificationsReadResponse, NotificationsSeenParams,
-    NotificationsSeenResponse, WpComUnseenNotes,
+    NotificationsSeenResponse,
 };
 
 #[cfg(test)]
@@ -1550,6 +1570,15 @@ mod tests {
             serde_json::from_value(json!({ "last_seen_time": last_seen_time, "notes": [] }))
                 .expect("the page parses");
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
+    }
+
+    #[test]
+    fn test_the_unseen_flag() {
+        let flag: WpComUnseenNotes =
+            serde_json::from_value(json!({ "has_unseen_notes": true })).expect("the answer parses");
+        assert!(flag.has_unseen_notes);
+        // A missing flag is an error, not a clear bell.
+        assert!(serde_json::from_value::<WpComUnseenNotes>(json!({})).is_err());
     }
 
     #[test]

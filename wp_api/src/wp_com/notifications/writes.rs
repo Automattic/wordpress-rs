@@ -1,8 +1,10 @@
-//! Marking notes read, unread and seen, and whether the notifications bell is lit.
+//! Marking notes read, unread and seen.
 //!
-//! A note's read state is a count of unread updates the server keeps. Marking a note read lowers
-//! it by a positive amount, down to none; marking it unread raises it with a negative amount.
-//! Every parameter of these requests goes in the body.
+//! For each note, the server keeps a count of updates the user hasn't read, and the note is read
+//! when the count is 0. The request sends an amount for each note, which the server takes off
+//! the count: a positive amount lowers it, down to 0, and a negative one raises it.
+//!
+//! The API reads every parameter of these requests from the body.
 
 use super::{NotificationId, NotificationsSource};
 use crate::date::WpGmtDateTime;
@@ -63,8 +65,9 @@ impl Serialize for NotificationsReadParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationsReadResponse {
     pub success: bool,
-    /// The notes of the request that are unread afterwards. It lists 40 at most, and leaves out
-    /// notes on sites the user can no longer see.
+    /// The notes of the request that are unread afterwards. A note marked read shouldn't be in
+    /// it, and a note marked unread should. It lists 40 at most, and leaves out notes on sites
+    /// the user can no longer read, so a note missing from it isn't proof it was marked read.
     #[serde(deserialize_with = "ids")]
     pub updated: Vec<NotificationId>,
 }
@@ -95,7 +98,8 @@ pub struct NotificationsReadAllResponse {
     pub success: bool,
     /// How many notes were marked read.
     pub count: u64,
-    /// When the user last looked at their notifications, as the server now has it.
+    /// The account's seen time after the request. The request can leave it as it was, so read it
+    /// here rather than taking it to be the time sent.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -122,17 +126,9 @@ impl Serialize for NotificationsSeenParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationsSeenResponse {
     pub success: bool,
-    /// When the user last looked at their notifications, as the server now has it.
+    /// The account's seen time after the request. The request can leave it as it was, so read it
+    /// here rather than taking it to be the time sent.
     pub last_seen_time: WpGmtDateTime,
-}
-
-/// The answer to `GET /me?fields=has_unseen_notes`: the flag that lights the notifications bell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct WpComUnseenNotes {
-    /// Whether the account has a note newer than the last time the user looked at their
-    /// notifications. The server works it out from data it keeps for a while, and answers
-    /// `false` when it has none, so it can stay `false` for a time after a note arrives.
-    pub has_unseen_notes: bool,
 }
 
 fn serialize_time_and_source<S: Serializer>(
@@ -289,14 +285,5 @@ mod tests {
             assert!(answer.success);
             assert_eq!(answer.last_seen_time, date(1_800_000_100));
         }
-    }
-
-    #[test]
-    fn test_the_unseen_flag() {
-        let flag: WpComUnseenNotes =
-            serde_json::from_value(json!({ "has_unseen_notes": true })).expect("the answer parses");
-        assert!(flag.has_unseen_notes);
-        // A missing flag is an error, not a clear bell.
-        assert!(serde_json::from_value::<WpComUnseenNotes>(json!({})).is_err());
     }
 }
