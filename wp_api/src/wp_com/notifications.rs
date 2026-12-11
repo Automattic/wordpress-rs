@@ -1199,7 +1199,7 @@ mod tests {
         text.parse().expect("a valid date")
     }
 
-    /// A hand-built page with a comment, a like, a type without a case of its own, and a
+    /// A hand-built page with a reply, a like, a type without a case of its own, and a
     /// follow with no date, asked for with the note context.
     #[test]
     fn test_deserialize_notes() {
@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(comment.note_type, NotificationType::Comment);
         assert!(!comment.read);
         assert_eq!(comment.timestamp, date("2026-01-03T10:20:30Z"));
-        assert_eq!(comment.title.as_deref(), Some("Comment"));
+        assert_eq!(comment.title.as_deref(), Some("Reply"));
         assert_eq!(comment.note_hash, 4_000_000_001);
         assert_eq!(comment.subject.len(), 2);
         let user_range = &comment.subject[0].ranges[0];
@@ -1226,7 +1226,7 @@ mod tests {
         );
         assert_eq!(user_range.id.as_deref(), Some("701"), "Sent as a number");
         assert_eq!(user_range.parent, None, "Sent as `null`");
-        assert_eq!(user_range.site_id, Some(WpComSiteId(801)));
+        assert_eq!(user_range.site_id, Some(WpComSiteId(802)), "Their own site");
         let comment_range = &comment.subject[1].ranges[0];
         assert_eq!(comment_range.kind, NotificationRangeKind::Comment);
         assert_eq!(comment_range.post_id, Some(PostId(601)));
@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(titles.home, "Sam's Garden");
         assert_eq!(titles.tagline.as_deref(), Some("Notes from the garden"));
         assert_eq!(comment_block.kind, Some(NotificationBlockKind::Comment));
-        assert_eq!(comment_block.nest_level, Some(0));
+        assert_eq!(comment_block.nest_level, Some(1));
         assert!(comment_block.edit_comment_link.is_some());
         let actions: Vec<_> = comment_block
             .actions
@@ -1282,7 +1282,7 @@ mod tests {
             ],
             "In the order the API sent them"
         );
-        let [paragraph, bold] = &comment_block.ranges[..] else {
+        let [bold, paragraph] = &comment_block.ranges[..] else {
             panic!("Expected two ranges");
         };
         assert_eq!(
@@ -1305,7 +1305,7 @@ mod tests {
         assert_eq!(meta.actor_count, Some(1));
         assert_eq!(
             meta.summary.as_ref().map(|summary| summary.text.as_str()),
-            Some("Sam Example commented on your post")
+            Some("Sam Example replied to your comment")
         );
         let post = meta.post.as_ref().expect("a post");
         assert_eq!(post.title, "Hello World");
@@ -1328,7 +1328,10 @@ mod tests {
             links.home.is_none() && links.other.is_empty(),
             "Sent as `{{}}`"
         );
-        assert!(like.body[0].actions[0].is_on);
+        assert!(
+            like.body[0].actions.is_empty() && like_meta.titles.is_none(),
+            "A person without a site of their own has no follow action and no titles"
+        );
         assert_eq!(
             like.meta.as_ref().and_then(|meta| meta.actor_count),
             Some(3)
