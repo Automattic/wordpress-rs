@@ -240,13 +240,12 @@ mod tests {
         assert_eq!(conversation.messages.len(), 7);
         // Logs were attached when the ticket was opened, which is the one legacy route that
         // accepts them, so only the opening message is flagged.
-        let flagged: Vec<u64> = conversation
-            .messages
-            .iter()
-            .filter(|message| message.has_attached_logs == Some(true))
-            .map(|message| message.id)
-            .collect();
-        assert_eq!(flagged, vec![conversation.messages[0].id]);
+        assert_eq!(conversation.messages[0].has_attached_logs, Some(true));
+        assert!(
+            conversation.messages[1..]
+                .iter()
+                .all(|message| message.has_attached_logs == Some(false))
+        );
     }
 
     #[test]

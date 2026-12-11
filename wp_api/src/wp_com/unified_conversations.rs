@@ -171,30 +171,19 @@ mod tests {
 
     #[test]
     fn test_unified_message_without_has_attached_logs_is_none() {
-        // wpcom deploys files one at a time, so a response can predate the field. Dropping the
-        // key must not fail the whole conversation, and must not read as "no logs attached".
-        let json = include_str!("../../tests/wpcom/unified_conversations/single-conversation.json");
-        let mut value: serde_json::Value =
-            serde_json::from_str(json).expect("Failed to parse fixture");
-        for message in value["messages"]
-            .as_array_mut()
-            .expect("messages is an array")
-        {
-            message
-                .as_object_mut()
-                .expect("message is an object")
-                .remove("has_attached_logs")
-                .expect("fixture carries the field");
-        }
-
-        let conversation: UnifiedConversation = serde_json::from_value(value)
-            .expect("Failed to deserialize unified conversation without the field");
-        assert!(
-            conversation
-                .messages
-                .iter()
-                .all(|message| message.has_attached_logs.is_none())
-        );
+        // wpcom deploys files one at a time, so a response can predate the field. The key being
+        // absent must not fail the message, and must not read as "no logs attached".
+        let json = r#"{
+            "id": 17661830,
+            "message": "Hi",
+            "author_role": "user",
+            "author_name": "jkmassel",
+            "created_at": "2026-04-16T16:54:23+00:00",
+            "attachments": []
+        }"#;
+        let message: UnifiedMessage =
+            serde_json::from_str(json).expect("Failed to deserialize message without the field");
+        assert!(message.has_attached_logs.is_none());
     }
 
     #[test]
