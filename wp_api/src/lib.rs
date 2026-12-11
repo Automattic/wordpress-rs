@@ -10,6 +10,7 @@ use wp_localization_macro::WpDeriveLocalizable;
 pub mod jetpack;
 pub mod wp_com;
 
+pub mod abilities;
 pub mod api_client;
 pub mod api_error;
 pub mod application_passwords;

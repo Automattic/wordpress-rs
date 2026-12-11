@@ -26,6 +26,29 @@ pub trait QueryPairsExtension {
     ) -> &mut Self
     where
         T: AsQueryValue;
+    /// Appends one `key[]=<value>` pair per value, which is how PHP reads a
+    /// list out of a query string.
+    ///
+    /// PHP's `parse_str` turns `k[]=a&k[]=b` into `k => ['a', 'b']`, so this is
+    /// the form to use for a parameter whose schema is a JSON array. The two
+    /// alternatives both lose: [`Self::append_vec_query_value_pair`] joins the
+    /// list into one comma-separated pair, which arrives as the single string
+    /// `"a,b"`, and a repeated *bare* `k=a&k=b` leaves PHP holding only the
+    /// last value.
+    ///
+    /// An empty slice appends nothing, leaving the parameter unset rather than
+    /// sending an empty one.
+    ///
+    /// This is the write side of the same convention `UrlQueryPairsMap`'s
+    /// `get_php_array_values` reads; note that the read side parses the indexed
+    /// `k[0]=a` form WordPress emits, so the two are not a round trip.
+    fn append_php_array_query_value_pairs<'a, T>(
+        &mut self,
+        key: impl Into<&'a str>,
+        value: &[T],
+    ) -> &mut Self
+    where
+        T: AsQueryValue;
     /// Conditionally appends a boolean parameter as `key=1` only when true.
     ///
     /// This is useful for API parameters where:
@@ -83,6 +106,21 @@ impl QueryPairsExtension for QueryPairs<'_> {
             csv.pop(); // remove the last ','
             self.append_pair(key.into(), &csv);
         }
+        self
+    }
+
+    fn append_php_array_query_value_pairs<'a, T>(
+        &mut self,
+        key: impl Into<&'a str>,
+        value: &[T],
+    ) -> &mut Self
+    where
+        T: AsQueryValue,
+    {
+        let key = format!("{}[]", key.into());
+        value.iter().for_each(|value| {
+            self.append_pair(&key, value.as_query_value().as_ref());
+        });
         self
     }
 

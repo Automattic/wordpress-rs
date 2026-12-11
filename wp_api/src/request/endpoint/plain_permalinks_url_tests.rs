@@ -1,4 +1,4 @@
-//! Golden URL table: for each of the 45 endpoint modules in
+//! Golden URL table: for each of the 46 endpoint modules in
 //! `request::endpoint`, one representative URL builder is checked on a *plain
 //! permalinks* site — i.e. when the API root is the `?rest_route=` query form
 //! rather than `…/wp-json/`. Each test drives the endpoint's real URL builder
@@ -19,6 +19,7 @@
 //! `index_self_href_url_tests`; for the other three, this table is the only URL
 //! check.
 
+use super::abilities_endpoint::AbilitiesRequestEndpoint;
 use super::api_root_endpoint::ApiRootRequestEndpoint;
 use super::application_passwords_endpoint::ApplicationPasswordsRequestEndpoint;
 use super::block_autosaves_endpoint::BlockAutosavesRequestEndpoint;
@@ -67,6 +68,7 @@ use super::widgets_endpoint::WidgetsRequestEndpoint;
 use super::wp_block_editor_endpoint::WpBlockEditorRequestEndpoint;
 use super::wp_site_health_tests_endpoint::WpSiteHealthTestsRequestEndpoint;
 use super::{ApiUrlResolver, WpOrgSiteApiUrlResolver};
+use crate::abilities::{AbilityGetSiteInfoField, AbilityGetSiteInfoParams};
 use crate::block_directory::BlockDirectorySearchParams;
 use crate::block_renderer::BlockName;
 use crate::block_revisions::BlockRevisionListParams;
@@ -110,6 +112,20 @@ fn resolver() -> Arc<dyn ApiUrlResolver> {
             .expect("valid url")
             .into(),
     ))
+}
+
+#[test]
+fn abilities() {
+    let endpoint = AbilitiesRequestEndpoint::new(resolver());
+    // wp-json form: (/wp-abilities/v1) /abilities/core/get-site-info/run?input[fields][]=version
+    assert_eq!(
+        endpoint
+            .run_get_site_info(&AbilityGetSiteInfoParams {
+                fields: vec![AbilityGetSiteInfoField::Version],
+            })
+            .as_str(),
+        "https://example.com/index.php?rest_route=%2Fwp-abilities%2Fv1%2Fabilities%2Fcore%2Fget-site-info%2Frun&input%5Bfields%5D%5B%5D=version",
+    );
 }
 
 #[test]
