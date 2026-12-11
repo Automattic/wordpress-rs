@@ -74,6 +74,15 @@ pub struct SupportMessage {
     pub author_is_current_user: bool,
     pub created_at: WpGmtDateTime,
     pub attachments: Vec<SupportAttachment>,
+    /// Whether this message carried device logs, or `None` if the response didn't say.
+    ///
+    /// `None` means the server predates the field — wpcom deploys files one at a time — and not
+    /// that no logs were attached; `Some(false)` is the server reporting none. The server derives
+    /// the flag from a private, agent-only note, so `Some(true)` only ever lands on a
+    /// user-authored message.
+    #[uniffi(default = None)]
+    #[serde(default)]
+    pub has_attached_logs: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -229,6 +238,29 @@ mod tests {
         let conversation: SupportConversation =
             serde_json::from_str(json).expect("Failed to deserialize support conversation");
         assert_eq!(conversation.messages.len(), 7);
+        // Logs were attached when the ticket was opened, which is the one legacy route that
+        // accepts them, so only the opening message is flagged.
+        assert_eq!(conversation.messages[0].has_attached_logs, Some(true));
+        assert!(
+            conversation.messages[1..]
+                .iter()
+                .all(|message| message.has_attached_logs == Some(false))
+        );
+    }
+
+    #[test]
+    fn test_support_message_without_has_attached_logs_is_none() {
+        // This fixture predates the field: wpcom deploys files one at a time, so a response can
+        // still omit it. That must not fail the whole conversation, and must not read as
+        // "no logs attached".
+        let json = include_str!(
+            "../../tests/wpcom/support_tickets/single-conversation-with-attachments.json"
+        );
+        assert!(!json.contains("has_attached_logs"));
+
+        let conversation: SupportConversation =
+            serde_json::from_str(json).expect("Failed to deserialize support conversation");
+        assert!(conversation.messages[0].has_attached_logs.is_none());
     }
 
     #[test]

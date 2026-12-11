@@ -40,6 +40,16 @@ pub struct UnifiedMessage {
     pub author_name: String,
     pub created_at: WpGmtDateTime,
     pub attachments: Vec<UnifiedAttachment>,
+    /// Whether this message carried device logs, or `None` if the response didn't say.
+    ///
+    /// `None` means the server predates the field — wpcom deploys files one at a time — and not
+    /// that no logs were attached; `Some(false)` is the server reporting none. Only the
+    /// human-support half of a conversation can report `Some(true)`: the server derives the flag
+    /// from a private, agent-only note, so on a server that reports the field at all, bot
+    /// messages, and anything sent to a conversation that was never escalated, are `Some(false)`.
+    #[uniffi(default = None)]
+    #[serde(default)]
+    pub has_attached_logs: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -106,6 +116,14 @@ mod tests {
         assert_eq!(conversation.messages.len(), 10);
         assert_eq!(conversation.messages[0].author_role, "user");
         assert_eq!(conversation.messages[1].author_role, "bot");
+        // A conversation that was never escalated has no human-support half, so the server
+        // reports no logs anywhere in it — reported, not merely absent.
+        assert!(
+            conversation
+                .messages
+                .iter()
+                .all(|message| message.has_attached_logs == Some(false))
+        );
         // Bot responses include reference attachments with a float `score` in metadata.
         let bot_attachments = &conversation.messages[7].attachments;
         assert!(!bot_attachments.is_empty());
@@ -128,6 +146,44 @@ mod tests {
         assert_eq!(reply.id, 17670102);
         assert_eq!(reply.author_role, "user");
         assert!(reply.attachments.is_empty());
+        assert_eq!(reply.has_attached_logs, Some(false));
+    }
+
+    #[test]
+    fn test_unified_conversation_with_attached_logs_deserialization() {
+        // An escalated conversation: the bot half, then the Zendesk half, where exactly the one
+        // reply that carried device logs is flagged. Mirrors the escalated conversation
+        // wpcom#264111 was verified against.
+        let json = include_str!(
+            "../../tests/wpcom/unified_conversations/single-conversation-with-attached-logs.json"
+        );
+        let conversation: UnifiedConversation = serde_json::from_str(json)
+            .expect("Failed to deserialize unified conversation with attached logs");
+
+        let flagged: Vec<&str> = conversation
+            .messages
+            .iter()
+            .filter(|message| message.has_attached_logs == Some(true))
+            .map(|message| message.message.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["Logs here"]);
+    }
+
+    #[test]
+    fn test_unified_message_without_has_attached_logs_is_none() {
+        // wpcom deploys files one at a time, so a response can predate the field. The key being
+        // absent must not fail the message, and must not read as "no logs attached".
+        let json = r#"{
+            "id": 17661830,
+            "message": "Hi",
+            "author_role": "user",
+            "author_name": "jkmassel",
+            "created_at": "2026-04-16T16:54:23+00:00",
+            "attachments": []
+        }"#;
+        let message: UnifiedMessage =
+            serde_json::from_str(json).expect("Failed to deserialize message without the field");
+        assert!(message.has_attached_logs.is_none());
     }
 
     #[test]

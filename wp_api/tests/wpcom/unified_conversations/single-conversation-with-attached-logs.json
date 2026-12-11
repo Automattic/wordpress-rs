@@ -1,0 +1,56 @@
+{
+  "id": 7820073,
+  "title": "App keeps logging me out",
+  "description": "App keeps logging me out",
+  "status": "open",
+  "can_accept_reply": true,
+  "created_at": "2026-11-24T13:41:58+00:00",
+  "updated_at": "2026-11-24T13:44:10+00:00",
+  "messages": [
+    {
+      "id": 7001,
+      "message": "App keeps logging me out",
+      "author_role": "user",
+      "author_name": "Test User",
+      "created_at": "2026-11-24T13:41:58+00:00",
+      "attachments": [],
+      "has_attached_logs": false
+    },
+    {
+      "id": 7002,
+      "message": "I've opened a support ticket with the information you provided. A Happiness Engineer will be in touch with you as soon as possible.",
+      "author_role": "bot",
+      "author_name": "bot",
+      "created_at": "2026-11-24T13:42:02+00:00",
+      "attachments": [],
+      "has_attached_logs": false
+    },
+    {
+      "id": 55976139816980,
+      "message": "This is a test",
+      "author_role": "user",
+      "author_name": "Test User",
+      "created_at": "2026-11-24T13:42:14+00:00",
+      "attachments": [],
+      "has_attached_logs": false
+    },
+    {
+      "id": 55976140759572,
+      "message": "Logs here",
+      "author_role": "user",
+      "author_name": "Test User",
+      "created_at": "2026-11-24T13:42:26+00:00",
+      "attachments": [],
+      "has_attached_logs": true
+    },
+    {
+      "id": 55976217627668,
+      "message": "Closing it",
+      "author_role": "support",
+      "author_name": "Test Agent",
+      "created_at": "2026-11-24T13:44:10+00:00",
+      "attachments": [],
+      "has_attached_logs": false
+    }
+  ]
+}
