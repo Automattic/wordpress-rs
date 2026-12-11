@@ -1169,7 +1169,7 @@ mod tests {
         text.parse().expect("a valid date")
     }
 
-    /// A hand-built page with a comment, a like, a type the apps don't treat specially, and a
+    /// A hand-built page with a comment, a like, a type without a case of its own, and a
     /// follow with no date, asked for with the note context.
     #[test]
     fn test_deserialize_notes() {
