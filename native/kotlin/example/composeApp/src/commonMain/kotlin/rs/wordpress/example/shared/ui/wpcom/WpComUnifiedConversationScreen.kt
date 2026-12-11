@@ -136,7 +136,7 @@ private fun MessageRow(message: UnifiedMessage) {
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
-        if (message.hasAttachedLogs) {
+        if (message.hasAttachedLogs == true) {
             Text(
                 text = "Device logs attached",
                 style = MaterialTheme.typography.labelSmall,
