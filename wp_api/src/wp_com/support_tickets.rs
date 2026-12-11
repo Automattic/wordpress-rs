@@ -74,6 +74,13 @@ pub struct SupportMessage {
     pub author_is_current_user: bool,
     pub created_at: WpGmtDateTime,
     pub attachments: Vec<SupportAttachment>,
+    /// Whether this message carried device logs.
+    ///
+    /// The server derives the flag from a private, agent-only note, so it only ever lands on a
+    /// user-authored message. Defaults to `false` so a response predating the field still
+    /// deserializes.
+    #[serde(default)]
+    pub has_attached_logs: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -229,6 +236,29 @@ mod tests {
         let conversation: SupportConversation =
             serde_json::from_str(json).expect("Failed to deserialize support conversation");
         assert_eq!(conversation.messages.len(), 7);
+        // Logs were attached when the ticket was opened, which is the one legacy route that
+        // accepts them, so only the opening message is flagged.
+        let flagged: Vec<u64> = conversation
+            .messages
+            .iter()
+            .filter(|message| message.has_attached_logs)
+            .map(|message| message.id)
+            .collect();
+        assert_eq!(flagged, vec![37691022090900]);
+    }
+
+    #[test]
+    fn test_support_message_without_has_attached_logs_defaults_to_false() {
+        // This fixture predates the field: wpcom deploys files one at a time, so a response can
+        // still omit it, and that must not fail the whole conversation.
+        let json = include_str!(
+            "../../tests/wpcom/support_tickets/single-conversation-with-attachments.json"
+        );
+        assert!(!json.contains("has_attached_logs"));
+
+        let conversation: SupportConversation =
+            serde_json::from_str(json).expect("Failed to deserialize support conversation");
+        assert!(!conversation.messages[0].has_attached_logs);
     }
 
     #[test]

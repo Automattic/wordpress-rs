@@ -136,6 +136,14 @@ private fun MessageRow(message: UnifiedMessage) {
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
+        if (message.hasAttachedLogs) {
+            Text(
+                text = "Device logs attached",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
         Text(
             text = formatUnifiedDate(message.createdAt),
             style = MaterialTheme.typography.labelSmall,

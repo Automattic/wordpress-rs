@@ -40,6 +40,14 @@ pub struct UnifiedMessage {
     pub author_name: String,
     pub created_at: WpGmtDateTime,
     pub attachments: Vec<UnifiedAttachment>,
+    /// Whether this message carried device logs.
+    ///
+    /// Only the human-support half of a conversation can report it: the server derives the flag
+    /// from a private, agent-only note, so bot messages — and anything sent to a conversation that
+    /// was never escalated — are always `false`. Defaults to `false` so a response predating the
+    /// field still deserializes.
+    #[serde(default)]
+    pub has_attached_logs: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -106,6 +114,14 @@ mod tests {
         assert_eq!(conversation.messages.len(), 10);
         assert_eq!(conversation.messages[0].author_role, "user");
         assert_eq!(conversation.messages[1].author_role, "bot");
+        // A conversation that was never escalated has no human-support half, so the server
+        // reports no logs anywhere in it.
+        assert!(
+            conversation
+                .messages
+                .iter()
+                .all(|message| !message.has_attached_logs)
+        );
         // Bot responses include reference attachments with a float `score` in metadata.
         let bot_attachments = &conversation.messages[7].attachments;
         assert!(!bot_attachments.is_empty());
@@ -128,6 +144,55 @@ mod tests {
         assert_eq!(reply.id, 17670102);
         assert_eq!(reply.author_role, "user");
         assert!(reply.attachments.is_empty());
+        assert!(!reply.has_attached_logs);
+    }
+
+    #[test]
+    fn test_unified_conversation_with_attached_logs_deserialization() {
+        // An escalated conversation: the bot half, then the Zendesk half, where exactly the one
+        // reply that carried device logs is flagged. Mirrors the escalated conversation
+        // wpcom#264111 was verified against.
+        let json = include_str!(
+            "../../tests/wpcom/unified_conversations/single-conversation-with-attached-logs.json"
+        );
+        let conversation: UnifiedConversation = serde_json::from_str(json)
+            .expect("Failed to deserialize unified conversation with attached logs");
+
+        let flagged: Vec<u64> = conversation
+            .messages
+            .iter()
+            .filter(|message| message.has_attached_logs)
+            .map(|message| message.id)
+            .collect();
+        assert_eq!(flagged, vec![55976140759572]);
+    }
+
+    #[test]
+    fn test_unified_message_without_has_attached_logs_defaults_to_false() {
+        // wpcom deploys files one at a time, so a response can predate the field. Dropping the
+        // key must not fail the whole conversation.
+        let json = include_str!("../../tests/wpcom/unified_conversations/single-conversation.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(json).expect("Failed to parse fixture");
+        for message in value["messages"]
+            .as_array_mut()
+            .expect("messages is an array")
+        {
+            message
+                .as_object_mut()
+                .expect("message is an object")
+                .remove("has_attached_logs")
+                .expect("fixture carries the field");
+        }
+
+        let conversation: UnifiedConversation = serde_json::from_value(value)
+            .expect("Failed to deserialize unified conversation without the field");
+        assert!(
+            conversation
+                .messages
+                .iter()
+                .all(|message| !message.has_attached_logs)
+        );
     }
 
     #[test]
