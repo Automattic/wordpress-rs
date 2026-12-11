@@ -45,8 +45,9 @@ pub struct UnifiedMessage {
     /// `None` means the server predates the field — wpcom deploys files one at a time — and not
     /// that no logs were attached; `Some(false)` is the server reporting none. Only the
     /// human-support half of a conversation can report `Some(true)`: the server derives the flag
-    /// from a private, agent-only note, so bot messages, and anything sent to a conversation that
-    /// was never escalated, are `Some(false)`.
+    /// from a private, agent-only note, so on a server that reports the field at all, bot
+    /// messages, and anything sent to a conversation that was never escalated, are `Some(false)`.
+    #[uniffi(default = None)]
     #[serde(default)]
     pub has_attached_logs: Option<bool>,
 }
