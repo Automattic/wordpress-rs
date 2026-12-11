@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal:** CI skips unrelated wrapper checks on pull requests and trunk pushes. Trunk still publishes commit-specific Swift and Kotlin artifacts.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
