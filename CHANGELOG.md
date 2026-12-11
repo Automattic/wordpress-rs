@@ -7,15 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Reading the user's WordPress.com notifications, through `WpComApiClient::notifications`. `list` returns a page of notes, newest first, and `get` fetches one. `list_hashes` returns only each note's ID and hash, and `list_ids` only its ID, so an app can find the notes that changed without downloading them all. A note that can't be parsed is listed in `unparsable_notes` without failing its page. Swift gets them through `WPComApiClient.notifications`.
+- Marking WordPress.com notifications read, unread and seen, with `mark_read`, `mark_all_read` and `mark_seen` on the same `notifications`. `WpComApiClient::me`'s `unseen_notes` says whether the notifications bell should be lit.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
 
 - WordPress.com `GET /rest/v1.1/sites/<site_id>/stats/opens/emails/<post_id>/rate` endpoint, for how the newsletter email for one post performed: `total_sends`, `unique_opens`, `total_opens` and `opens_rate`, each optional. Reachable as `stats_email_opens().get_stats_email_opens(site_id, post_id)`, it is what a post stats screen needs for its email metrics, which the site-level `stats/emails/summary` can't supply for a post outside its window. Note that its `opens_rate` is a fraction, where `StatsEmailsSummaryPost.opens_rate` is already a percentage; it is normally between 0 and 1 but the API doesn't cap it. For a post published on or before 2023-08-16 the API has no per-subscriber data and sends the repeat-counting total in `unique_opens`, which the field's documentation records.
-### Added
-
-- Reading the user's WordPress.com notifications, through `WpComApiClient::notifications`. `list` returns a page of notes, newest first, and `get` fetches one. `list_hashes` returns only each note's ID and hash, and `list_ids` only its ID, so an app can find the notes that changed without downloading them all. A note that can't be parsed is listed in `unparsable_notes` without failing its page. Swift gets them through `WPComApiClient.notifications`.
-- Marking WordPress.com notifications read, unread and seen, with `mark_read`, `mark_all_read` and `mark_seen` on the same `notifications`. `WpComApiClient::me`'s `unseen_notes` says whether the notifications bell should be lit.
 
 ## [0.12.0] - 2026-12-07
 
