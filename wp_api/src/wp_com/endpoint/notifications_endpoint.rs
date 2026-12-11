@@ -205,6 +205,13 @@ mod tests {
             endpoint.list_ids(&NotificationsQuery::default()),
             "/notifications?locale=es&fields=id",
         );
+        validate_wp_com_rest_v1_1_endpoint(
+            endpoint.list_ids(&NotificationsQuery {
+                locale: Some(WPComLanguage::German),
+                ..Default::default()
+            }),
+            "/notifications?locale=es&locale=de&fields=id",
+        );
     }
 
     #[fixture]
