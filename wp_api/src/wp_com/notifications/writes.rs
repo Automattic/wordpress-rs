@@ -67,15 +67,16 @@ pub struct NotificationsReadResponse {
     pub success: bool,
     /// The notes of the request that are unread afterwards. A note marked read shouldn't be in
     /// it, and a note marked unread should. It lists 40 at most, and leaves out notes on sites
-    /// the user can no longer read, so a note missing from it isn't proof it was marked read.
+    /// the user can no longer read, so a note missing from it isn't proof it was marked read. A
+    /// request with no notes gets up to 40 of the account's newest unread notes here instead.
     #[serde(deserialize_with = "ids")]
     pub updated: Vec<NotificationId>,
 }
 
 /// The body of `POST /notifications/read/all`.
 ///
-/// The request also moves the time the user last saw their notifications to `time`, or to now
-/// without one, as `POST /notifications/seen` does.
+/// The request also sets the account's seen time to `time`, or to now without one, as
+/// `POST /notifications/seen` does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsReadAllParams {
     /// Only notes at or before this second are marked read, so a note that arrived after the
@@ -108,9 +109,10 @@ pub struct NotificationsReadAllResponse {
 pub struct NotificationsSeenParams {
     /// The time of the newest note the user has seen. Sent as seconds since 1970.
     ///
-    /// The server keeps the latest time it was given, so an earlier time leaves it as it is.
-    /// The answer is still a success, so read its `last_seen_time`. A time after now counts as
-    /// now.
+    /// The server keeps the later of its seen time and this one, so an earlier time leaves it as
+    /// it is. The exception is a seen time the server has that's after now, which any time
+    /// replaces. The answer is a success either way, so read its `last_seen_time`. A time after
+    /// now counts as now.
     pub time: WpGmtDateTime,
     #[uniffi(default = None)]
     pub source: Option<NotificationsSource>,

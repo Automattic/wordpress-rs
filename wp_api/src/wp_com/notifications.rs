@@ -12,7 +12,8 @@
 //! A note that can't be parsed doesn't fail its page: it's listed in the page's
 //! `unparsable_notes`.
 //!
-//! The server keeps a seen time for the account: the time of the newest note the user has seen.
+//! The server keeps a seen time for the account, which apps set to the time of the newest note
+//! the user has seen.
 //! The notifications bell, the icon that shows there are new notes, is lit while a note is newer
 //! than the seen time. Each page of notes comes with it as `last_seen_time`.
 //!
@@ -841,7 +842,7 @@ pub struct NotificationsResponse {
     /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
     pub unparsable_notes: Vec<UnparsableNotification>,
-    /// The account's seen time: the time of the newest note the user has seen.
+    /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -871,7 +872,7 @@ pub struct NotificationHashesResponse {
     /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
     pub unparsable_notes: Vec<UnparsableNotification>,
-    /// The account's seen time: the time of the newest note the user has seen.
+    /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -909,7 +910,7 @@ pub struct NotificationIdsResponse {
     /// The notes on the page that couldn't be parsed. Almost always empty.
     #[uniffi(default = [])]
     pub unparsable_notes: Vec<UnparsableNotification>,
-    /// The account's seen time: the time of the newest note the user has seen.
+    /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
 }
 
@@ -977,9 +978,9 @@ fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnparsableNotification>) 
 /// lit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct WpComUnseenNotes {
-    /// Whether the account has a note newer than its seen time. The server answers `false` when
-    /// it has no record of the account's newest note, so it can stay `false` for a while after a
-    /// note arrives.
+    /// Whether the account has a note newer than its seen time. The server answers from a cached
+    /// record of the account's newest note and seen time, and answers `false` when that record is
+    /// missing. So it can be `false` while a note newer than the seen time exists.
     pub has_unseen_notes: bool,
 }
 
