@@ -104,10 +104,10 @@ Method `mark_read`, response `NotificationsReadResponse`.
 
 Parameters the library sends in the body, from `NotificationsReadParams`:
 
-- `counts` (from `changes: Vec<NotificationReadChange>`): Each note's ID, with `9999` to mark it read or `-1` to mark it unread. Read and unread can be mixed.
+- `counts` (from `changes: NotificationReadChanges`): Each note's ID, with `9999` to mark it read or `-1` to mark it unread. Read and unread can be mixed. `NotificationReadChanges` has a `first` change and the `rest`, so it can't be empty: given no notes, the API marks nothing and answers with up to 40 of the account's newest unread notes in `updated`, none of them from the request. In Rust, `NotificationReadChanges::try_from` turns a `Vec` into one, and fails on an empty `Vec`.
 - `source` (`NotificationsSource`): As for the list.
 
-What comes back: `success`, and `updated`, the notes of the request that are unread afterwards. A note marked read shouldn't be in it, and a note marked unread should. It lists 40 at most, and leaves out notes on sites the user can no longer read. A request with no notes gets up to 40 of the account's newest unread notes there instead.
+What comes back: `success`, and `updated`, the notes of the request that are unread afterwards. A note marked read shouldn't be in it, and a note marked unread should. It lists 40 at most, and leaves out notes on sites the user can no longer read.
 
 Public documentation: [`POST /notifications/read`](https://developer.wordpress.com/docs/api/1/post/notifications/read/).
 

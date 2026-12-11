@@ -1161,9 +1161,9 @@ mod de {
 
 mod writes;
 pub use writes::{
-    NotificationReadChange, NotificationsReadAllParams, NotificationsReadAllResponse,
-    NotificationsReadParams, NotificationsReadResponse, NotificationsSeenParams,
-    NotificationsSeenResponse,
+    NotificationReadChange, NotificationReadChanges, NotificationsReadAllParams,
+    NotificationsReadAllResponse, NotificationsReadParams, NotificationsReadResponse,
+    NotificationsSeenParams, NotificationsSeenResponse,
 };
 
 #[cfg(test)]

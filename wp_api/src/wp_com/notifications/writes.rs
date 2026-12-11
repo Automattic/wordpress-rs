@@ -24,23 +24,33 @@ pub struct NotificationReadChange {
     pub read: bool,
 }
 
+crate::non_empty_list!(
+    /// The notes to mark read or unread: at least one.
+    ///
+    /// The API can't take none. Given no notes, it marks nothing, and answers with up to 40 of
+    /// the account's newest unread notes in [`NotificationsReadResponse::updated`], none of them
+    /// from the request.
+    NotificationReadChanges,
+    NotificationReadChange
+);
+
 /// The body of `POST /notifications/read`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationsReadParams {
     /// The notes to mark. They can mix read and unread. Sent as `counts`, each note's ID with
     /// `9999` to mark it read or `-1` to mark it unread.
-    pub changes: Vec<NotificationReadChange>,
+    pub changes: NotificationReadChanges,
     #[uniffi(default = None)]
     pub source: Option<NotificationsSource>,
 }
 
 impl Serialize for NotificationsReadParams {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        struct Counts<'a>(&'a [NotificationReadChange]);
+        struct Counts<'a>(&'a NotificationReadChanges);
         impl Serialize for Counts<'_> {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                let mut map = serializer.serialize_map(Some(self.0.len()))?;
-                for change in self.0 {
+                let mut map = serializer.serialize_map(Some(1 + self.0.rest.len()))?;
+                for change in self.0.iter() {
                     let count = if change.read {
                         NOTIFICATION_READ_COUNT
                     } else {
@@ -67,8 +77,7 @@ pub struct NotificationsReadResponse {
     pub success: bool,
     /// The notes of the request that are unread afterwards. A note marked read shouldn't be in
     /// it, and a note marked unread should. It lists 40 at most, and leaves out notes on sites
-    /// the user can no longer read, so a note missing from it isn't proof it was marked read. A
-    /// request with no notes gets up to 40 of the account's newest unread notes here instead.
+    /// the user can no longer read, so a note missing from it isn't proof it was marked read.
     #[serde(deserialize_with = "ids")]
     pub updated: Vec<NotificationId>,
 }
@@ -173,6 +182,7 @@ mod tests {
     //! Every ID and time here is invented.
 
     use super::*;
+    use crate::non_empty_list::EmptyListError;
     use serde_json::json;
 
     fn date(seconds: i64) -> WpGmtDateTime {
@@ -182,7 +192,7 @@ mod tests {
     #[test]
     fn test_the_body_that_marks_notes_read_and_unread() {
         let params = NotificationsReadParams {
-            changes: vec![
+            changes: NotificationReadChanges::try_from(vec![
                 NotificationReadChange {
                     note_id: NotificationId(10_000_000_001),
                     read: true,
@@ -191,7 +201,8 @@ mod tests {
                     note_id: NotificationId(10_000_000_002),
                     read: false,
                 },
-            ],
+            ])
+            .expect("two changes"),
             source: Some(NotificationsSource::Mobile),
         };
         assert_eq!(
@@ -210,6 +221,14 @@ mod tests {
                 .expect("serializes")
                 .get("source")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn test_no_changes_is_not_a_request() {
+        assert_eq!(
+            NotificationReadChanges::try_from(Vec::new()),
+            Err(EmptyListError)
         );
     }
 

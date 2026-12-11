@@ -401,6 +401,7 @@ public typealias NotificationPostContext = WordPressAPIInternal.NotificationPost
 public typealias NotificationRange = WordPressAPIInternal.NotificationRange
 public typealias NotificationRangeKind = WordPressAPIInternal.NotificationRangeKind
 public typealias NotificationReadChange = WordPressAPIInternal.NotificationReadChange
+public typealias NotificationReadChanges = WordPressAPIInternal.NotificationReadChanges
 public typealias NotificationSiteContext = WordPressAPIInternal.NotificationSiteContext
 public typealias NotificationText = WordPressAPIInternal.NotificationText
 public typealias NotificationTitles = WordPressAPIInternal.NotificationTitles
