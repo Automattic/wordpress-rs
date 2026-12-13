@@ -676,7 +676,9 @@ impl AsQueryValue for NotificationsSource {
 /// Which notes to list, newest first.
 ///
 /// To ask for older notes, set `before` to the time of the page's oldest dated note. `before`
-/// includes that second, so that note comes back again.
+/// includes that second, so that note comes back again. When more notes share that second than
+/// fit on a page, the next page is the same page again. A larger `number`, up to 200, gets past
+/// them.
 ///
 /// A page of whole notes with fewer notes than asked for, or none, doesn't mean there are no
 /// older ones. The API picks the notes first, then leaves out the ones it can't show: notes on a
