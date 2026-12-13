@@ -677,8 +677,8 @@ impl AsQueryValue for NotificationsSource {
 ///
 /// To ask for older notes, set `before` to the time of the page's oldest dated note. `before`
 /// includes that second, so that note comes back again. When more notes share that second than
-/// fit on a page, the next page is the same page again. A larger `number`, up to 200, gets past
-/// them.
+/// fit on a page, the next page can be the same page again. Ask for a larger `number`, up to
+/// 200, so they fit on one page.
 ///
 /// A page of whole notes with fewer notes than asked for, or none, doesn't mean there are no
 /// older ones. The API picks the notes first, then leaves out the ones it can't show: notes on a
@@ -951,8 +951,9 @@ pub struct UnparsableNotification {
     /// The note's type, as the API sent it, when that could be parsed.
     #[uniffi(default = None)]
     pub note_type: Option<String>,
-    /// Why it couldn't be parsed, with the note's values taken out, so it can be logged or
-    /// reported without the note's text. Field names and positions stay. When it gives a line
+    /// Why it couldn't be parsed. Each value the message quotes, in double quotes or backticks,
+    /// is replaced by `…`, so it can be logged or reported without the note's text. Field names
+    /// and positions stay, and so does a date that couldn't be read. When it gives a line
     /// and column, they count from the start of the note's JSON, not the page's.
     pub error: String,
 }
@@ -992,11 +993,14 @@ fn without_values(message: &str) -> String {
         out.push(character);
         let is_value = match character {
             '"' => true,
+            // The text before the backtick just pushed.
             '`' => !out[..out.len() - 1].ends_with("field "),
             _ => continue,
         };
         let mut name = String::new();
         let mut escaped = false;
+        // serde writes a string as Rust does, with a quote inside it escaped by `\`. Backticked
+        // text isn't escaped.
         for inner in characters.by_ref() {
             if escaped {
                 escaped = false;
