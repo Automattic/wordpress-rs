@@ -602,7 +602,8 @@ pub struct NotificationPostContext {
     /// As plain text.
     pub title: String,
     pub url: String,
-    /// When it was published.
+    /// When it was published. `None` when the post has no date.
+    #[serde(deserialize_with = "crate::date::deserialize_optional_wp_gmt_date_time")]
     #[uniffi(default = None)]
     pub date: Option<WpGmtDateTime>,
     /// As plain text. It can be empty.
@@ -630,6 +631,8 @@ pub struct NotificationParentComment {
     /// The start of the comment, with its ranges and media.
     pub content: NotificationBlock,
     pub url: String,
+    /// When it was posted. `None` when the comment has no date.
+    #[serde(deserialize_with = "crate::date::deserialize_optional_wp_gmt_date_time")]
     #[uniffi(default = None)]
     pub date: Option<WpGmtDateTime>,
     /// As plain text. It can be empty.
@@ -1583,6 +1586,30 @@ mod tests {
             serde_json::from_value(json!({ "last_seen_time": last_seen_time, "notes": [] }))
                 .expect("the page parses");
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
+    }
+
+    /// A post with no date, sent as `null`, empty or as WordPress's zero date, has no date
+    /// rather than failing its note.
+    #[rstest]
+    #[case(json!(null))]
+    #[case(json!(""))]
+    #[case(json!("0000-00-00 00:00:00"))]
+    fn test_a_post_with_no_date(#[case] post_date: serde_json::Value) {
+        let mut value = minimal_note();
+        value["meta"] = json!({
+            "post": {
+                "title": "Hello World",
+                "url": "https://example.com/2026/01/02/hello-world/",
+                "date": post_date,
+                "author_name": "Alex Author"
+            }
+        });
+        let note = note(value).expect("the note parses");
+        let post = note
+            .meta
+            .and_then(|meta| meta.post)
+            .expect("the post context");
+        assert_eq!(post.date, None);
     }
 
     #[test]
