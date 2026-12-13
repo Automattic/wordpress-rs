@@ -31,7 +31,7 @@ fn no_unparsable(unparsable: &[UnparsableNotification]) -> Result<(), Failed> {
             "{} note(s) couldn't be parsed. The first is of type `{}`: {}",
             unparsable.len(),
             note.note_type.as_deref().unwrap_or("(no type)"),
-            without_values(&note.error)
+            note.error
         )
         .into()),
     }
@@ -407,49 +407,4 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
             }
         }),
     ]
-}
-
-/// An error message with every quoted value and every number taken out, so it can be shown
-/// without anything from the note: `invalid type: string "abc"` becomes
-/// `invalid type: string "…"`, and each run of digits becomes `9`.
-fn without_values(message: &str) -> String {
-    let mut out = String::new();
-    let mut quote = None;
-    for character in message.chars() {
-        match quote {
-            Some(end) if character == end => {
-                out.push('…');
-                out.push(character);
-                quote = None;
-            }
-            Some(_) => {}
-            None if character == '"' || character == '`' => {
-                out.push(character);
-                quote = Some(character);
-            }
-            None if character.is_ascii_digit() => {
-                if !out.ends_with('9') {
-                    out.push('9');
-                }
-            }
-            None => out.push(character),
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn values_are_taken_out_of_an_error() {
-        assert_eq!(
-            without_values(
-                "invalid type: string \"Ada wrote\", expected u64 at line 12 column 345"
-            ),
-            "invalid type: string \"…\", expected u9 at line 9 column 9"
-        );
-        assert_eq!(without_values("missing field `id`"), "missing field `…`");
-    }
 }

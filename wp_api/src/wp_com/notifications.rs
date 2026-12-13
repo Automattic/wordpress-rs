@@ -949,8 +949,9 @@ pub struct UnparsableNotification {
     /// The note's type, as the API sent it, when that could be parsed.
     #[uniffi(default = None)]
     pub note_type: Option<String>,
-    /// Why it couldn't be parsed. When it gives a line and column, they count from the start of
-    /// the note's JSON, not the page's.
+    /// Why it couldn't be parsed, with the note's values taken out, so it can be logged or
+    /// reported without the note's text. Field names and positions stay. When it gives a line
+    /// and column, they count from the start of the note's JSON, not the page's.
     pub error: String,
 }
 
@@ -970,11 +971,46 @@ fn sort_notes<T>(notes: LenientVec<T>) -> (Vec<T>, Vec<UnparsableNotification>) 
                 note_type: field("type")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string),
-                error: note.error.to_string(),
+                error: without_values(&note.error.to_string()),
             }
         })
         .collect();
     (notes.valid, unparsable)
+}
+
+/// A parse error's message with the values it quotes from the note replaced by `…`.
+///
+/// A value is text in double quotes, such as `string "Sam Example wrote"`, or text in
+/// backticks, such as ``integer `2` ``. Text in backticks right after `field ` is a field's
+/// name, such as ``missing field `read` ``, and stays.
+fn without_values(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut characters = message.chars();
+    while let Some(character) = characters.next() {
+        out.push(character);
+        let is_value = match character {
+            '"' => true,
+            '`' => !out[..out.len() - 1].ends_with("field "),
+            _ => continue,
+        };
+        let mut name = String::new();
+        let mut escaped = false;
+        for inner in characters.by_ref() {
+            if escaped {
+                escaped = false;
+            } else if inner == '\\' && character == '"' {
+                escaped = true;
+            } else if inner == character {
+                break;
+            }
+            if !is_value {
+                name.push(inner);
+            }
+        }
+        out.push_str(if is_value { "…" } else { &name });
+        out.push(character);
+    }
+    out
 }
 
 /// The answer to `GET /me?fields=has_unseen_notes`: whether the notifications bell should be
@@ -1103,8 +1139,8 @@ mod de {
                     IdEntry::Number(id) => Ok(id),
                     IdEntry::Text(text) => text
                         .parse()
-                        .map_err(|_| format!("`{name}` isn't an ID: {text:?}")),
-                    IdEntry::Flag(flag) => Err(format!("`{name}` isn't an ID: {flag}")),
+                        .map_err(|_| format!("field `{name}` is text that isn't an ID")),
+                    IdEntry::Flag(_) => Err(format!("field `{name}` is a flag, not an ID")),
                 }
             }
             let mut take = |name: &str| {
@@ -1115,7 +1151,7 @@ mod de {
             };
             // Post and comment IDs are signed.
             let signed = |name: &str, id: Option<u64>| {
-                id.map(|id| i64::try_from(id).map_err(|_| format!("`{name}` is too large: {id}")))
+                id.map(|id| i64::try_from(id).map_err(|_| format!("field `{name}` is too large")))
                     .transpose()
             };
             let site = take("site")?.map(WpComSiteId);
@@ -1127,7 +1163,7 @@ mod de {
             let prompt = match entries.remove("prompt") {
                 None => None,
                 Some(IdEntry::Flag(flag)) => Some(flag),
-                Some(_) => return Err("`prompt` isn't a flag".to_string()),
+                Some(_) => return Err("field `prompt` isn't a flag".to_string()),
             };
             let other = entries
                 .into_iter()
@@ -1610,6 +1646,41 @@ mod tests {
             .and_then(|meta| meta.post)
             .expect("the post context");
         assert_eq!(post.date, None);
+    }
+
+    #[rstest]
+    #[case(
+        r#"invalid type: string "Sam Example \"wrote\"", expected u64 at line 12 column 345"#,
+        r#"invalid type: string "…", expected u64 at line 12 column 345"#
+    )]
+    #[case(
+        "invalid value: integer `2`, expected 0 or 1",
+        "invalid value: integer `…`, expected 0 or 1"
+    )]
+    #[case("missing field `read`", "missing field `read`")]
+    #[case(
+        "field `site` is text that isn't an ID",
+        "field `site` is text that isn't an ID"
+    )]
+    fn test_an_error_without_the_note_values(#[case] message: &str, #[case] expected: &str) {
+        assert_eq!(without_values(message), expected);
+    }
+
+    /// The error a page gives for a note it couldn't parse doesn't repeat the note's text.
+    #[test]
+    fn test_an_unparsable_note_error_leaves_out_its_text() {
+        let mut value = minimal_note();
+        // serde quotes a string it didn't expect, so this would put the text in the error.
+        value["read"] = json!("Sam Example wrote about Hello World");
+        let page = page(&json!({ "last_seen_time": 0, "notes": [value] }).to_string());
+        let [unparsable] = &page.unparsable_notes[..] else {
+            panic!("Expected one note that couldn't be parsed");
+        };
+        assert!(
+            !unparsable.error.contains("Sam Example"),
+            "{:?} repeats the note's text",
+            unparsable.error
+        );
     }
 
     #[test]
