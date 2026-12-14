@@ -333,8 +333,8 @@ struct RawReaderDateRange {
 
 impl From<RawReaderDateRange> for ReaderDateRange {
     fn from(raw: RawReaderDateRange) -> Self {
-        let (before, unreadable_before) = date_range_bound(raw.before);
-        let (after, unreadable_after) = date_range_bound(raw.after);
+        let (before, unreadable_before) = sent_date(raw.before);
+        let (after, unreadable_after) = sent_date(raw.after);
         Self {
             before,
             after,
@@ -344,8 +344,8 @@ impl From<RawReaderDateRange> for ReaderDateRange {
     }
 }
 
-/// One end of a date range: the date, or what the API sent when that isn't a date that can be read.
-fn date_range_bound(sent: Option<serde_json::Value>) -> (Option<WpGmtDateTime>, Option<String>) {
+/// A date the API sent: the date, or what the API sent when that isn't a date that can be read.
+fn sent_date(sent: Option<serde_json::Value>) -> (Option<WpGmtDateTime>, Option<String>) {
     let Some(sent) = sent else {
         return (None, None);
     };
@@ -374,6 +374,20 @@ pub struct ReaderUnreadablePost {
     pub identity: Option<ReaderPostSaveIdentity>,
     /// Why it couldn't be read. A line and column in it count from the start of the post.
     pub error: String,
+    /// The post's [`ReaderPost::date`]. `None` when the API left it out, and when what it sent is
+    /// in [`Self::unreadable_date`].
+    #[uniffi(default = None)]
+    pub date: Option<WpGmtDateTime>,
+    /// What the API sent for the post's date, when that isn't a date that can be read.
+    #[uniffi(default = None)]
+    pub unreadable_date: Option<String>,
+}
+
+/// The date of a post that couldn't be read.
+#[derive(Deserialize)]
+struct RawUnreadablePostDate {
+    #[serde(default)]
+    date: Option<serde_json::Value>,
 }
 
 /// Sorts a page's posts into the ones that were read and the ones that weren't.
@@ -386,18 +400,26 @@ pub(crate) fn sort_posts<T>(posts: LenientVec<T>) -> (Vec<T>, Vec<ReaderUnreadab
     (posts.valid, unreadable)
 }
 
-/// A post that couldn't be read, with its IDs when those can be.
+/// A post that couldn't be read, with its IDs and date when those can be.
 fn unreadable_post(json: &RawValue, error: String) -> ReaderUnreadablePost {
+    let sent = serde_json::from_str::<RawUnreadablePostDate>(json.get())
+        .ok()
+        .and_then(|raw| raw.date);
+    let (date, unreadable_date) = sent_date(sent);
     ReaderUnreadablePost {
         identity: serde_json::from_str(json.get()).ok(),
         error,
+        date,
+        unreadable_date,
     }
 }
 
 /// A page of a Reader stream that pages by date, newest first.
 ///
 /// For the next page, pass [`ReaderDateRange::after`] as `before`. A site stream sends no
-/// `date_range`, so pass its oldest post's date. A stream has ended when a page has no posts.
+/// `date_range`, so pass the oldest date of its posts and of its unreadable posts'
+/// [`ReaderUnreadablePost::date`]. An unreadable post whose date can't be read either has no date
+/// to pass. A stream has ended when a page has neither posts nor unreadable posts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderPostsResponse")]
 pub struct ReaderPostsResponse {
@@ -441,7 +463,7 @@ impl From<RawReaderPostsResponse> for ReaderPostsResponse {
 }
 
 /// Query parameters for the Reader streams that page by date: Following, a site's posts, and a
-/// feed's posts. For the next page, pass the oldest post's date as `before`.
+/// feed's posts. For the next page, see [`ReaderPostsResponse`].
 ///
 /// The other streams that page by date have parameters of their own: [`ReaderLikedPostsParams`],
 /// [`ReaderOrganizationPostsParams`] and [`ReaderFreshlyPressedParams`].
@@ -511,7 +533,8 @@ impl_as_query_value_from_to_string!(ReaderStreamOrder);
 /// The stream is ordered by when the user liked each post, newest like first, and `before` and
 /// `after` compare with that time rather than with when a post was published. For the next page,
 /// pass the page's [`ReaderDateRange::after`] as `before`: it's the last post's
-/// [`ReaderPost::date_liked`]. The stream has ended when a page has no posts.
+/// [`ReaderPost::date_liked`]. The stream has ended when a page has neither posts nor unreadable
+/// posts.
 ///
 /// It takes no language: with `lang`, `locale` or `_locale` it's the same posts (measured on
 /// 2026-11-20). `locale` only changes how some characters are written, such as `&rsquo;` for
@@ -552,7 +575,7 @@ pub struct ReaderLikedPostsParams {
 ///
 /// Both are ordered by when each post was published, newest first. For the next page, pass the
 /// page's [`ReaderDateRange::after`], the last post's date, as `before`. The stream has ended when
-/// a page has no posts.
+/// a page has neither posts nor unreadable posts.
 ///
 /// The API declares the same parameters for both. What each one does was checked on the Automattic
 /// stream only: the account used had no P2 posts.
@@ -595,7 +618,7 @@ pub struct ReaderOrganizationPostsParams {
 /// first. That's about one post a day, and the newest can be a few hours in the future. `before`
 /// and `after` compare with that time rather than with when a post was published. For the next
 /// page, pass the page's [`ReaderDateRange::after`] as `before`. The stream has ended when a page
-/// has no posts.
+/// has neither posts nor unreadable posts.
 ///
 /// The API also takes `format=rss`, which redirects to an RSS feed, so it isn't here. It takes no
 /// language: with `lang`, `locale` or `_locale` it's the same posts (measured on 2026-11-20).
@@ -894,6 +917,8 @@ impl From<RawReaderListPostsResponse> for ReaderListPostsResponse {
                 unreadable_posts.push(ReaderUnreadablePost {
                     identity: None,
                     error,
+                    date: None,
+                    unreadable_date: None,
                 });
                 continue;
             }
@@ -3059,6 +3084,37 @@ mod tests {
             "{}",
             unreadable.error
         );
+        assert_eq!(unreadable.date, None);
+        assert_eq!(unreadable.unreadable_date.as_deref(), Some(UNREADABLE_DATE));
+    }
+
+    /// A site stream sends no `date_range`, so a page whose posts can't be read pages on with the
+    /// unreadable posts' dates.
+    #[test]
+    fn test_an_unreadable_post_keeps_a_date_that_can_be_read() {
+        let page: ReaderPostsResponse = serde_json::from_value(json!({
+            "found": 50,
+            "posts": [
+                {
+                    "ID": 1,
+                    "site_ID": 10,
+                    "date": "2026-11-17T09:00:00+00:00",
+                    "modified": UNREADABLE_DATE,
+                },
+                { "ID": 2, "site_ID": 10, "modified": UNREADABLE_DATE },
+            ],
+        }))
+        .expect("the page parses");
+
+        assert!(page.posts.is_empty());
+        let dates: Vec<_> = page
+            .unreadable_posts
+            .iter()
+            .map(|post| (post.date.clone(), post.unreadable_date.clone()))
+            .collect();
+        let date = deserialize_optional_wp_gmt_date_time(&json!("2026-11-17T09:00:00+00:00"))
+            .expect("the date parses");
+        assert_eq!(dates, [(date, None), (None, None)]);
     }
 
     #[test]
