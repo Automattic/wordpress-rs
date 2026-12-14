@@ -588,6 +588,7 @@ public typealias SendFeedbackResponse = WordPressAPIInternal.SendFeedbackRespons
 
 // MARK: - Jetpack
 public typealias JetpackConnectionClient = WordPressAPIInternal.JetpackConnectionClient
+public typealias JetpackVideoPress = WordPressAPIInternal.JetpackVideoPress
 
 // MARK: - Persistence
 public typealias Account = WordPressAPIInternal.Account
