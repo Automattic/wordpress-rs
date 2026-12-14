@@ -519,16 +519,35 @@ where
         .ok_or_else(|| serde::de::Error::custom("expected an ID that is a number above 0"))
 }
 
-/// An ID the API sends as a number or a string, and as `0`, `false`, `""` or `null` when there
-/// isn't one.
+/// An ID the API sends as a number or a string, and as `0`, `false`, `""`, `null` or a negative
+/// number when there isn't one. Anything else, such as text that isn't a number or an ID too
+/// large for its type, is an error.
 fn deserialize_optional_id<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: FromId,
 {
-    Ok(deserialize_optional_count(deserializer)?
-        .filter(|id| *id != 0)
-        .and_then(T::from_id))
+    use serde::de::Error;
+    use serde_json::Value;
+
+    let id = match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::String(text)) if text.is_empty() => return Ok(None),
+        Some(Value::Number(number)) if number.as_i64().is_some_and(|id| id < 0) => return Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .ok_or_else(|| D::Error::custom("expected an ID, a whole number"))?,
+        Some(Value::String(text)) => text
+            .parse()
+            .map_err(|_| D::Error::custom("expected an ID, text that is a whole number"))?,
+        Some(_) => return Err(D::Error::custom("expected an ID")),
+    };
+    if id == 0 {
+        return Ok(None);
+    }
+    T::from_id(id)
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("an ID too large for its type"))
 }
 
 /// The ID types a comment holds: comment, post and site user IDs are signed, and WordPress.com
@@ -567,33 +586,48 @@ impl FromId for WpComSiteId {
     }
 }
 
-/// A count the API sends as a number or a string. Anything that isn't one reads as `None` rather
-/// than failing the comment.
+/// A count the API sends as a number or a string, or `null`. Anything else, such as a negative
+/// number or text that isn't a number, is an error.
 fn deserialize_optional_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(
-        match Option::<serde_json::Value>::deserialize(deserializer)? {
-            Some(serde_json::Value::Number(number)) => number.as_u64(),
-            Some(serde_json::Value::String(text)) => text.parse().ok(),
-            _ => None,
-        },
-    )
+    use serde::de::Error;
+    use serde_json::Value;
+
+    match Option::<Value>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("expected a count, a whole number of 0 or more")),
+        Some(Value::String(text)) => text
+            .parse()
+            .map(Some)
+            .map_err(|_| D::Error::custom("expected a count, text that is a whole number")),
+        Some(_) => Err(D::Error::custom("expected a count")),
+    }
 }
 
 /// An object, or `None` for `false`, which the API sends for a comment with no parent, and for
-/// `null` or an empty list.
+/// `null` or an empty list. Anything else is an error.
 fn deserialize_object_or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
-    match Option::<serde_json::Value>::deserialize(deserializer)? {
-        Some(value @ serde_json::Value::Object(_)) => serde_json::from_value(value)
+    use serde::de::Error;
+    use serde_json::Value;
+
+    match Option::<Value>::deserialize(deserializer)? {
+        Some(value @ Value::Object(_)) => serde_json::from_value(value)
             .map(Some)
-            .map_err(serde::de::Error::custom),
-        _ => Ok(None),
+            .map_err(D::Error::custom),
+        None | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Array(list)) if list.is_empty() => Ok(None),
+        Some(_) => Err(D::Error::custom(
+            "expected an object, `false` or an empty list",
+        )),
     }
 }
 
@@ -744,6 +778,25 @@ mod tests {
     fn test_a_comment_without_a_parent(#[case] parent: serde_json::Value) {
         let comment = comment(json!({ "ID": 5, "parent": parent }));
         assert_eq!(comment.parent_id, None);
+    }
+
+    /// A malformed ID, parent or count fails the comment, so a reply with a bad parent can't pass
+    /// for a top-level comment.
+    #[rstest]
+    #[case::parent_id_not_a_number(json!({ "ID": 5, "parent": { "ID": "four" } }))]
+    #[case::parent_id_true(json!({ "ID": 5, "parent": { "ID": true } }))]
+    #[case::parent_not_an_object(json!({ "ID": 5, "parent": "4" }))]
+    #[case::parent_true(json!({ "ID": 5, "parent": true }))]
+    #[case::post_id_a_fraction(json!({ "ID": 5, "post": { "ID": 1.5 } }))]
+    #[case::author_id_too_large(json!({
+        "ID": 5,
+        "author": { "ID": 18_446_744_073_709_551_615u64, "profile_URL": "https://gravatar.com/example" }
+    }))]
+    #[case::like_count_not_a_number(json!({ "ID": 5, "like_count": "many" }))]
+    #[case::like_count_negative(json!({ "ID": 5, "like_count": -1 }))]
+    #[case::like_count_false(json!({ "ID": 5, "like_count": false }))]
+    fn test_a_malformed_value_fails_the_comment(#[case] comment: serde_json::Value) {
+        assert!(serde_json::from_value::<ReaderComment>(comment).is_err());
     }
 
     #[rstest]
