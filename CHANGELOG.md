@@ -7,9 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **Internal:** CI skips unrelated wrapper checks on pull requests and trunk pushes. Trunk still publishes commit-specific Swift and Kotlin artifacts.
 ### Added
 
 - Reading the user's WordPress.com notifications, through `WpComApiClient::notifications`. `list` returns a page of notes, newest first, and `get` fetches one. `list_hashes` returns only each note's ID and hash, a number that changes when the server rebuilds a note that changed, and `list_ids` only its ID. Comparing hashes lets an app find the notes that changed without downloading them all. A note that can't be parsed is listed in the page's `unparsable_notes` without failing the page. Swift has these as `WPComApiClient.notifications`.
@@ -24,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Internal:** CI skips unrelated wrapper checks on pull requests and trunk pushes. Trunk still publishes commit-specific Swift and Kotlin artifacts.
 - The Swift, Kotlin and `reqwest` executors keep a request's own `User-Agent` if it sets one, instead of using the library's. Two requests the library builds set their own: a Reader page view, and the WordPress.org update check (`WordPress/{version}; {site}`). Until now the update check's was replaced by the library's on `reqwest` and Kotlin, and sent together with it on Swift. It's now sent as the update check sets it.
 
 ### Fixed
