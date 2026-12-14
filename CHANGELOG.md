@@ -9,7 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Reading the user's WordPress.com notifications, through `WpComApiClient::notifications`. `list` returns a page of notes, newest first, and `get` fetches one. `list_hashes` returns only each note's ID and hash, a number that changes when the server rebuilds a note that changed, and `list_ids` only its ID. Comparing hashes lets an app find the notes that changed without downloading them all. A note that can't be parsed is listed in the page's `unparsable_notes` without failing the page. Swift has these as `WPComApiClient.notifications`.
+- Marking WordPress.com notifications read, unread and seen, with `mark_read`, `mark_all_read` and `mark_seen` on the same `notifications`. `mark_read` takes a `NotificationReadChanges`, a `first` change and the `rest`, so a request always has at least one note. `WpComApiClient::me().unseen_notes()` says whether the notifications bell should be lit.
+- **Internal:** `non_empty_list!` declares a list type that always has at least one item, for parameters an empty list would break. It's a record with a required `first` item and the `rest`, so Swift and Kotlin can't build an empty one either.
+- **Internal:** The localization parser reads plural forms, written as a Fluent select expression such as `{ $count -> [one] … *[other] … }`. The generated function for such a message takes the selector, when it's a variable such as `$count`, and each variable the variants read. A message gets one argument per variable, however many times it reads it. `wp_localization_validation` reports a translated plural that leaves out one of these variables. A message that calls a function, such as `NUMBER($count)`, as a value or a selector, is an error, as the generated function wouldn't take the variables inside the call. In `en-US/main.ftl` it fails the build, and `wp_localization_validation` reports it in any language.
+- WordPress.com Reader comments, through `WpComApiClient::reader_comments` (`WPComApiClient.readerComments` in Swift). `list` returns a page of a post's comments as `ReaderCommentsResponse`, with the total in `found`. A comment that can't be parsed is listed in `unreadable_comments` instead of failing the page. For a Jetpack site, pass `force: "wpcom"` to get each comment's likes. `new_comment` and `new_reply` post a comment and return it. `subscription`, `subscribe`, `unsubscribe` and `update_subscription` read and change the user's subscription to a post's comments, including whether it sends notifications.
+- WordPress.com Reader seen status, through `WpComApiClient::reader_seen` (`WPComApiClient.readerSeen` in Swift): mark posts as seen or unseen. A post from a WordPress.com or Jetpack site is marked by its site and post IDs, and a post from an RSS feed by its feed IDs. `reader_post_is_feed_item` (`ReaderPostSaveIdentity.isFeedItem` in Swift) tells which.
+- WordPress.com Reader blocked sites, through `WpComApiClient::reader_blocks` (`WPComApiClient.readerBlocks` in Swift): list the sites the user blocked, and block or unblock one. Blocking a site the user follows also unfollows it, and `ReaderBlockSiteResponse.follow_changed` says when that happened.
+- Counting a Reader page view: `reader_page_view_request` (`ReaderPageView.request` in Swift) builds the request that counts a view of a post in its site's stats, for the app to send. It must go out with the app's `User-Agent`: a site's stats ignore views whose `User-Agent` contains `wordpress`, which the library's does. `reader_page_view_user_agent_counts` (`ReaderPageView.userAgentCounts` in Swift) checks a `User-Agent`.
+- **Internal:** `wp_com_e2e` has trials for Reader comments, blocked sites and seen status.
 - `reader_likes().get_comment_like_state` returns whether the current user likes a WordPress.com comment and its total like count.
+
+### Changed
+
+- The Swift, Kotlin and `reqwest` executors keep a request's own `User-Agent` if it sets one, instead of using the library's. Two requests the library builds set their own: a Reader page view, and the WordPress.org update check (`WordPress/{version}; {site}`). Until now the update check's was replaced by the library's on `reqwest` and Kotlin, and sent together with it on Swift. It's now sent as the update check sets it.
+
+### Fixed
+
+- `reader_saved_key_for_post` keys a Reader post with `ID` `0` and a feed item ID by its feed item. The API sends such posts for a feed whose site it no longer serves, and they had no key.
 
 ## [0.13.0] - 2026-12-09
 
