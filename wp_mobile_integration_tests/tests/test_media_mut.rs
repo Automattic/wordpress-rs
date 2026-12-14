@@ -82,3 +82,67 @@ async fn test_create_media_inserts_into_media_collection() {
 
     RestoreServer::all().await;
 }
+
+#[tokio::test]
+#[serial]
+async fn test_author_view_context_collection_lists_admin_media() {
+    let admin_ctx = create_test_context();
+    let uploaded = admin_ctx
+        .service
+        .media()
+        .create_media(
+            &MediaCreateParams {
+                title: Some("Admin Uploaded Media".to_string()),
+                file_path: MEDIA_TEST_FILE_PATH.to_string(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("admin should be able to upload media");
+
+    let author_ctx = create_test_context_as_author();
+    let author_me = author_ctx
+        .api
+        .users()
+        .retrieve_me_with_view_context()
+        .await
+        .expect("author should be able to retrieve own user")
+        .data;
+    assert_ne!(
+        uploaded.author, author_me.id,
+        "uploaded media should belong to admin, not the author user"
+    );
+
+    let collection = author_ctx
+        .service
+        .media()
+        .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 10);
+
+    let result = collection
+        .refresh()
+        .await
+        .expect("author refresh should succeed in view context");
+    assert!(
+        result.total_items > 0,
+        "expected author view-context collection to list site media"
+    );
+
+    let items = collection
+        .load_items()
+        .await
+        .expect("load_items should succeed for author");
+    let found = items
+        .iter()
+        .find(|item| item.id == uploaded.id.0)
+        .expect("author view-context collection should list media uploaded by admin");
+    match &found.state {
+        MediaItemState::Fresh { data } => {
+            assert_eq!(data.data.author, uploaded.author);
+            assert_eq!(data.data.title.rendered, uploaded.title.rendered);
+        }
+        other => panic!("expected Fresh state for admin-uploaded media, got {other:?}"),
+    }
+
+    RestoreServer::all().await;
+}
