@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `VideoMediaDetails.created_timestamp` is now signed (`Option<i64>`, `Int64?` in Swift, `Long?` in Kotlin) instead of unsigned (`Option<u64>`). MP4 files without a creation time come back from WordPress with `created_timestamp: -2082844800`, which previously failed video parsing and caused `parse_as_mime_type` to fall through to audio or document.
 - The Swift, Kotlin and `reqwest` executors keep a request's own `User-Agent` if it sets one, instead of using the library's. Two requests the library builds set their own: a Reader page view, and the WordPress.org update check (`WordPress/{version}; {site}`). Until now the update check's was replaced by the library's on `reqwest` and Kotlin, and sent together with it on Swift. It's now sent as the update check sets it.
 
 ### Fixed
