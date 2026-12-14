@@ -144,7 +144,9 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         if top_level > number as usize {
                             return Err("A page has too many top-level comments".into());
                         }
-                        if top_level < number as usize {
+                        // A last page that's full is caught by the count instead: asking past it
+                        // isn't something this trial checks.
+                        if top_level < number as usize || total >= found {
                             break;
                         }
                     }
