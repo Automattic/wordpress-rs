@@ -519,9 +519,9 @@ where
         .ok_or_else(|| serde::de::Error::custom("expected an ID that is a number above 0"))
 }
 
-/// An ID the API sends as a number or a string, and as `0`, `false`, `""`, `null` or a negative
-/// number when there isn't one. Anything else, such as text that isn't a number or an ID too
-/// large for its type, is an error.
+/// An ID, as a number or as text. `0`, `false`, `""`, `null` and a negative number read as
+/// `None`: the API sends `0` for the author of a comment who has no account. Anything else, such
+/// as text that isn't a number or an ID too large for its type, is an error.
 fn deserialize_optional_id<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -586,8 +586,8 @@ impl FromId for WpComSiteId {
     }
 }
 
-/// A count the API sends as a number or a string, or `null`. Anything else, such as a negative
-/// number or text that isn't a number, is an error.
+/// A count, as a number or as text, or `null` for none. Anything else, such as a negative number
+/// or text that isn't a number, is an error.
 fn deserialize_optional_count<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
