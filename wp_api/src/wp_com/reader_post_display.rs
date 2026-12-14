@@ -7,7 +7,10 @@
 
 use crate::wp_com::reader_posts::{ReaderPost, reader_post_display_image_url};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The most characters a summary has, counting the `…` that ends one that was cut.
@@ -621,11 +624,15 @@ enum Text {
 /// The text of `html`, up to `max_bytes` of it: tags are removed, character references are
 /// decoded, and each run of whitespace is one space. A space stands in for each tag that ends a
 /// line or a block, so `<p>One</p><p>Two</p>` and `One<br>Two` don't run their words together.
+///
+/// An element that hides its content hides nothing when it's never closed, so a `<figure>` left
+/// open doesn't hide the rest of the post.
 fn html_text(html: &str, which: Text, max_bytes: usize) -> String {
+    let closed = closed_elements(html);
     let mut text = String::new();
     // The element whose content is being left out, and how many elements of its name are open.
     let mut hidden: Option<(&str, usize)> = None;
-    for token in HtmlTokens::new(html) {
+    for (index, token) in HtmlTokens::new(html).enumerate() {
         if let Some((name, depth)) = &mut hidden {
             match token {
                 HtmlToken::Open(tag) if tag.is(name) && !tag.is_self_closing => *depth += 1,
@@ -655,7 +662,7 @@ fn html_text(html: &str, which: Text, max_bytes: usize) -> String {
                 if separates_words(tag.name) && !text.ends_with(' ') {
                     text.push(' ');
                 }
-                if !tag.is_self_closing && hides_text(&tag, which) {
+                if !tag.is_self_closing && hides_text(&tag, which) && closed.contains(&index) {
                     hidden = Some((tag.name, 1));
                 }
             }
@@ -675,6 +682,28 @@ fn html_text(html: &str, which: Text, max_bytes: usize) -> String {
     }
     text.truncate(end);
     text
+}
+
+/// The elements of `html` that are closed, each as the index of its opening tag among
+/// [`HtmlTokens`]. A closing tag closes the latest element of its name that's still open.
+fn closed_elements(html: &str) -> HashSet<usize> {
+    let mut open: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut closed = HashSet::new();
+    for (index, token) in HtmlTokens::new(html).enumerate() {
+        match token {
+            HtmlToken::Open(tag) if !tag.is_self_closing => open
+                .entry(tag.name.to_ascii_lowercase())
+                .or_default()
+                .push(index),
+            HtmlToken::Close(name) => {
+                if let Some(opened) = open.get_mut(&name.to_ascii_lowercase()).and_then(Vec::pop) {
+                    closed.insert(opened);
+                }
+            }
+            _ => {}
+        }
+    }
+    closed
 }
 
 fn is_any_of(name: &str, names: &[&str]) -> bool {
@@ -1940,6 +1969,20 @@ mod tests {
         assert_eq!(card_type(fields), expected);
     }
 
+    /// A `<figure>` that's never closed hides nothing, so the text after it still counts.
+    #[rstest]
+    #[case::closed("</figure>")]
+    #[case::never_closed("")]
+    fn test_card_type_counts_the_text_after_a_figure(#[case] close: &str) {
+        let mut fields = photo_fields();
+        fields["content"] = json!(format!(
+            "<figure>{}{close}<p>{}</p>",
+            image("photo", 1200, 800),
+            "no ".repeat(29)
+        ));
+        assert_eq!(card_type(fields), ReaderPostCardType::Default);
+    }
+
     #[test]
     fn test_card_type_of_a_video() {
         let fields = json!({
@@ -2127,6 +2170,7 @@ mod tests {
     #[case::nested_blocks("<div>", "</div>")]
     #[case::nested_and_never_closed("<blockquote>", "")]
     #[case::nested_hidden_elements("<figure>", "</figure>")]
+    #[case::nested_hidden_elements_never_closed("<figure>", "")]
     #[case::open_brackets("[", "")]
     #[case::bare_shortcode_tags("[a]", "")]
     #[case::less_thans("<", "")]
