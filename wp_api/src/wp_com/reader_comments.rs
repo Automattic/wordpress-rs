@@ -547,7 +547,7 @@ where
     }
     T::from_id(id)
         .map(Some)
-        .ok_or_else(|| D::Error::custom("an ID too large for its type"))
+        .ok_or_else(|| D::Error::custom("the ID is too large for its type"))
 }
 
 /// The ID types a comment holds: comment, post and site user IDs are signed, and WordPress.com
