@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 use wp_api::{
     WpApiParamOrder,
-    media::{MediaListParams, MediaStatus, MediaType, MediaTypeParam, MediaWithEditContext},
+    media::{MediaListParams, MediaStatus, MediaType, MediaTypeParam, MediaWithViewContext},
     posts::{PostId, WpApiParamPostsOrderBy, WpApiParamPostsSearchColumn},
     users::UserId,
 };
@@ -116,7 +116,7 @@ impl MediaListFilter {
     /// - `status`, `author`, `author_exclude`, `slug`, `parent`, `parent_exclude`,
     ///   `media_type`, `mime_type` — checked locally (definite no → false).
     /// - `search`, `search_columns` — server-only; assumed to match.
-    pub fn loosely_matches_media(&self, media: &MediaWithEditContext) -> bool {
+    pub fn loosely_matches_media(&self, media: &MediaWithViewContext) -> bool {
         // Status check
         if !self.status.is_empty() && !self.status.contains(&media.status) {
             return false;
@@ -220,8 +220,8 @@ impl MediaListFilter {
 }
 
 pub(crate) fn compare_media_by_order(
-    a: &MediaWithEditContext,
-    b: &MediaWithEditContext,
+    a: &MediaWithViewContext,
+    b: &MediaWithViewContext,
     orderby: WpApiParamPostsOrderBy,
     order: WpApiParamOrder,
 ) -> Option<Ordering> {
@@ -229,11 +229,7 @@ pub(crate) fn compare_media_by_order(
         WpApiParamPostsOrderBy::Date => a.date_gmt.0.cmp(&b.date_gmt.0),
         WpApiParamPostsOrderBy::Modified => a.modified_gmt.0.cmp(&b.modified_gmt.0),
         WpApiParamPostsOrderBy::Id => a.id.0.cmp(&b.id.0),
-        WpApiParamPostsOrderBy::Title => {
-            let a_title = a.title.raw.as_deref().unwrap_or(a.title.rendered.as_str());
-            let b_title = b.title.raw.as_deref().unwrap_or(b.title.rendered.as_str());
-            a_title.cmp(b_title)
-        }
+        WpApiParamPostsOrderBy::Title => a.title.rendered.cmp(&b.title.rendered),
         WpApiParamPostsOrderBy::Slug => a.slug.cmp(&b.slug),
         WpApiParamPostsOrderBy::Author => a.author.0.cmp(&b.author.0),
         WpApiParamPostsOrderBy::Parent => {
@@ -580,7 +576,7 @@ mod tests {
         assert_eq!(result, Some(Ordering::Less));
     }
     #[test]
-    fn compare_media_by_title_uses_raw_when_present() {
+    fn compare_media_by_title_compares_rendered_title() {
         let a = MediaBuilder::minimal().with_title("aardvark").build();
         let b = MediaBuilder::minimal().with_title("zebra").build();
         let result =

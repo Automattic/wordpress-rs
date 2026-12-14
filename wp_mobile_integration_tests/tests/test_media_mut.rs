@@ -12,7 +12,7 @@ async fn test_create_media_inserts_into_media_collection() {
     let collection = ctx
         .service
         .media()
-        .create_media_metadata_collection_with_edit_context(MediaListFilter::default(), 10);
+        .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 10);
 
     collection.refresh().await.expect("refresh should succeed");
 

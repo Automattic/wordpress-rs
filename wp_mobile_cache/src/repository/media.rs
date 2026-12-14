@@ -1,13 +1,13 @@
 use crate::{
     DbTable, RowId, SqliteDbError,
-    context::{EditContext, IsContext},
+    context::{IsContext, ViewContext},
     db_types::{
         db_site::DbSite,
         helpers::{
             deserialize_json_value, get_date_string, get_id, get_optional_id, parse_datetime,
             parse_enum, serialize_value_to_json,
         },
-        media::{DbMediaWithEditContext, MediaEditContextColumn},
+        media::{DbMediaWithViewContext, MediaViewContextColumn},
         row_ext::RowExt,
     },
     entity::{EntityId, FullEntity},
@@ -16,10 +16,11 @@ use crate::{
 use rusqlite::{OptionalExtension, Row};
 use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 use wp_api::{
+    WpAdditionalFields,
     media::{
-        MediaCaptionWithEditContext, MediaDescriptionWithEditContext, MediaId, MediaWithEditContext,
+        MediaCaptionWithViewContext, MediaDescriptionWithViewContext, MediaId, MediaWithViewContext,
     },
-    posts::{PostGuidWithEditContext, PostTitleWithEditContext},
+    posts::{PostGuidWithViewContext, PostTitleWithViewContext},
     prelude::WpGmtDateTime,
 };
 
@@ -38,7 +39,7 @@ pub trait MediaContext: IsContext {
 
 /// Repository for managing media in the database.
 ///
-/// Generic over `MediaContext`. Phase 0 only implements `EditContext`.
+/// Generic over `MediaContext`; currently implemented for `ViewContext`.
 pub struct MediaRepository<C: MediaContext> {
     _phantom: PhantomData<C>,
 }
@@ -246,19 +247,19 @@ impl<C: MediaContext> MediaRepository<C> {
     }
 }
 
-impl MediaContext for EditContext {
-    type Media = MediaWithEditContext;
-    type DbMedia = DbMediaWithEditContext;
+impl MediaContext for ViewContext {
+    type Media = MediaWithViewContext;
+    type DbMedia = DbMediaWithViewContext;
 
     fn table() -> DbTable {
-        DbTable::MediaEditContext
+        DbTable::MediaViewContext
     }
 
     fn from_row(row: &Row) -> Result<Self::DbMedia, SqliteDbError> {
-        use MediaEditContextColumn::*;
+        use MediaViewContextColumn::*;
 
         let row_id: RowId = row.get_column(Rowid)?;
-        let db_site_id: RowId = row.get_column(MediaEditContextColumn::DbSiteId)?;
+        let db_site_id: RowId = row.get_column(MediaViewContextColumn::DbSiteId)?;
 
         // media_details is stored as raw JSON text and reconstructed into a `Box<RawValue>`.
         // Parsing here keeps the on-disk payload byte-for-byte identical to what was written,
@@ -272,22 +273,11 @@ impl MediaContext for EditContext {
             payload: media_details_payload,
         });
 
-        // missing_image_sizes is a non-optional Vec<String>, persisted as a JSON array.
-        let missing_image_sizes_json: String = row.get_column(MissingImageSizes)?;
-        let missing_image_sizes: Vec<String> = serde_json::from_str(&missing_image_sizes_json)
-            .map_err(|e| {
-                SqliteDbError::SqliteError(format!(
-                    "Failed to parse missing_image_sizes JSON: {}",
-                    e
-                ))
-            })?;
-
-        let media = MediaWithEditContext {
+        let media = MediaWithViewContext {
             id: get_id(row, Id)?,
             date: get_date_string(row, Date)?,
             date_gmt: parse_datetime(row, DateGmt)?,
-            guid: PostGuidWithEditContext {
-                raw: row.get_column(GuidRaw)?,
+            guid: PostGuidWithViewContext {
                 rendered: row.get_column(GuidRendered)?,
             },
             link: row.get_column(Link)?,
@@ -296,11 +286,7 @@ impl MediaContext for EditContext {
             slug: row.get_column(Slug)?,
             status: parse_enum(row, Status)?,
             post_type: row.get_column(PostType)?,
-            password: row.get_column(Password)?,
-            permalink_template: row.get_column(PermalinkTemplate)?,
-            generated_slug: row.get_column(GeneratedSlug)?,
-            title: PostTitleWithEditContext {
-                raw: row.get_column(TitleRaw)?,
+            title: PostTitleWithViewContext {
                 rendered: row.get_column(TitleRendered)?,
             },
             author: get_id(row, Author)?,
@@ -308,12 +294,10 @@ impl MediaContext for EditContext {
             ping_status: parse_enum(row, PingStatus)?,
             template: row.get_column(Template)?,
             alt_text: row.get_column(AltText)?,
-            caption: MediaCaptionWithEditContext {
-                raw: row.get_column(CaptionRaw)?,
+            caption: MediaCaptionWithViewContext {
                 rendered: row.get_column(CaptionRendered)?,
             },
-            description: MediaDescriptionWithEditContext {
-                raw: row.get_column(DescriptionRaw)?,
+            description: MediaDescriptionWithViewContext {
                 rendered: row.get_column(DescriptionRendered)?,
             },
             media_type: parse_enum(row, MediaType)?,
@@ -321,16 +305,13 @@ impl MediaContext for EditContext {
             media_details,
             post_id: get_optional_id(row, PostId)?,
             source_url: row.get_column(SourceUrl)?,
-            missing_image_sizes,
-            additional_fields: None,
+            additional_fields: deserialize_json_value::<WpAdditionalFields>(
+                row.get_column(AdditionalFields)?,
+            )?
+            .map(Arc::new),
         };
 
-        // The edit-context table keeps writing NULL for `additional_fields` and returns
-        // `None` on read until the view-context media table replaces it.
-        let _additional_fields: Option<wp_api::WpAdditionalFields> =
-            deserialize_json_value(row.get_column(AdditionalFields)?)?;
-
-        Ok(DbMediaWithEditContext {
+        Ok(DbMediaWithViewContext {
             row_id,
             db_site_id,
             media,
@@ -343,8 +324,8 @@ impl MediaContext for EditContext {
     }
 }
 
-impl MediaRepository<EditContext> {
-    /// Upsert a media row with edit context (atomic transaction).
+impl MediaRepository<ViewContext> {
+    /// Upsert a media row with view context (atomic transaction).
     ///
     /// Uses a transaction even though only one table is touched, matching the posts
     /// pattern and leaving room for future composability (e.g. associated metadata
@@ -353,33 +334,23 @@ impl MediaRepository<EditContext> {
         &self,
         transaction_manager: &mut impl TransactionManager,
         site: &DbSite,
-        media: &MediaWithEditContext,
+        media: &MediaWithViewContext,
     ) -> Result<EntityId, SqliteDbError> {
         let tx = transaction_manager.transaction()?;
-
-        let missing_image_sizes_json =
-            serde_json::to_string(&media.missing_image_sizes).map_err(|e| {
-                SqliteDbError::SqliteError(format!(
-                    "Failed to serialize missing_image_sizes: {}",
-                    e
-                ))
-            })?;
 
         let upsert_sql = format!(
             r#"
             INSERT INTO {} (
                 db_site_id, id, date, date_gmt, link, modified, modified_gmt, slug, status, post_type,
-                password, permalink_template, generated_slug, author, comment_status, ping_status,
-                template, alt_text, media_type, mime_type, source_url, post_id, missing_image_sizes,
-                guid_raw, guid_rendered, title_raw, title_rendered,
-                caption_raw, caption_rendered, description_raw, description_rendered,
+                author, comment_status, ping_status,
+                template, alt_text, media_type, mime_type, source_url, post_id,
+                guid_rendered, title_rendered, caption_rendered, description_rendered,
                 media_details, additional_fields
             ) VALUES (
                 :db_site_id, :id, :date, :date_gmt, :link, :modified, :modified_gmt, :slug, :status, :post_type,
-                :password, :permalink_template, :generated_slug, :author, :comment_status, :ping_status,
-                :template, :alt_text, :media_type, :mime_type, :source_url, :post_id, :missing_image_sizes,
-                :guid_raw, :guid_rendered, :title_raw, :title_rendered,
-                :caption_raw, :caption_rendered, :description_raw, :description_rendered,
+                :author, :comment_status, :ping_status,
+                :template, :alt_text, :media_type, :mime_type, :source_url, :post_id,
+                :guid_rendered, :title_rendered, :caption_rendered, :description_rendered,
                 :media_details, :additional_fields
             )
             ON CONFLICT(db_site_id, id) DO UPDATE SET
@@ -391,9 +362,6 @@ impl MediaRepository<EditContext> {
                 slug = excluded.slug,
                 status = excluded.status,
                 post_type = excluded.post_type,
-                password = excluded.password,
-                permalink_template = excluded.permalink_template,
-                generated_slug = excluded.generated_slug,
                 author = excluded.author,
                 comment_status = excluded.comment_status,
                 ping_status = excluded.ping_status,
@@ -403,14 +371,9 @@ impl MediaRepository<EditContext> {
                 mime_type = excluded.mime_type,
                 source_url = excluded.source_url,
                 post_id = excluded.post_id,
-                missing_image_sizes = excluded.missing_image_sizes,
-                guid_raw = excluded.guid_raw,
                 guid_rendered = excluded.guid_rendered,
-                title_raw = excluded.title_raw,
                 title_rendered = excluded.title_rendered,
-                caption_raw = excluded.caption_raw,
                 caption_rendered = excluded.caption_rendered,
-                description_raw = excluded.description_raw,
                 description_rendered = excluded.description_rendered,
                 media_details = excluded.media_details,
                 additional_fields = excluded.additional_fields,
@@ -419,8 +382,6 @@ impl MediaRepository<EditContext> {
             "#,
             Self::table_name()
         );
-
-        let no_additional_fields: Option<wp_api::WpAdditionalFields> = None;
 
         let media_rowid: i64 = tx
             .query_row(
@@ -436,9 +397,6 @@ impl MediaRepository<EditContext> {
                     ":slug": media.slug,
                     ":status": media.status.to_string(),
                     ":post_type": media.post_type,
-                    ":password": media.password.clone(),
-                    ":permalink_template": media.permalink_template,
-                    ":generated_slug": media.generated_slug,
                     ":author": media.author.0,
                     ":comment_status": media.comment_status.to_string(),
                     ":ping_status": media.ping_status.to_string(),
@@ -448,17 +406,12 @@ impl MediaRepository<EditContext> {
                     ":mime_type": media.mime_type,
                     ":source_url": media.source_url,
                     ":post_id": media.post_id.map(|p| p.0),
-                    ":missing_image_sizes": missing_image_sizes_json,
-                    ":guid_raw": media.guid.raw,
                     ":guid_rendered": media.guid.rendered,
-                    ":title_raw": media.title.raw,
                     ":title_rendered": media.title.rendered,
-                    ":caption_raw": media.caption.raw,
                     ":caption_rendered": media.caption.rendered,
-                    ":description_raw": media.description.raw,
                     ":description_rendered": media.description.rendered,
                     ":media_details": media.media_details.payload.get(),
-                    ":additional_fields": serialize_value_to_json(&no_additional_fields)?,
+                    ":additional_fields": serialize_value_to_json(&media.additional_fields)?,
                 },
                 |row| row.get(0),
             )
@@ -466,7 +419,7 @@ impl MediaRepository<EditContext> {
         let media_rowid = RowId(media_rowid);
 
         tx.commit().map_err(SqliteDbError::from)?;
-        Ok(EntityId::new(*site, EditContext::table(), media_rowid))
+        Ok(EntityId::new(*site, ViewContext::table(), media_rowid))
     }
 }
 
@@ -474,13 +427,16 @@ impl MediaRepository<EditContext> {
 mod tests {
     use super::*;
     use crate::{
-        MigrationManager, db_types::self_hosted_site::SelfHostedSite,
-        repository::sites::SiteRepository, test_fixtures::media::MediaBuilder,
+        MigrationManager,
+        db_types::{row_ext::ColumnIndex, self_hosted_site::SelfHostedSite},
+        repository::sites::SiteRepository,
+        test_fixtures::{get_table_column_names, media::MediaBuilder},
     };
     use rusqlite::Connection;
     use wp_api::{
+        jetpack::videopress::{JetpackVideoPress, JetpackVideoPressExtension},
         media::{MediaId, MediaStatus},
-        posts::PostTitleWithEditContext,
+        posts::PostTitleWithViewContext,
     };
 
     fn setup_db() -> (Connection, DbSite) {
@@ -500,10 +456,53 @@ mod tests {
         (conn, db_site)
     }
 
+    /// Verify that MediaViewContextColumn enum values match the actual database schema.
+    /// Protects against column reordering in migrations breaking positional index mapping.
+    #[test]
+    fn test_media_view_context_column_enum_matches_schema() {
+        use MediaViewContextColumn::*;
+
+        let (conn, _site) = setup_db();
+        let columns = get_table_column_names(&conn, "media_view_context");
+
+        assert_eq!(columns[Rowid.as_index()], "rowid");
+        assert_eq!(columns[DbSiteId.as_index()], "db_site_id");
+        assert_eq!(columns[Id.as_index()], "id");
+        assert_eq!(columns[Date.as_index()], "date");
+        assert_eq!(columns[DateGmt.as_index()], "date_gmt");
+        assert_eq!(columns[Link.as_index()], "link");
+        assert_eq!(columns[Modified.as_index()], "modified");
+        assert_eq!(columns[ModifiedGmt.as_index()], "modified_gmt");
+        assert_eq!(columns[Slug.as_index()], "slug");
+        assert_eq!(columns[Status.as_index()], "status");
+        assert_eq!(columns[PostType.as_index()], "post_type");
+        assert_eq!(columns[Author.as_index()], "author");
+        assert_eq!(columns[CommentStatus.as_index()], "comment_status");
+        assert_eq!(columns[PingStatus.as_index()], "ping_status");
+        assert_eq!(columns[Template.as_index()], "template");
+        assert_eq!(columns[AltText.as_index()], "alt_text");
+        assert_eq!(columns[MediaType.as_index()], "media_type");
+        assert_eq!(columns[MimeType.as_index()], "mime_type");
+        assert_eq!(columns[SourceUrl.as_index()], "source_url");
+        assert_eq!(columns[PostId.as_index()], "post_id");
+        assert_eq!(columns[GuidRendered.as_index()], "guid_rendered");
+        assert_eq!(columns[TitleRendered.as_index()], "title_rendered");
+        assert_eq!(columns[CaptionRendered.as_index()], "caption_rendered");
+        assert_eq!(
+            columns[DescriptionRendered.as_index()],
+            "description_rendered"
+        );
+        assert_eq!(columns[MediaDetails.as_index()], "media_details");
+        assert_eq!(columns[LastFetchedAt.as_index()], "last_fetched_at");
+        assert_eq!(columns[AdditionalFields.as_index()], "additional_fields");
+
+        assert_eq!(columns.len(), AdditionalFields.as_index() + 1);
+    }
+
     #[test]
     fn select_by_media_id_returns_none_when_empty() {
         let (conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         let result = repo
             .select_by_media_id(&conn, &site, MediaId(42))
             .expect("select returns ok");
@@ -511,36 +510,78 @@ mod tests {
     }
 
     #[test]
-    fn upsert_then_select_by_media_id_round_trips_fields() {
+    fn upsert_then_select_by_media_id_round_trips_fields_without_additional_fields() {
         let (mut conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
-        let media = MediaBuilder::minimal()
+        let repo = MediaRepository::<ViewContext>::new();
+        let media = MediaBuilder::full()
             .with_id(42)
             .with_slug("media-42")
             .build();
 
-        repo.upsert(&mut conn, &site, &media).expect("upsert");
-        let retrieved = repo
+        let entity_id = repo.upsert(&mut conn, &site, &media).expect("upsert");
+
+        let by_media_id = repo
             .select_by_media_id(&conn, &site, MediaId(42))
             .expect("select")
             .expect("row should exist");
+        assert_eq!(by_media_id.data.media, media);
+        assert!(by_media_id.data.media.additional_fields.is_none());
 
-        assert_eq!(retrieved.data.media.id, MediaId(42));
-        assert_eq!(retrieved.data.media.slug, "media-42");
-        assert_eq!(retrieved.data.media.status, MediaStatus::Inherit);
+        let by_entity_id = repo
+            .select_by_entity_id(&conn, &entity_id)
+            .expect("select by entity_id")
+            .expect("row should exist");
+        assert_eq!(by_entity_id.data.media, media);
+
+        let all = repo.select_all(&conn, &site).expect("select_all");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].data.media, media);
+    }
+
+    #[test]
+    fn upsert_and_read_round_trips_additional_fields_with_jetpack_videopress() {
+        let (mut conn, site) = setup_db();
+        let repo = MediaRepository::<ViewContext>::new();
+        let additional = WpAdditionalFields::from_json_string(
+            r#"{"jetpack_videopress":{"guid":"AbCd1234","needs_playback_token":true}}"#.to_string(),
+        )
+        .expect("valid json");
+        let media = MediaBuilder::minimal()
+            .with_id(77)
+            .with_additional_fields(additional)
+            .build();
+
+        repo.upsert(&mut conn, &site, &media).expect("upsert");
+        let retrieved = repo
+            .select_by_media_id(&conn, &site, MediaId(77))
+            .expect("select")
+            .expect("row should exist");
+
+        assert_eq!(retrieved.data.media, media);
+        assert_eq!(
+            retrieved
+                .data
+                .media
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.parse_jetpack_videopress()),
+            Some(JetpackVideoPress {
+                guid: Some("AbCd1234".to_string()),
+                needs_playback_token: true,
+            })
+        );
     }
 
     #[test]
     fn upsert_twice_with_same_id_updates_in_place_no_duplicate_rows() {
         let (mut conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
 
         let first = MediaBuilder::minimal().with_id(7).build();
         repo.upsert(&mut conn, &site, &first).expect("first upsert");
 
         let mut second = MediaBuilder::minimal().with_id(7).build();
-        second.title = PostTitleWithEditContext {
-            raw: Some("Updated raw".into()),
+        second.title = PostTitleWithViewContext {
             rendered: "Updated rendered".into(),
         };
         repo.upsert(&mut conn, &site, &second)
@@ -552,16 +593,13 @@ mod tests {
             .expect("select")
             .expect("row should exist");
         assert_eq!(retrieved.data.media.title.rendered, "Updated rendered");
-        assert_eq!(
-            retrieved.data.media.title.raw,
-            Some("Updated raw".to_string())
-        );
+        assert_eq!(retrieved.data.media.status, MediaStatus::Inherit);
     }
 
     #[test]
     fn count_returns_number_of_rows_for_site() {
         let (mut conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         for id in 1..=3 {
             let media = MediaBuilder::minimal().with_id(id).build();
             repo.upsert(&mut conn, &site, &media).expect("upsert");
@@ -572,7 +610,7 @@ mod tests {
     #[test]
     fn delete_by_media_id_returns_one_and_removes_row() {
         let (mut conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         let media = MediaBuilder::minimal().with_id(1).build();
         repo.upsert(&mut conn, &site, &media).expect("upsert");
 
@@ -590,7 +628,7 @@ mod tests {
     #[test]
     fn delete_by_media_id_non_existent_returns_zero() {
         let (conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         let deleted = repo
             .delete_by_media_id(&conn, &site, MediaId(999))
             .expect("delete");
@@ -600,12 +638,12 @@ mod tests {
     #[test]
     fn select_by_entity_id_rejects_wrong_table_name() {
         let (conn, site) = setup_db();
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         let bad_entity_id = EntityId::new(site, DbTable::PostsEditContext, RowId(1));
         let result = repo.select_by_entity_id(&conn, &bad_entity_id);
         match result {
             Err(SqliteDbError::TableNameMismatch { expected, actual }) => {
-                assert_eq!(expected, DbTable::MediaEditContext);
+                assert_eq!(expected, DbTable::MediaViewContext);
                 assert_eq!(actual, DbTable::PostsEditContext);
             }
             Err(other) => panic!("expected TableNameMismatch error, got error {:?}", other),
