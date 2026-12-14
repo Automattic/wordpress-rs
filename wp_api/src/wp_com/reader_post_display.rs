@@ -625,8 +625,8 @@ enum Text {
 /// decoded, and each run of whitespace is one space. A space stands in for each tag that ends a
 /// line or a block, so `<p>One</p><p>Two</p>` and `One<br>Two` don't run their words together.
 ///
-/// An element that hides its content hides nothing when it's never closed, so a `<figure>` left
-/// open doesn't hide the rest of the post.
+/// The content of an element that's left out, such as a `<figure>`, is kept when the element is
+/// never closed. Otherwise a `<figure>` left open would hide the rest of the post.
 fn html_text(html: &str, which: Text, max_bytes: usize) -> String {
     let closed = closed_elements(html);
     let mut text = String::new();

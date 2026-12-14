@@ -374,8 +374,8 @@ pub struct ReaderUnreadablePost {
     pub identity: Option<ReaderPostSaveIdentity>,
     /// Why it couldn't be read. A line and column in it count from the start of the post.
     pub error: String,
-    /// The post's [`ReaderPost::date`]. `None` when the API left it out, and when what it sent is
-    /// in [`Self::unreadable_date`].
+    /// The post's [`ReaderPost::date`], which a site stream pages by: see [`ReaderPostsResponse`].
+    /// `None` when the API left it out, and when what it sent is in [`Self::unreadable_date`].
     #[uniffi(default = None)]
     pub date: Option<WpGmtDateTime>,
     /// What the API sent for the post's date, when that isn't a date that can be read.
@@ -417,9 +417,10 @@ fn unreadable_post(json: &RawValue, error: String) -> ReaderUnreadablePost {
 /// A page of a Reader stream that pages by date, newest first.
 ///
 /// For the next page, pass [`ReaderDateRange::after`] as `before`. A site stream sends no
-/// `date_range`, so pass the oldest date of its posts and of its unreadable posts'
-/// [`ReaderUnreadablePost::date`]. An unreadable post whose date can't be read either has no date
-/// to pass. A stream has ended when a page has neither posts nor unreadable posts.
+/// `date_range`. For it, pass the oldest date on the page: the oldest [`ReaderPost::date`],
+/// counting each unreadable post's [`ReaderUnreadablePost::date`]. An unreadable post whose date
+/// can't be read either has no date to pass. A stream has ended when a page has neither posts nor
+/// unreadable posts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawReaderPostsResponse")]
 pub struct ReaderPostsResponse {
