@@ -590,6 +590,13 @@ public typealias SendFeedbackResponse = WordPressAPIInternal.SendFeedbackRespons
 public typealias JetpackConnectionClient = WordPressAPIInternal.JetpackConnectionClient
 public typealias JetpackVideoPress = WordPressAPIInternal.JetpackVideoPress
 
+// MARK: VideoPress
+public typealias VideoPressPlaybackToken = WordPressAPIInternal.VideoPressPlaybackToken
+public typealias VideoPressVideo = WordPressAPIInternal.VideoPressVideo
+public typealias VideoPressRequestExecutor = WordPressAPIInternal.VideoPressRequestExecutor
+public typealias VideoPressRequestPlaybackTokenResponse = WordPressAPIInternal.VideoPressRequestPlaybackTokenResponse
+public typealias VideoPressRequestVideoResponse = WordPressAPIInternal.VideoPressRequestVideoResponse
+
 // MARK: - Persistence
 public typealias Account = WordPressAPIInternal.Account
 public typealias AccountId = UInt64

@@ -444,8 +444,8 @@ the full list of implemented WP REST API endpoints.
 - [ ] `POST /rest/v1.1/sites/$site/media/$media_id` — update media metadata
 - [ ] `POST /rest/v1.1/sites/$site/media/$media_id/delete` — delete media item
 - [ ] `POST /rest/v1.1/sites/$site/media/new` — upload media file
-- [ ] `GET /rest/v1.1/videos/$videopress_id` — VideoPress metadata
-- [ ] `POST /rest/v2.0/sites/$site/media/videopress-playback-jwt/$videopress_id` — VideoPress JWT
+- [x] `GET /rest/v1.1/videos/$videopress_id` — VideoPress metadata
+- [x] `POST /wpcom/v2/sites/$site/media/videopress-playback-jwt/$videopress_id` — VideoPress JWT
 
 ### Menus
 
