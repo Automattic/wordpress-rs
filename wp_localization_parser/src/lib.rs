@@ -22,8 +22,8 @@ impl EntryPlaceable {
     }
 }
 
-/// A pattern calls a function, such as `NUMBER($count)`, whose variables the generated function
-/// wouldn't take.
+/// A placeable or selector in a pattern is a function call, such as `NUMBER($count)`, whose
+/// variables the generated function wouldn't take.
 struct CallsAFunction;
 
 /// Collects the variables a pattern reads, and the text that documents it.
@@ -32,8 +32,9 @@ struct CallsAFunction;
 /// as `{ $name }`, or as a select expression's selector, such as `{ $count -> … }`. Each
 /// variable goes in once, in the order the pattern first reads it.
 ///
-/// A function call, such as `{ NUMBER($count) }` or `{ NUMBER($count) -> … }`, is an error: the
-/// variables inside it wouldn't be collected, so the generated function wouldn't take them.
+/// A placeable or a selector that's a function call, such as `{ NUMBER($count) }` or
+/// `{ NUMBER($count) -> … }`, is an error: the variables inside it wouldn't be collected, so the
+/// generated function wouldn't take them.
 ///
 /// `documentation` gets the pattern's text, with each collected variable written as `{$name}`.
 /// A select expression adds only its default variant's text, but the variables of all its
@@ -104,7 +105,7 @@ pub enum LocalizationFileContentsParsingError {
     #[error("Localization file contents couldn't be parsed")]
     Generic,
     #[error(
-        "Message `{key}` calls a function, such as `NUMBER($count)`. Its generated function wouldn't take the variables inside the call."
+        "Message `{key}` calls a function, such as `NUMBER($count)`. Its generated function wouldn't take the variables inside the call. Use the variable itself, such as `{{ $count -> … }}`."
     )]
     CallsAFunction { key: String },
 }
@@ -238,5 +239,12 @@ mod tests {
                 "{source}"
             );
         }
+        let error = LocalizationFileContentsParsingError::CallsAFunction {
+            key: "likes".to_string(),
+        };
+        assert!(
+            error.to_string().ends_with("such as `{ $count -> … }`."),
+            "{error}"
+        );
     }
 }
