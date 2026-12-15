@@ -15,11 +15,13 @@ use crate::{
         AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
     },
     users::UserId,
-    wp_com::{WpComSiteId, me::WpComUserId, reader_saved::deserialize_optional_text},
+    wp_com::{WpComSiteId, me::WpComUserId},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use wp_derive::WpDeriveParamsField;
-use wp_serde_helper::{LenientVec, deserialize_optional_bool_or_int};
+use wp_serde_helper::{
+    LenientVec, deserialize_non_empty_string_or_none, deserialize_optional_bool_or_int,
+};
 
 /// The order of a post's comments.
 #[derive(
@@ -284,21 +286,21 @@ pub struct ReaderCommentAuthor {
     #[uniffi(default = None)]
     pub id: Option<UserId>,
     /// The author's username. Only authors with an account have one.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub login: Option<String>,
     /// The name to display. For a pingback, it's the title of the page that links to the post, as
     /// HTML, so it can contain character references such as `&laquo;`.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub first_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub last_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub nice_name: Option<String>,
     /// The author's website, as they entered it. For a pingback, it's the page that links to the
@@ -306,7 +308,7 @@ pub struct ReaderCommentAuthor {
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub url: Option<String>,
@@ -314,7 +316,7 @@ pub struct ReaderCommentAuthor {
     #[serde(
         rename = "avatar_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub avatar_url: Option<String>,
@@ -339,7 +341,7 @@ pub struct ReaderCommentAuthor {
     #[uniffi(default = None)]
     pub wpcom_id: Option<WpComUserId>,
     /// The author's WordPress.com username. Sent with [`Self::wpcom_id`].
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub wpcom_login: Option<String>,
 }
@@ -385,25 +387,25 @@ struct RawReaderComment {
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     url: Option<String>,
     #[serde(
         rename = "short_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     short_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     content: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     raw_content: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     status: Option<String>,
     #[serde(
         rename = "type",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     comment_type: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_count")]

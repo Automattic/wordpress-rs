@@ -11,10 +11,7 @@ use crate::{
     url_query::{
         AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
     },
-    wp_com::{
-        WpComSiteId,
-        reader_saved::{ReaderPostSaveIdentity, deserialize_optional_text},
-    },
+    wp_com::{WpComSiteId, reader_saved::ReaderPostSaveIdentity},
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -23,8 +20,8 @@ use serde::{
 use std::fmt;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::{
-    deserialize_null_as_empty_vec, deserialize_optional_bool_or_int,
-    deserialize_u64_or_string_or_none,
+    deserialize_non_empty_string_or_none, deserialize_null_as_empty_vec,
+    deserialize_optional_bool_or_int, deserialize_u64_or_string_or_none,
 };
 
 /// A post in a Reader stream.
@@ -160,26 +157,26 @@ pub struct ReaderPostAuthor {
     pub id: Option<u64>,
     /// Can carry character references such as `&amp;`. Decode it with
     /// `decode_html_entities` to show it as text.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub first_name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub nice_name: Option<String>,
     #[serde(
         rename = "avatar_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub avatar_url: Option<String>,
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub url: Option<String>,
@@ -196,14 +193,14 @@ pub struct ReaderPostAuthor {
 /// A post's featured image or video.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ReaderFeaturedMedia {
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub uri: Option<String>,
     /// `image` or `video`.
     #[serde(
         rename = "type",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     #[uniffi(default = None)]
     pub media_type: Option<String>,
@@ -250,7 +247,7 @@ fn reader_post_editorial_image_url(editorial_image: Option<&str>) -> Option<&str
 pub struct ReaderPostTag {
     pub slug: String,
     pub name: String,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     #[uniffi(default = None)]
     pub display_name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
@@ -326,26 +323,26 @@ struct RawReaderPost {
     #[serde(
         rename = "global_ID",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     global_id: Option<String>,
     #[serde(
         rename = "pseudo_ID",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     pseudo_id: Option<String>,
     #[serde(
         rename = "short_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     short_url: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     title: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     excerpt: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     content: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_bool_or_int")]
     use_excerpt: Option<bool>,
@@ -355,18 +352,18 @@ struct RawReaderPost {
     modified: Option<WpGmtDateTime>,
     #[serde(default, deserialize_with = "deserialize_object_or_empty")]
     author: Option<ReaderPostAuthor>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     site_name: Option<String>,
     #[serde(
         rename = "site_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     site_url: Option<String>,
     #[serde(
         rename = "feed_URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     feed_url: Option<String>,
     #[serde(default, deserialize_with = "deserialize_object_or_empty")]
@@ -381,7 +378,7 @@ struct RawReaderPost {
     is_jetpack: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_u64_or_string_or_none")]
     organization_id: Option<u64>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     featured_image: Option<String>,
     #[serde(default, deserialize_with = "deserialize_object_or_empty")]
     featured_media: Option<ReaderFeaturedMedia>,
@@ -424,15 +421,15 @@ struct RawReaderPost {
 /// `editorial`, which Discover sends for a post an editor picked. Only its image is kept.
 #[derive(Deserialize)]
 struct RawEditorial {
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     image: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawSiteIcon {
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     img: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     ico: Option<String>,
 }
 
@@ -454,7 +451,7 @@ struct RawMetaData {
 
 #[derive(Deserialize)]
 struct RawMetaSite {
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     locale: Option<String>,
     #[serde(default, deserialize_with = "deserialize_object_or_empty")]
     icon: Option<RawSiteIcon>,
@@ -463,7 +460,7 @@ struct RawMetaSite {
 #[derive(Deserialize)]
 struct RawMetaFeed {
     /// HTML-escaped: `&` arrives as `&amp;`.
-    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
     image: Option<String>,
 }
 
