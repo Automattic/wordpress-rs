@@ -366,7 +366,8 @@ pub struct AddSubscribersParams {
     #[uniffi(default = None)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<String>>,
-    // If true, the import will only parse the file and return the number of subscribers that would be imported.
+    /// When `true`, the server saves the addresses as an import and returns its `upload_id`, but
+    /// doesn't start adding them as subscribers.
     #[uniffi(default = false)]
     #[serde(skip_serializing_if = "<&bool>::not")]
     pub parse_only: bool,
