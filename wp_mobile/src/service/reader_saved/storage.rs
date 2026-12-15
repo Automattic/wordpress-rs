@@ -220,6 +220,14 @@ impl ReaderSavedService {
         response: &ReaderSavedPostsResponse,
         first: bool,
     ) -> Result<(), ReaderSavedError> {
+        // A post the page couldn't read isn't stored, so the list doesn't show it.
+        for unreadable in &response.unreadable_posts {
+            log::warn!(
+                "Couldn't read a post in the saved list ({:?}): {}",
+                unreadable.identity,
+                unreadable.error
+            );
+        }
         self.cache.execute(|connection| {
             let transaction = connection.transaction()?;
             let stream =

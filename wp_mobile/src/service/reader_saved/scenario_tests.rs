@@ -183,7 +183,7 @@ impl FakeServer {
                 posts.push(post);
             }
         }
-        json!({ "posts": posts })
+        json!({ "posts": posts, "found": posts.len() })
     }
 }
 
@@ -1464,9 +1464,10 @@ fn a_jetpack_post_the_list_returns_by_its_feed_item_shows_in_the_list() {
     let keys = world.take_held(|held| held.what == "keys").unwrap();
     world.answer(keys, false);
     let list = world.take_held(|held| held.what == "list").unwrap();
-    let _ = list
-        .reply
-        .send(respond(200, json!({ "posts": [listed_rss_post(4)] })));
+    let _ = list.reply.send(respond(
+        200,
+        json!({ "posts": [listed_rss_post(4)], "found": 1 }),
+    ));
     world.pool.run_until_stalled();
 
     assert_eq!(world.status(jetpack()), Saved);
@@ -2290,7 +2291,7 @@ fn a_jetpack_post_the_list_returns_by_its_feed_item_stays_listed_after_a_sync() 
     let list = world.take_held(|held| held.what == "list").unwrap();
     let _ = list.reply.send(respond(
         200,
-        json!({ "posts": [external_view_of_post_3()] }),
+        json!({ "posts": [external_view_of_post_3()], "found": 1 }),
     ));
     world.pool.run_until_stalled();
     assert_eq!(world.shown(), ["P3"], "the row the keys made");
