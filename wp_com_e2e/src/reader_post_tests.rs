@@ -466,10 +466,11 @@ async fn check_jetpack_site_post(ctx: &TestContext, site_id: WpComSiteId) -> Res
                 post.identity
             ));
         }
-        if post.is_jetpack.is_some() || post.identity.feed_item_id.is_some() {
+        if post.is_jetpack.is_some() || post.identity.feed_item_id != Some(item) {
             return Err(format!(
-                "Through the site's endpoint, {name}'s post should leave out `is_jetpack` and its \
-                 feed item ID, as the `reader_post` module says"
+                "Through the site's endpoint, {name}'s post should have the feed item ID the \
+                 stream has and leave out `is_jetpack`, as the `reader_post` module says: {:?}",
+                post.identity
             ));
         }
 

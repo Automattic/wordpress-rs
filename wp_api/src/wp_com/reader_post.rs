@@ -4,10 +4,8 @@
 //! A site's post and a feed's post arrive in the shape the streams send, so each is a
 //! [`ReaderPost`]. Which fields they carry differs a little from a stream's post:
 //!
-//! - A site's post has its `feed_ID` but never its `feed_item_ID`, which a stream sends for a post
-//!   recent enough to still be in the feed. Don't take a missing
-//!   [`ReaderPostSaveIdentity::feed_item_id`](super::reader_saved::ReaderPostSaveIdentity::feed_item_id)
-//!   from this request to mean the post has none.
+//! - A site's post has its `feed_ID`, and its `feed_item_ID` when the API finds the post's feed
+//!   item, as a stream's post does.
 //! - A feed's post has both. When the feed belongs to a WordPress.com or Jetpack site, it's the
 //!   site's post: its `ID` is the post ID, and it isn't external. It also has
 //!   [`ReaderPost::word_count`], which tag and site streams don't send, and
@@ -357,10 +355,6 @@ mod tests {
         assert_eq!(post.identity.id, 1001);
         assert_eq!(post.identity.site_id, Some(WpComSiteId(2001)));
         assert_eq!(post.identity.feed_id, Some(ReaderFeedId(3001)));
-        assert_eq!(
-            post.identity.feed_item_id, None,
-            "A site's post never has its feed item ID"
-        );
         assert!(!post.identity.is_external);
         assert_eq!(
             reader_saved_key_for_post(post.identity.clone()),
@@ -464,8 +458,7 @@ mod tests {
     /// A recording of a VIP site's post through the site's endpoint, asked for with `meta=site`,
     /// with its details replaced. A VIP site is connected with Jetpack, and nothing in its post
     /// says it's a VIP site's: only the site's owner does. Like any site's post, it leaves out
-    /// `is_jetpack` and its feed item ID, and `meta.data.site.jetpack` is the only sign it's a
-    /// Jetpack site's. Its `author` is `null`, and its tags and categories are empty objects.
+    /// `is_jetpack`, and `meta.data.site.jetpack` is the only sign it's a Jetpack site's. Its `author` is `null`, and its tags and categories are empty objects.
     #[test]
     fn test_deserialize_vip_post() {
         let json = include_str!("../../tests/wpcom/reader_post/vip_post.json");
@@ -475,7 +468,6 @@ mod tests {
         assert_eq!(post.identity.id, 1236900001);
         assert_eq!(post.identity.site_id, Some(WpComSiteId(2001)));
         assert_eq!(post.identity.feed_id, Some(ReaderFeedId(3001)));
-        assert_eq!(post.identity.feed_item_id, None);
         assert_eq!(post.is_jetpack, None);
         assert_eq!(
             reader_saved_key_for_post(post.identity.clone()),
