@@ -3111,7 +3111,7 @@ mod tests {
         let dates: Vec<_> = page
             .unreadable_posts
             .iter()
-            .map(|post| (post.date.clone(), post.unreadable_date.clone()))
+            .map(|post| (post.date, post.unreadable_date.clone()))
             .collect();
         let date = deserialize_optional_wp_gmt_date_time(&json!("2026-11-17T09:00:00+00:00"))
             .expect("the date parses");
