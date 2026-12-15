@@ -356,6 +356,7 @@ public typealias ReaderPostsRequestFeedPostsResponse = WordPressAPIInternal.Read
 public typealias ReaderPostsResponse = WordPressAPIInternal.ReaderPostsResponse
 public typealias ReaderStreamParams = WordPressAPIInternal.ReaderStreamParams
 public typealias ReaderSavedBulkKey = WordPressAPIInternal.ReaderSavedBulkKey
+public typealias ReaderSavedBulkKeys = WordPressAPIInternal.ReaderSavedBulkKeys
 public typealias ReaderSavedBulkParams = WordPressAPIInternal.ReaderSavedBulkParams
 public typealias ReaderSavedBulkResponse = WordPressAPIInternal.ReaderSavedBulkResponse
 public typealias ReaderSavedBulkResult = WordPressAPIInternal.ReaderSavedBulkResult
@@ -566,6 +567,7 @@ public typealias WpComUserLogin = WordPressAPIInternal.WpComUserLogin
 public typealias SubscribersListParams = WordPressAPIInternal.SubscribersListParams
 public typealias SubscriberImportJobsListParams = WordPressAPIInternal.SubscriberImportJobsListParams
 public typealias AddSubscribersParams = WordPressAPIInternal.AddSubscribersParams
+public typealias SubscriberEmails = WordPressAPIInternal.SubscriberEmails
 
 // MARK: Support Bots
 public typealias ListBotConversationParams = WordPressAPIInternal.ListBotConversationsParams
