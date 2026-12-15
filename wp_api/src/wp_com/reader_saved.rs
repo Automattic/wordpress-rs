@@ -242,12 +242,20 @@ pub struct ReaderUnsavePostResponse {
     pub total: u64,
 }
 
+crate::non_empty_list!(
+    /// The keys of a bulk import. There's always at least one, as the API rejects a request
+    /// without any.
+    ReaderSavedBulkKeys,
+    ReaderSavedBulkKey,
+    Serialize
+);
+
 /// Request body for `POST /wpcom/v2/read/saved/bulk`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderSavedBulkParams {
     /// The keys to save, newest first: between 1 and 100, or the whole request is rejected. If they
     /// would take the user past the 1,000 save cap, the newest are the ones saved.
-    pub keys: Vec<ReaderSavedBulkKey>,
+    pub keys: ReaderSavedBulkKeys,
     pub source: ReaderSavedSource,
 }
 
@@ -1199,7 +1207,8 @@ mod tests {
     #[test]
     fn test_serialize_bulk_params() {
         let params = ReaderSavedBulkParams {
-            keys: vec![bulk_post_key(), bulk_feed_item_key()],
+            keys: ReaderSavedBulkKeys::try_from(vec![bulk_post_key(), bulk_feed_item_key()])
+                .expect("two keys"),
             source: ReaderSavedSource::Ios,
         };
         assert_eq!(

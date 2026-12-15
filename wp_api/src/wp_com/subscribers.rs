@@ -350,15 +350,26 @@ pub struct IndividualSubscriberStats {
 
 // MARK: - Add Subscribers
 
-#[derive(Debug, Serialize, Deserialize, Default, uniffi::Record)]
+crate::non_empty_list!(
+    /// The email addresses to add as subscribers. There's always at least one. The API skips an
+    /// address that isn't a valid email, and rejects the request when none is left.
+    SubscriberEmails,
+    String,
+    Serialize
+);
+
+#[derive(Debug, Serialize, uniffi::Record)]
 pub struct AddSubscribersParams {
-    // A list of emails to add as subscribers to the current site.
-    pub emails: Vec<String>,
+    /// The email addresses to add as subscribers to the site.
+    pub emails: SubscriberEmails,
     // A list of category IDs the emails should be subscribed to.
     #[uniffi(default = None)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<String>>,
-    // If true, the import will only parse the file and return the number of subscribers that would be imported.
+    /// When `true`, the server saves the addresses as an import and returns its `upload_id`, but
+    /// doesn't start adding them as subscribers. The saved import is
+    /// [`SubscriberImportJobStatus::Pending`], and while it's pending and less than an hour old,
+    /// the server refuses to start another import on the site.
     #[uniffi(default = false)]
     #[serde(skip_serializing_if = "<&bool>::not")]
     pub parse_only: bool,
@@ -668,7 +679,8 @@ mod tests {
     #[test]
     fn test_add_subscriber_serialization() {
         let params = AddSubscribersParams {
-            emails: vec!["test@test.com".to_string()],
+            emails: SubscriberEmails::try_from(vec!["test@test.com".to_string()])
+                .expect("one email"),
             categories: Some(vec!["123".to_string()]),
             parse_only: true,
         };
@@ -692,7 +704,8 @@ mod tests {
     #[test]
     fn test_parse_only_is_not_serialized_when_false() {
         let params = AddSubscribersParams {
-            emails: vec!["test@test.com".to_string()],
+            emails: SubscriberEmails::try_from(vec!["test@test.com".to_string()])
+                .expect("one email"),
             categories: Some(vec!["123".to_string()]),
             parse_only: false,
         };
@@ -706,7 +719,8 @@ mod tests {
     #[test]
     fn test_categories_is_not_serialized_when_none() {
         let params = AddSubscribersParams {
-            emails: vec!["test@test.com".to_string()],
+            emails: SubscriberEmails::try_from(vec!["test@test.com".to_string()])
+                .expect("one email"),
             categories: None,
             parse_only: true,
         };
