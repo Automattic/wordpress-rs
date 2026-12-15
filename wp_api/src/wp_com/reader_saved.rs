@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::{
-    deserialize_null_as_empty_vec, deserialize_u64_or_string, deserialize_u64_or_string_or_none,
-    deserialize_u64_or_string_or_none_as_t,
+    deserialize_non_empty_string_or_none, deserialize_null_as_empty_vec, deserialize_u64_or_string,
+    deserialize_u64_or_string_or_none, deserialize_u64_or_string_or_none_as_t,
 };
 
 wp_content_u64_id!(ReaderFeedId);
@@ -376,7 +376,7 @@ pub struct ReaderPostSaveIdentity {
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     pub url: Option<String>,
 }
@@ -393,12 +393,31 @@ impl ReaderPostSaveIdentity {
     fn nonzero_feed_item_id(&self) -> Option<ReaderFeedItemId> {
         self.feed_item_id.filter(|id| id.0 != 0)
     }
+
+    /// Whether the post is a feed item rather than a post from a WordPress.com or Jetpack site:
+    /// either the API marks it as external, or it has no post ID (`0`) but has a feed item ID. The
+    /// API sends the second kind for a feed whose site it no longer serves, with
+    /// `is_external: false` and the site's ID. A feed item is marked as seen by its feed and feed
+    /// item IDs.
+    pub fn is_feed_item(&self) -> bool {
+        self.is_external || (self.id == 0 && self.nonzero_feed_item_id().is_some())
+    }
+}
+
+/// Whether a Reader post is a feed item rather than a post from a WordPress.com or Jetpack site. See
+/// [`ReaderPostSaveIdentity::is_feed_item`].
+#[uniffi::export]
+pub fn reader_post_is_feed_item(post: ReaderPostSaveIdentity) -> bool {
+    post.is_feed_item()
 }
 
 /// The key to save a post under: `feed_item_id` for an RSS post, `blog_id` + `post_id` for
 /// everything else, or `None` when the post is missing the IDs it needs.
 ///
-/// Matches `savedKeyForPost()` in wp-calypso, so a post is saved the same way on every platform.
+/// Matches `savedKeyForPost()` in wp-calypso, so a post is saved the same way on every platform,
+/// with one difference: a post with no post ID (`0`) and a feed item ID is a feed item (see
+/// [`ReaderPostSaveIdentity::is_feed_item`]), and is keyed by its feed item. wp-calypso gives such
+/// a post no key, though its streams key it by its feed and feed item.
 #[uniffi::export]
 pub fn reader_saved_key_for_post(post: ReaderPostSaveIdentity) -> Option<ReaderSavedKey> {
     if post.is_snapshot() && post.nonzero_feed_item_id().is_none() {
@@ -408,7 +427,7 @@ pub fn reader_saved_key_for_post(post: ReaderPostSaveIdentity) -> Option<ReaderS
             .map(|url| ReaderSavedKey::Url { url });
     }
 
-    if post.is_external {
+    if post.is_feed_item() {
         let feed_item_id = post
             .nonzero_feed_item_id()
             .or(Some(ReaderFeedItemId(post.id)))
@@ -431,7 +450,7 @@ pub fn reader_saved_key_for_post(post: ReaderPostSaveIdentity) -> Option<ReaderS
 /// of these keys is, and unsave with the keys that matched.
 #[uniffi::export]
 pub fn reader_saved_keys_for_post(post: ReaderPostSaveIdentity) -> Vec<ReaderSavedKey> {
-    let feed_item_id = post.nonzero_feed_item_id().filter(|_| !post.is_external);
+    let feed_item_id = post.nonzero_feed_item_id().filter(|_| !post.is_feed_item());
     let Some(key) = reader_saved_key_for_post(post) else {
         return vec![];
     };
@@ -511,31 +530,6 @@ fn is_tracking_param(pair: &str) -> bool {
     name.starts_with("utm_") || name == "fbclid" || name == "gclid"
 }
 
-/// Text the API can send as `null`, `false` or an empty string when there isn't any. A page saved by
-/// URL with no details has an empty title and site name, for example.
-///
-/// Unlike `deserialize_false_or_string_or_null`, the string `"false"` is kept: it can be a real
-/// title or name.
-pub(crate) fn deserialize_optional_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum FalseOrText {
-        False(bool),
-        Text(String),
-    }
-
-    match Option::<FalseOrText>::deserialize(deserializer)? {
-        None | Some(FalseOrText::False(false)) => Ok(None),
-        Some(FalseOrText::False(true)) => Err(serde::de::Error::custom(
-            "expected a string, `null`, or `false`, got `true`",
-        )),
-        Some(FalseOrText::Text(text)) => Ok(Some(text).filter(|text| !text.is_empty())),
-    }
-}
-
 /// A post in the saved list.
 ///
 /// Only [`ReaderPost::identity`] is reliably set. A page saved by URL has no Reader post behind it,
@@ -599,6 +593,34 @@ mod tests {
             is_external: false,
             url: None,
         }
+    }
+
+    /// An item of a feed whose site the API no longer serves: `ID` is `0`, it isn't external, and
+    /// it has its site's ID.
+    fn feed_item_with_no_post_id() -> ReaderPostSaveIdentity {
+        ReaderPostSaveIdentity {
+            id: 0,
+            feed_id: Some(ReaderFeedId(5)),
+            feed_item_id: Some(ReaderFeedItemId(789)),
+            ..identity()
+        }
+    }
+
+    #[rstest]
+    #[case::wp_com_post(identity(), false)]
+    #[case::wp_com_post_read_through_following(
+        ReaderPostSaveIdentity {
+            feed_id: Some(ReaderFeedId(5)),
+            feed_item_id: Some(ReaderFeedItemId(789)),
+            ..identity()
+        },
+        false
+    )]
+    #[case::rss_post(ReaderPostSaveIdentity { is_external: true, ..identity() }, true)]
+    #[case::feed_item_with_no_post_id(feed_item_with_no_post_id(), true)]
+    #[case::zero_post(ReaderPostSaveIdentity { id: 0, ..identity() }, false)]
+    fn test_is_feed_item(#[case] post: ReaderPostSaveIdentity, #[case] is_feed_item: bool) {
+        assert_eq!(post.is_feed_item(), is_feed_item);
     }
 
     fn deleted_feed_item_or_url_save() -> ReaderPostSaveIdentity {
@@ -1252,6 +1274,8 @@ mod tests {
         ReaderPostSaveIdentity { id: 0, is_external: true, ..identity() },
         None
     )]
+    // A feed whose site the API no longer serves sends its items this way.
+    #[case::feed_item_with_no_post_id(feed_item_with_no_post_id(), Some(feed_item_key(789)))]
     #[case::url_save(deleted_feed_item_or_url_save(), Some(url_key()))]
     #[case::url_save_without_url(
         ReaderPostSaveIdentity { url: None, ..deleted_feed_item_or_url_save() },
@@ -1285,6 +1309,7 @@ mod tests {
         },
         vec![feed_item_key(789)]
     )]
+    #[case::feed_item_with_no_post_id(feed_item_with_no_post_id(), vec![feed_item_key(789)])]
     #[case::unsaveable(ReaderPostSaveIdentity { id: 0, ..identity() }, vec![])]
     fn test_saved_keys_for_post(
         #[case] post: ReaderPostSaveIdentity,

@@ -98,9 +98,47 @@ public final class WPComApiClient: Sendable {
         internalClient.readerSaved()
     }
 
+    /// Marks posts as seen or unseen. Needs a signed-in user.
+    public var readerSeen: ReaderSeenRequestExecutor {
+        internalClient.readerSeen()
+    }
+
+    /// The sites the user blocked, and blocking or unblocking one. Needs a signed-in user.
+    public var readerBlocks: ReaderBlocksRequestExecutor {
+        internalClient.readerBlocks()
+    }
+
     /// The users who liked a post or a comment, and liking and unliking one.
     public var readerLikes: ReaderLikesRequestExecutor {
         internalClient.readerLikes()
+    }
+
+    /// The user's notifications: a page of them, their IDs and hashes, or one note, and marking
+    /// them read, unread and seen.
+    public var notifications: NotificationsRequestExecutor {
+        internalClient.notifications()
+    }
+
+    /// A post's comments, writing a comment, and the user's subscription to a post's comments.
+    public var readerComments: ReaderCommentsRequestExecutor {
+        internalClient.readerComments()
+    }
+
+    /// The sites and feeds the user follows in the Reader, following and unfollowing one, and how
+    /// each one sends the user its new posts and comments.
+    public var readerSubscriptions: ReaderSubscriptionsRequestExecutor {
+        internalClient.readerSubscriptions()
+    }
+
+    /// A site's or a feed's details as the Reader shows them, and searching for sites and feeds.
+    public var readerSites: ReaderSitesRequestExecutor {
+        internalClient.readerSites()
+    }
+
+    /// A WordPress.com user's public profile, and the people to suggest when a reader types `@` in
+    /// a comment.
+    public var readerUsers: ReaderUsersRequestExecutor {
+        internalClient.readerUsers()
     }
 
     /// Creates the account's saved Reader posts service. Prefer it over `readerSaved` for anything a
