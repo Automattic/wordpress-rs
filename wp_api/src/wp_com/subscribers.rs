@@ -367,7 +367,8 @@ pub struct AddSubscribersParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<String>>,
     /// When `true`, the server saves the addresses as an import and returns its `upload_id`, but
-    /// doesn't start adding them as subscribers.
+    /// doesn't start adding them as subscribers. The saved import is pending. While it's pending
+    /// and less than an hour old, the server refuses to start another import on the site.
     #[uniffi(default = false)]
     #[serde(skip_serializing_if = "<&bool>::not")]
     pub parse_only: bool,
