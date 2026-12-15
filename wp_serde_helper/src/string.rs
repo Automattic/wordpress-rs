@@ -227,11 +227,75 @@ impl de::Visitor<'_> for DeserializeStringOrIntegerOrNullVisitor {
     }
 }
 
+/// Deserialize optional text the API may send as `null`, boolean `false`, or an
+/// empty string when there isn't any.
+///
+/// Accepts:
+/// - A non-empty string → `Some(String)`, as sent
+/// - `""`, `false`, or `null` → `None`
+///
+/// Unlike [`deserialize_false_or_string_or_null`], the string `"false"` is kept:
+/// it can be a real title or name.
+///
+/// # Errors
+///
+/// Returns an error for boolean `true`, numbers, arrays, or objects.
+pub fn deserialize_non_empty_string_or_none<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum FalseOrText {
+        False(bool),
+        Text(String),
+    }
+
+    match Option::<FalseOrText>::deserialize(deserializer)? {
+        None | Some(FalseOrText::False(false)) => Ok(None),
+        Some(FalseOrText::False(true)) => Err(de::Error::custom(
+            "expected a string, `null`, or `false`, got `true`",
+        )),
+        Some(FalseOrText::Text(text)) => Ok(Some(text).filter(|text| !text.is_empty())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::*;
     use serde::Deserialize;
+
+    #[derive(Debug, Deserialize)]
+    struct NonEmptyStringOrNone {
+        #[serde(default, deserialize_with = "deserialize_non_empty_string_or_none")]
+        value: Option<String>,
+    }
+
+    #[rstest]
+    #[case(r#"{"value": "text"}"#, Some("text"))]
+    #[case(r#"{"value": "false"}"#, Some("false"))]
+    #[case(r#"{"value": ""}"#, None)]
+    #[case(r#"{"value": false}"#, None)]
+    #[case(r#"{"value": null}"#, None)]
+    #[case(r#"{}"#, None)]
+    fn test_deserialize_non_empty_string_or_none(
+        #[case] json: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let result: NonEmptyStringOrNone = serde_json::from_str(json).expect("it parses");
+        assert_eq!(result.value.as_deref(), expected);
+    }
+
+    #[rstest]
+    #[case(r#"{"value": true}"#)]
+    #[case(r#"{"value": 1}"#)]
+    #[case(r#"{"value": []}"#)]
+    fn test_deserialize_non_empty_string_or_none_errors(#[case] json: &str) {
+        assert!(serde_json::from_str::<NonEmptyStringOrNone>(json).is_err());
+    }
 
     #[derive(Debug, Deserialize)]
     pub struct StringOrBool {
