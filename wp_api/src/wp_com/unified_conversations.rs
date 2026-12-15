@@ -48,7 +48,6 @@ pub struct UnifiedMessage {
     /// from a private, agent-only note, so on a server that reports the field at all, bot
     /// messages, and anything sent to a conversation that was never escalated, are `Some(false)`.
     #[uniffi(default = None)]
-    #[serde(default)]
     pub has_attached_logs: Option<bool>,
 }
 

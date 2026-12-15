@@ -81,7 +81,6 @@ pub struct SupportMessage {
     /// the flag from a private, agent-only note, so `Some(true)` only ever lands on a
     /// user-authored message.
     #[uniffi(default = None)]
-    #[serde(default)]
     pub has_attached_logs: Option<bool>,
 }
 
