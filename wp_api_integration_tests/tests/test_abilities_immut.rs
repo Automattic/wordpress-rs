@@ -1,8 +1,6 @@
 use wp_api::abilities::{AbilityGetSiteInfoField, AbilityGetSiteInfoParams};
 use wp_api_integration_tests::prelude::*;
 
-const ABILITIES_NAMESPACE: &str = "wp-abilities/v1";
-
 /// Reads the site's WordPress version, the one field `/wp/v2` publishes
 /// nowhere.
 ///
@@ -62,16 +60,4 @@ async fn run_get_site_info_all_fields() {
     } else {
         result.assert_wp_error(WpErrorCode::NoRoute);
     }
-}
-
-/// Whether the site lists `wp-abilities/v1` in the REST API root's
-/// `namespaces`, which is how a caller decides whether to ask at all.
-async fn has_abilities_namespace(client: &WpApiClient) -> bool {
-    client
-        .api_root()
-        .get()
-        .await
-        .assert_response()
-        .data
-        .has_namespace(ABILITIES_NAMESPACE.to_string())
 }

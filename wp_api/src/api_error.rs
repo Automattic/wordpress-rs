@@ -427,14 +427,10 @@ pub enum WpErrorCode {
     // ------------------------------------------------------------------------------------
     // Untested, because we are unable to create the necessary conditions for them
     // ------------------------------------------------------------------------------------
-    /// The caller may not run this ability: it lacks the ability's
-    /// `required_capabilities`, such as `manage_options` for
+    /// The caller may not run this ability: it lacks the capability the
+    /// ability requires, `manage_options` in the case of
     /// `core/get-site-info`. The status is 401 when the request carried no
     /// credentials and 403 when it did.
-    ///
-    /// Accepted alongside [`Self::NoRoute`] by the abilities integration tests,
-    /// since the Abilities API arrived in WordPress 6.9 and the test server
-    /// runs the version in `.buildkite/pipeline.yml`'s matrix.
     #[serde(rename = "rest_ability_cannot_execute")]
     AbilityCannotExecute,
     /// The input doesn't match the ability's input schema, such as a `fields`
@@ -443,8 +439,8 @@ pub enum WpErrorCode {
     #[serde(rename = "ability_invalid_input")]
     AbilityInvalidInput,
     /// The HTTP method doesn't match the ability's annotations: a `readonly`
-    /// ability takes a GET, a `destructive` and `idempotent` one a PUT or a
-    /// DELETE, and any other a POST.
+    /// ability takes a GET, an ability that is both `destructive` and
+    /// `idempotent` a DELETE, and any other a POST.
     #[serde(rename = "rest_ability_invalid_method")]
     AbilityInvalidMethod,
     /// No such ability is registered, or it isn't exposed over REST. A plugin

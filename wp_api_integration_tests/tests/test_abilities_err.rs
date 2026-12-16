@@ -5,18 +5,25 @@ use wp_api_integration_tests::prelude::*;
 /// have.
 ///
 /// On WordPress before 6.9 there is no run route at all, so the error is
-/// `rest_no_route` instead — the test server runs the version in
-/// `.buildkite/pipeline.yml`'s matrix, 6.8.1 at the time of writing.
+/// `rest_no_route` instead. Which one to expect is decided the same way
+/// `test_abilities_immut.rs` decides it, rather than accepting either, so that
+/// a request that never reaches the run route still fails the test.
 #[tokio::test]
 #[parallel]
 async fn run_get_site_info_err_cannot_execute_as_subscriber() {
-    api_client_as_subscriber()
+    let client = api_client_as_subscriber();
+    let result = client
         .abilities()
         .run_get_site_info(&AbilityGetSiteInfoParams {
             fields: vec![AbilityGetSiteInfoField::Version],
         })
-        .await
-        .assert_wp_error_one_of(&[WpErrorCode::AbilityCannotExecute, WpErrorCode::NoRoute])
+        .await;
+
+    if has_abilities_namespace(&client).await {
+        result.assert_wp_error(WpErrorCode::AbilityCannotExecute);
+    } else {
+        result.assert_wp_error(WpErrorCode::NoRoute);
+    }
 }
 
 /// The same refusal without credentials, which core answers with a 401 rather
@@ -25,11 +32,27 @@ async fn run_get_site_info_err_cannot_execute_as_subscriber() {
 #[tokio::test]
 #[parallel]
 async fn run_get_site_info_err_cannot_execute_unauthenticated() {
-    api_client_with_auth_provider(WpAuthenticationProvider::none().into())
+    let client = api_client_with_auth_provider(WpAuthenticationProvider::none().into());
+    let result = client
         .abilities()
         .run_get_site_info(&AbilityGetSiteInfoParams {
             fields: vec![AbilityGetSiteInfoField::Version],
         })
-        .await
-        .assert_wp_error_one_of(&[WpErrorCode::AbilityCannotExecute, WpErrorCode::NoRoute])
+        .await;
+
+    if has_abilities_namespace(&client).await {
+        match result.unwrap_err() {
+            WpApiError::WpError {
+                error_code,
+                status_code,
+                ..
+            } => {
+                assert_eq!(error_code, WpErrorCode::AbilityCannotExecute);
+                assert_eq!(status_code, 401);
+            }
+            err => panic!("Unexpected error '{err}'"),
+        }
+    } else {
+        result.assert_wp_error(WpErrorCode::NoRoute);
+    }
 }

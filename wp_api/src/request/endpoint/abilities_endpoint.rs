@@ -14,17 +14,19 @@ use wp_derive_request_builder::WpDerivedRequest;
 //
 // The HTTP method is a property of the ability too, and not of the route. Core
 // registers the route for every method and then narrows it per ability in
-// `validate_request_method()`: GET for an ability annotated `readonly`, PUT or
-// DELETE for one that is `destructive` and `idempotent`, POST for anything
-// else. A caller that guessed wrong gets `405 rest_ability_invalid_method`, and
-// would have put the input in the wrong place — core reads it from the query
-// string on GET and DELETE, and from the body on POST and PUT. (This half
-// happens not to bite for the abilities on the roadmap: `core/get-environment-info`
-// is `readonly` as well, so it is also a GET.)
+// `validate_request_method()`: GET for an ability annotated `readonly`, DELETE
+// for one that is both `destructive` and `idempotent`, POST for anything else.
+// A caller that guessed wrong gets `405 rest_ability_invalid_method`, and would
+// have put the input in the wrong place — core reads it from the query string
+// on GET and DELETE, and from the body on POST. (This half happens not to bite
+// for the abilities on the roadmap: `core/get-environment-info` is `readonly`
+// as well, so it is also a GET.)
 //
-// The route is registered with `data_processing => false`, so a response is the
-// ability's raw output: it isn't wrapped in anything, and `_fields` and
-// `_embed` don't apply to it.
+// A response is the ability's raw output: core hands what the ability returned
+// straight to `rest_ensure_response()`, so it isn't wrapped in anything. From
+// WordPress 7.2 the route is also registered with `data_processing => false`,
+// which stops `_fields` and `_embed` applying to it; before that they do, which
+// is one more reason to narrow the output through the ability's own input.
 #[derive(WpDerivedRequest)]
 enum AbilitiesRequest {
     // `core/get-site-info` is annotated `readonly`, so it takes a GET. It

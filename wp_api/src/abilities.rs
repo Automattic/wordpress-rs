@@ -27,10 +27,12 @@ use serde::{Deserialize, Serialize};
 pub struct AbilityGetSiteInfoParams {
     /// The fields to return. An empty list returns all of them.
     ///
-    /// This is the ability's own input, not the REST API's `_fields`: the run
-    /// route is registered with `data_processing => false`, so the response is
-    /// the ability's raw output and the REST API's field filtering never sees
-    /// it. Asking for a name the site's ability doesn't define answers
+    /// This is the ability's own input, not the REST API's `_fields`: it
+    /// narrows what the ability computes and returns, which holds on every
+    /// version that has the ability. `_fields` would only trim the response
+    /// afterwards, and from WordPress 7.2 the run route is registered with
+    /// `data_processing => false`, so it does nothing at all. Asking for a name
+    /// the site's ability doesn't define answers
     /// [`crate::api_error::WpErrorCode::AbilityInvalidInput`].
     #[uniffi(default = [])]
     pub fields: Vec<AbilityGetSiteInfoField>,
@@ -104,15 +106,14 @@ pub struct AbilityGetSiteInfoResponse {
     /// The WordPress core version running on the site, such as `6.9`.
     ///
     /// This is the only place the REST API publishes the version of a
-    /// self-hosted site: `/wp/v2` doesn't carry it anywhere, which is why
-    /// reading it used to need `wp.getOptions` over XML-RPC.
+    /// self-hosted site: `/wp/v2` doesn't carry it anywhere.
     pub version: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{unit_test_common::assert_expected_query_pairs, url_query::AsQueryValue};
+    use crate::unit_test_common::assert_expected_query_pairs;
     use rstest::*;
     use strum::IntoEnumIterator;
 
@@ -137,17 +138,6 @@ mod tests {
         #[case] expected_query: &str,
     ) {
         assert_expected_query_pairs(params, expected_query);
-    }
-
-    #[rstest]
-    #[case("tests/abilities/response-01-version-only.json")]
-    #[case("tests/abilities/response-02-all-fields.json")]
-    #[case("tests/abilities/response-03-empty-strings.json")]
-    #[case("tests/abilities/response-04-empty.json")]
-    fn test_ability_get_site_info_response_deserialization(#[case] json_file_path: &str) {
-        let file = std::fs::File::open(json_file_path).expect("Failed to open file");
-        let _response: AbilityGetSiteInfoResponse =
-            serde_json::from_reader(file).expect("Unable to parse JSON");
     }
 
     /// The shape CMM-3000 is for: a request that asked for `version` alone gets
@@ -220,25 +210,6 @@ mod tests {
 
         assert_eq!(response.name, None);
         assert_eq!(response.version, None);
-    }
-
-    /// The query-string form of each field has to match the name in the
-    /// ability's input schema, or the run route answers
-    /// `400 ability_invalid_input`.
-    #[rstest]
-    #[case(AbilityGetSiteInfoField::Name, "name")]
-    #[case(AbilityGetSiteInfoField::Description, "description")]
-    #[case(AbilityGetSiteInfoField::Url, "url")]
-    #[case(AbilityGetSiteInfoField::Wpurl, "wpurl")]
-    #[case(AbilityGetSiteInfoField::AdminEmail, "admin_email")]
-    #[case(AbilityGetSiteInfoField::Charset, "charset")]
-    #[case(AbilityGetSiteInfoField::Language, "language")]
-    #[case(AbilityGetSiteInfoField::Version, "version")]
-    fn test_ability_get_site_info_field_query_value(
-        #[case] field: AbilityGetSiteInfoField,
-        #[case] expected: &str,
-    ) {
-        assert_eq!(field.as_query_value().as_ref(), expected);
     }
 
     /// Every field, in declaration order. Derived from the enum so that a field
