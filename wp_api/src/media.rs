@@ -551,7 +551,7 @@ pub struct VideoMediaDetails {
     pub file_format: Option<String>,
     #[serde(rename = "dataformat")]
     pub data_format: Option<String>,
-    pub created_timestamp: Option<u64>,
+    pub created_timestamp: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, uniffi::Record)]
@@ -739,6 +739,40 @@ mod tests {
             json["media_details"]["sizes"],
             serde_json::Value::Object(serde_json::Map::new())
         );
+    }
+
+    #[test]
+    fn parse_video_media_details_with_negative_created_timestamp() {
+        let raw = r#"{
+            "filesize": 5488221,
+            "mime_type": "video/mp4",
+            "length": 15,
+            "length_formatted": "0:15",
+            "width": 1280,
+            "height": 720,
+            "fileformat": "mp4",
+            "dataformat": "quicktime",
+            "created_timestamp": -2082844800
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("video/mp4".to_string())
+            .expect("video details should parse");
+        match parsed {
+            MediaDetailsPayload::Video(video) => {
+                assert_eq!(video.file_size, 5488221);
+                assert_eq!(video.length, 15);
+                assert_eq!(video.width, 1280);
+                assert_eq!(video.height, 720);
+                assert_eq!(video.file_format.as_deref(), Some("mp4"));
+                assert_eq!(video.data_format.as_deref(), Some("quicktime"));
+                assert_eq!(video.created_timestamp, Some(-2082844800));
+            }
+            other => panic!("expected MediaDetailsPayload::Video, got {other:?}"),
+        }
     }
 
     #[rstest]
