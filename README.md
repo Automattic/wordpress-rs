@@ -95,3 +95,4 @@ This setting helps resolve indexing issues with large generated files like `wp_a
 
 **Troubleshooting:** If Android Studio cannot find `cargo`, it may be using its internal JDK instead of the system one. To fix this, [switch Android Studio to use your system JDK](https://stackoverflow.com/questions/30631286/how-to-specify-the-jdk-version-in-android-studio).
 
+<!-- Verify CI skips on a documentation-only change. -->
