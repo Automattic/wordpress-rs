@@ -40,9 +40,10 @@ use wp_api::wp_com::client::WpComApiClient;
 use wp_api::wp_com::me::WpComUserId;
 use wp_api::wp_com::reader_posts::ReaderPost;
 use wp_api::wp_com::reader_saved::{
-    ReaderPostSaveIdentity, ReaderSavePostParams, ReaderSavedBulkKey, ReaderSavedBulkParams,
-    ReaderSavedBulkResult, ReaderSavedKey, ReaderSavedPageDetails, ReaderSavedSource,
-    ReaderUnsavePostParams, reader_saved_key_for_post, reader_saved_keys_for_post,
+    ReaderPostSaveIdentity, ReaderSavePostParams, ReaderSavedBulkKey, ReaderSavedBulkKeys,
+    ReaderSavedBulkParams, ReaderSavedBulkResult, ReaderSavedKey, ReaderSavedPageDetails,
+    ReaderSavedSource, ReaderUnsavePostParams, reader_saved_key_for_post,
+    reader_saved_keys_for_post,
 };
 use wp_mobile_cache::db_types::reader::{
     DbReaderSavedKey, DbReaderSavedRow, ReaderPostRecord, reader_saved_key_text,
@@ -687,15 +688,20 @@ impl ReaderSavedService {
         rows: &[DbReaderSavedRow],
         sent: &mut Sent,
     ) -> Result<Flow, ReaderSavedError> {
+        // The rows are oldest first, and the API takes the newest first.
+        let keys: Vec<_> = rows
+            .iter()
+            .rev()
+            .filter_map(|row| bulk_key(&row.key))
+            .collect();
+        // The caller only batches rows that have a bulk key, so the list isn't empty.
+        let Ok(keys) = ReaderSavedBulkKeys::try_from(keys) else {
+            return Ok(Flow::Stop);
+        };
         let row_ids: Vec<_> = rows.iter().map(|row| row.row_id).collect();
         self.set_in_doubt(&row_ids, true)?;
-        // The rows are oldest first, and the API takes the newest first.
         let params = ReaderSavedBulkParams {
-            keys: rows
-                .iter()
-                .rev()
-                .filter_map(|row| bulk_key(&row.key))
-                .collect(),
+            keys,
             source: self.source,
         };
         let response = match self.client.reader_saved().bulk_save(&params).await {
