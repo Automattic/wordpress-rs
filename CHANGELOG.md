@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `reader_saved_key_for_post` keys a Reader post with `ID` `0` and a feed item ID by its feed item. The API sends such posts for a feed whose site it no longer serves, and they had no key.
+- Requests using `WpDynamicAuthenticationProvider` now track the credential sent on each request and retry once with the updated credential if a 401 arrives after the provider has already rotated to a newer non-empty credential. When the credential rotated while the request was in flight, the retry runs without calling `refresh()` again or introspecting the already-rotated credential on a plain 401 (such as `rest_forbidden_context`). When `refresh()` returns `false` after a concurrent update rotated the credential, the request still retries instead of reporting invalid authentication to `WpAppNotifier`.
 
 ## [0.13.0] - 2026-12-09
 
