@@ -95,8 +95,8 @@ pub enum DbTable {
     PostsEmbedContext,
     /// Post types with edit context (post type configuration data)
     PostTypesEditContext,
-    /// Media with edit context (full media data for editing)
-    MediaEditContext,
+    /// Media with view context (media data for library listing and display)
+    MediaViewContext,
     /// Self-hosted WordPress sites
     SelfHostedSites,
     /// Database sites mapping table
@@ -140,7 +140,7 @@ impl DbTable {
             DbTable::PostsViewContext => "posts_view_context",
             DbTable::PostsEmbedContext => "posts_embed_context",
             DbTable::PostTypesEditContext => "post_types_edit_context",
-            DbTable::MediaEditContext => "media_edit_context",
+            DbTable::MediaViewContext => "media_view_context",
             DbTable::SelfHostedSites => "self_hosted_sites",
             DbTable::DbSites => "db_sites",
             DbTable::TermRelationships => "term_relationships",
@@ -182,7 +182,7 @@ impl TryFrom<&str> for DbTable {
             "posts_view_context" => Ok(DbTable::PostsViewContext),
             "posts_embed_context" => Ok(DbTable::PostsEmbedContext),
             "post_types_edit_context" => Ok(DbTable::PostTypesEditContext),
-            "media_edit_context" => Ok(DbTable::MediaEditContext),
+            "media_view_context" => Ok(DbTable::MediaViewContext),
             "self_hosted_sites" => Ok(DbTable::SelfHostedSites),
             "db_sites" => Ok(DbTable::DbSites),
             "term_relationships" => Ok(DbTable::TermRelationships),
@@ -505,7 +505,7 @@ impl TryFrom<Connection> for WpApiCache {
     }
 }
 
-static MIGRATION_QUERIES: [&str; 15] = [
+static MIGRATION_QUERIES: [&str; 16] = [
     include_str!("../migrations/0001-create-sites-table.sql"),
     include_str!("../migrations/0002-create-posts-table.sql"),
     include_str!("../migrations/0003-create-term-relationships.sql"),
@@ -521,6 +521,7 @@ static MIGRATION_QUERIES: [&str; 15] = [
     include_str!("../migrations/0013-invalidate-post-entity-states-for-meta.sql"),
     include_str!("../migrations/0014-create-media-edit-context-table.sql"),
     include_str!("../migrations/0015-create-wordpress-com-account-and-reader-tables.sql"),
+    include_str!("../migrations/0016-replace-media-edit-context-with-view-context.sql"),
 ];
 
 pub struct MigrationManager<'a> {
@@ -1002,6 +1003,204 @@ mod tests {
         assert_eq!(count(&conn, "reader_posts"), 1);
     }
 
+    /// Upgrading from 0015 drops `media_edit_context`, creates an empty `media_view_context`,
+    /// removes entity_state rows for the retired edit-context media type (1), and removes
+    /// edit-context media list headers (cascading items and state rows), while leaving posts
+    /// and post lists untouched.
+    #[test]
+    fn test_upgrading_a_cache_with_media_data_from_0015() {
+        use crate::db_types::self_hosted_site::SelfHostedSite;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        enable_foreign_keys(&conn).unwrap();
+        register_url_functions(&conn).unwrap();
+        let mut manager = MigrationManager::new(&conn).unwrap();
+        manager.create_migrations_table().unwrap();
+        for (index, migration) in MIGRATION_QUERIES[..15].iter().enumerate() {
+            for query in migration
+                .split(';')
+                .filter(|query| !query.trim().is_empty())
+            {
+                conn.execute(query, ()).unwrap();
+            }
+            manager.insert_migration(index as i64 + 1).unwrap();
+        }
+
+        let site = SiteRepository
+            .upsert_self_hosted_site(
+                &mut conn,
+                &SelfHostedSite {
+                    url: "https://example.com".to_string(),
+                    api_root: "https://example.com/wp-json".to_string(),
+                },
+            )
+            .unwrap()
+            .db_site;
+
+        // Insert an edit-context media row.
+        conn.execute(
+            "INSERT INTO media_edit_context (
+                db_site_id, id, date, date_gmt, link, modified, modified_gmt, slug, status,
+                post_type, permalink_template, generated_slug, author, comment_status,
+                ping_status, template, alt_text, media_type, mime_type, source_url,
+                missing_image_sizes, guid_rendered, title_rendered, caption_raw, caption_rendered,
+                description_raw, description_rendered, media_details
+            ) VALUES (
+                ?1, 42, '2026-01-01T00:00:00', '2026-01-01T00:00:00Z', 'https://example.com/42',
+                '2026-01-01T00:00:00', '2026-01-01T00:00:00Z', 'media-42', 'inherit',
+                'attachment', 'https://example.com/?attachment_id=42', 'media-42', 1, 'open',
+                'open', '', '', 'image', 'image/jpeg', 'https://example.com/42.jpg',
+                '[]', 'https://example.com/?p=42', 'Media 42', '', '', '', '', '{}'
+            )",
+            [site.row_id],
+        )
+        .unwrap();
+
+        // Insert a post row to verify posts are untouched.
+        conn.execute(
+            "INSERT INTO posts_edit_context (
+                db_site_id, id, date, date_gmt, link, modified, modified_gmt, slug, status,
+                post_type, template, guid_rendered, content_rendered
+            ) VALUES (
+                ?1, 100, '2026-01-01T00:00:00', '2026-01-01T00:00:00Z', 'https://example.com/100',
+                '2026-01-01T00:00:00', '2026-01-01T00:00:00Z', 'post-100', 'publish',
+                'post', '', 'https://example.com/?p=100', '<p>Hello</p>'
+            )",
+            [site.row_id],
+        )
+        .unwrap();
+
+        // Insert entity_state rows for retired media edit context (1) and post edit context (0).
+        conn.execute(
+            "INSERT INTO entity_state (entity_id, db_site_id, entity_type, state, updated_at) VALUES (42, ?1, 1, 2, datetime('now'))",
+            [site.row_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO entity_state (entity_id, db_site_id, entity_type, state, updated_at) VALUES (100, ?1, 0, 2, datetime('now'))",
+            [site.row_id],
+        )
+        .unwrap();
+
+        // Insert literal stored-form list metadata headers (media edit + post edit), items, and state rows.
+        let media_list_id: i64 = conn
+            .query_row(
+                "INSERT INTO list_metadata (db_site_id, key) VALUES (?1, 'site_RowId(1):edit:media:status=inherit') RETURNING rowid",
+                [site.row_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO list_metadata_items (list_metadata_id, entity_id) VALUES (?1, 42)",
+            [media_list_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO list_metadata_state (list_metadata_id, state) VALUES (?1, 0)",
+            [media_list_id],
+        )
+        .unwrap();
+
+        let post_list_id: i64 = conn
+            .query_row(
+                "INSERT INTO list_metadata (db_site_id, key) VALUES (?1, 'site_RowId(1):edit:post_type_posts:status=publish') RETURNING rowid",
+                [site.row_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO list_metadata_items (list_metadata_id, entity_id) VALUES (?1, 100)",
+            [post_list_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO list_metadata_state (list_metadata_id, state) VALUES (?1, 0)",
+            [post_list_id],
+        )
+        .unwrap();
+
+        // Also insert a malformed key whose RowId text has non-digit trailing characters
+        // to verify the GLOB matches only the exact `site_RowId(<db_site_id>):edit:media:*` prefix.
+        conn.execute(
+            "INSERT INTO list_metadata (db_site_id, key) VALUES (?1, 'site_RowId(1foo):edit:media:status=inherit')",
+            [site.row_id],
+        )
+        .unwrap();
+
+        let ran = MigrationManager::new(&conn)
+            .unwrap()
+            .perform_migrations()
+            .unwrap();
+        assert_eq!(ran, MIGRATION_QUERIES.len() as i64 - 15);
+
+        let table_exists = |name: &str| -> bool {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [name],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+                > 0
+        };
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+
+        // media_edit_context dropped; media_view_context created and empty.
+        assert!(!table_exists("media_edit_context"));
+        assert!(table_exists("media_view_context"));
+        assert_eq!(count("media_view_context"), 0);
+
+        // Retired entity_type = 1 removed; post entity_type = 0 preserved.
+        let media_entity_states: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entity_state WHERE entity_type = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(media_entity_states, 0);
+        let post_entity_states: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entity_state WHERE entity_type = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(post_entity_states, 1);
+
+        // Media list header, item, and state row deleted; post list header, item, state, post row,
+        // and the non-matching malformed key are preserved.
+        assert_eq!(count("posts_edit_context"), 1);
+        assert_eq!(count("list_metadata"), 2);
+        assert_eq!(count("list_metadata_items"), 1);
+        assert_eq!(count("list_metadata_state"), 1);
+        let mut stmt = conn
+            .prepare("SELECT key FROM list_metadata ORDER BY key ASC")
+            .unwrap();
+        let remaining_keys: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            remaining_keys,
+            vec![
+                "site_RowId(1):edit:post_type_posts:status=publish".to_string(),
+                "site_RowId(1foo):edit:media:status=inherit".to_string(),
+            ]
+        );
+        let remaining_item: i64 = conn
+            .query_row("SELECT entity_id FROM list_metadata_items", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining_item, 100);
+    }
+
     #[test]
     fn test_migration_works() {
         let cache = WpApiCache::new(None).unwrap();
@@ -1016,6 +1215,12 @@ mod tests {
 
         // Create migrations table and run first migration manually
         migration_manager.create_migrations_table().unwrap();
+        for query in MIGRATION_QUERIES[0]
+            .split(';')
+            .filter(|query| !query.trim().is_empty())
+        {
+            connection.execute(query, ()).unwrap();
+        }
         migration_manager.insert_migration(1).unwrap();
 
         migration_manager

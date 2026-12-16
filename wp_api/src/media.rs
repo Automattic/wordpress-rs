@@ -3,8 +3,8 @@ use crate::{
     date::{WpDateString, WpGmtDateTime},
     impl_as_query_value_from_to_string,
     posts::{
-        PostCommentStatus, PostId, PostPingStatus, PostStatus, WpApiParamPostsOrderBy,
-        WpApiParamPostsSearchColumn,
+        PostCommentStatus, PostGuidWithViewContext, PostId, PostPingStatus, PostStatus,
+        PostTitleWithViewContext, WpApiParamPostsOrderBy, WpApiParamPostsSearchColumn,
     },
     request::{MultipartFormFile, RequiresMultipartForm},
     url_query::{
@@ -451,6 +451,50 @@ pub struct SparseMedia {
     // meta field is omitted for now: https://github.com/Automattic/wordpress-rs/issues/381
 }
 
+/// Every field tagged for view context on [`SparseMedia`] is also tagged for edit context,
+/// so an edit-context item converts to view context locally without a network request.
+///
+/// Constructed exhaustively field by field with no default or rest syntax so that adding
+/// any view-context field to [`SparseMedia`] breaks compilation until mapped here.
+impl From<&MediaWithEditContext> for MediaWithViewContext {
+    fn from(media: &MediaWithEditContext) -> Self {
+        Self {
+            id: media.id,
+            date: media.date.clone(),
+            date_gmt: media.date_gmt,
+            guid: PostGuidWithViewContext {
+                rendered: media.guid.rendered.clone(),
+            },
+            link: media.link.clone(),
+            modified: media.modified.clone(),
+            modified_gmt: media.modified_gmt,
+            slug: media.slug.clone(),
+            status: media.status.clone(),
+            post_type: media.post_type.clone(),
+            title: PostTitleWithViewContext {
+                rendered: media.title.rendered.clone(),
+            },
+            author: media.author,
+            comment_status: media.comment_status.clone(),
+            ping_status: media.ping_status.clone(),
+            template: media.template.clone(),
+            alt_text: media.alt_text.clone(),
+            caption: MediaCaptionWithViewContext {
+                rendered: media.caption.rendered.clone(),
+            },
+            description: MediaDescriptionWithViewContext {
+                rendered: media.description.rendered.clone(),
+            },
+            media_type: media.media_type.clone(),
+            mime_type: media.mime_type.clone(),
+            media_details: Arc::clone(&media.media_details),
+            post_id: media.post_id,
+            source_url: media.source_url.clone(),
+            additional_fields: media.additional_fields.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, uniffi::Object)]
 #[serde(transparent)]
 #[uniffi::export(Eq, Hash)]
@@ -846,6 +890,98 @@ pub(crate) mod tests {
                 .as_ref()
                 .and_then(|f| f.raw.get("jetpack_videopress"))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn media_edit_to_view_conversion_preserves_every_view_field() {
+        let json = r#"{
+            "id": 99,
+            "date": "2026-12-14T10:11:12",
+            "date_gmt": "2026-12-14T10:11:12",
+            "guid": {
+                "raw": "https://example.com/?p=99",
+                "rendered": "https://example.com/?p=99"
+            },
+            "modified": "2026-12-15T01:02:03",
+            "modified_gmt": "2026-12-15T01:02:03",
+            "slug": "converted-item",
+            "status": "private",
+            "type": "attachment",
+            "link": "https://example.com/converted-item/",
+            "password": "secret",
+            "permalink_template": "https://example.com/?attachment_id=99",
+            "generated_slug": "converted-item",
+            "title": {
+                "raw": "Raw Title",
+                "rendered": "Rendered Title"
+            },
+            "author": 7,
+            "comment_status": "closed",
+            "ping_status": "open",
+            "template": "media-template",
+            "description": {
+                "raw": "Raw desc",
+                "rendered": "<p>Rendered desc</p>"
+            },
+            "caption": {
+                "raw": "Raw cap",
+                "rendered": "<p>Rendered cap</p>"
+            },
+            "alt_text": "Alt text",
+            "media_type": "image",
+            "mime_type": "image/jpeg",
+            "media_details": {
+                "filesize": 2048,
+                "width": 640,
+                "height": 480,
+                "file": "2026/12/sample.jpg"
+            },
+            "post": 42,
+            "source_url": "https://example.com/wp-content/uploads/2026/12/sample.jpg",
+            "missing_image_sizes": ["medium"],
+            "jetpack_videopress": {
+                "guid": "AbCd1234",
+                "needs_playback_token": true
+            }
+        }"#;
+
+        let edit: MediaWithEditContext = serde_json::from_str(json).expect("edit parse");
+        let expected_view: MediaWithViewContext = serde_json::from_str(json).expect("view parse");
+        let converted = MediaWithViewContext::from(&edit);
+
+        assert_eq!(converted.id, expected_view.id);
+        assert_eq!(converted.date, expected_view.date);
+        assert_eq!(converted.date_gmt, expected_view.date_gmt);
+        assert_eq!(converted.guid, expected_view.guid);
+        assert_eq!(converted.link, expected_view.link);
+        assert_eq!(converted.modified, expected_view.modified);
+        assert_eq!(converted.modified_gmt, expected_view.modified_gmt);
+        assert_eq!(converted.slug, expected_view.slug);
+        assert_eq!(converted.status, expected_view.status);
+        assert_eq!(converted.post_type, expected_view.post_type);
+        assert_eq!(converted.title, expected_view.title);
+        assert_eq!(converted.author, expected_view.author);
+        assert_eq!(converted.comment_status, expected_view.comment_status);
+        assert_eq!(converted.ping_status, expected_view.ping_status);
+        assert_eq!(converted.template, expected_view.template);
+        assert_eq!(converted.alt_text, expected_view.alt_text);
+        assert_eq!(converted.caption, expected_view.caption);
+        assert_eq!(converted.description, expected_view.description);
+        assert_eq!(converted.media_type, expected_view.media_type);
+        assert_eq!(converted.mime_type, expected_view.mime_type);
+        assert_eq!(converted.media_details, expected_view.media_details);
+        assert_eq!(converted.post_id, expected_view.post_id);
+        assert_eq!(converted.source_url, expected_view.source_url);
+        assert_eq!(
+            converted
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.raw.get("jetpack_videopress")),
+            expected_view
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.raw.get("jetpack_videopress"))
         );
     }
 

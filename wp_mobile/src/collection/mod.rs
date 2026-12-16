@@ -13,7 +13,7 @@ pub use core::MetadataCollectionCore;
 pub use fetch_error::FetchError;
 pub use fetch_result::FetchResult;
 pub use media_metadata_collection::{
-    MediaItemState, MediaMetadataCollectionItem, MediaMetadataCollectionWithEditContext,
+    MediaItemState, MediaMetadataCollectionItem, MediaMetadataCollectionWithViewContext,
 };
 pub use post_metadata_collection::{
     PostItemState, PostMetadataCollectionItem, PostMetadataCollectionWithEditContext,

@@ -1,4 +1,4 @@
-mod edit;
+mod view;
 
-pub use edit::DbMediaWithEditContext;
-pub(crate) use edit::MediaEditContextColumn;
+pub use view::DbMediaWithViewContext;
+pub(crate) use view::MediaViewContextColumn;
