@@ -17,6 +17,11 @@ use super::endpoint::{
     reader_posts_endpoint::{ReaderPostsRequestBuilder, ReaderPostsRequestExecutor},
     reader_saved_endpoint::{ReaderSavedRequestBuilder, ReaderSavedRequestExecutor},
     reader_seen_endpoint::{ReaderSeenRequestBuilder, ReaderSeenRequestExecutor},
+    reader_sites_endpoint::{ReaderSitesRequestBuilder, ReaderSitesRequestExecutor},
+    reader_subscriptions_endpoint::{
+        ReaderSubscriptionsRequestBuilder, ReaderSubscriptionsRequestExecutor,
+    },
+    reader_users_endpoint::{ReaderUsersRequestBuilder, ReaderUsersRequestExecutor},
     shopping_cart_endpoint::{ShoppingCartRequestBuilder, ShoppingCartRequestExecutor},
     site_plans_endpoint::{SitePlansRequestBuilder, SitePlansRequestExecutor},
     stats_archives_endpoint::{StatsArchivesRequestBuilder, StatsArchivesRequestExecutor},
@@ -67,6 +72,7 @@ use super::endpoint::{
     unified_conversations_endpoint::{
         UnifiedConversationsRequestBuilder, UnifiedConversationsRequestExecutor,
     },
+    video_press_endpoint::{VideoPressRequestBuilder, VideoPressRequestExecutor},
 };
 use crate::{
     api_client::WpApiClientDelegate,
@@ -102,6 +108,9 @@ pub struct WpComApiRequestBuilder {
     reader_posts: Arc<ReaderPostsRequestBuilder>,
     reader_saved: Arc<ReaderSavedRequestBuilder>,
     reader_seen: Arc<ReaderSeenRequestBuilder>,
+    reader_sites: Arc<ReaderSitesRequestBuilder>,
+    reader_subscriptions: Arc<ReaderSubscriptionsRequestBuilder>,
+    reader_users: Arc<ReaderUsersRequestBuilder>,
     shopping_cart: Arc<ShoppingCartRequestBuilder>,
     site_plans: Arc<SitePlansRequestBuilder>,
     sites: Arc<SitesRequestBuilder>,
@@ -134,6 +143,7 @@ pub struct WpComApiRequestBuilder {
     support_eligibility: Arc<SupportEligibilityRequestBuilder>,
     support_tickets: Arc<SupportTicketsRequestBuilder>,
     unified_conversations: Arc<UnifiedConversationsRequestBuilder>,
+    video_press: Arc<VideoPressRequestBuilder>,
 }
 
 impl WpComApiRequestBuilder {
@@ -164,6 +174,9 @@ impl WpComApiRequestBuilder {
             reader_posts,
             reader_saved,
             reader_seen,
+            reader_sites,
+            reader_subscriptions,
+            reader_users,
             shopping_cart,
             site_plans,
             sites,
@@ -195,7 +208,8 @@ impl WpComApiRequestBuilder {
             support_bots,
             support_eligibility,
             support_tickets,
-            unified_conversations
+            unified_conversations,
+            video_press
         )
     }
 }
@@ -233,6 +247,9 @@ pub struct WpComApiClient {
     reader_posts: Arc<ReaderPostsRequestExecutor>,
     reader_saved: Arc<ReaderSavedRequestExecutor>,
     reader_seen: Arc<ReaderSeenRequestExecutor>,
+    reader_sites: Arc<ReaderSitesRequestExecutor>,
+    reader_subscriptions: Arc<ReaderSubscriptionsRequestExecutor>,
+    reader_users: Arc<ReaderUsersRequestExecutor>,
     shopping_cart: Arc<ShoppingCartRequestExecutor>,
     site_plans: Arc<SitePlansRequestExecutor>,
     sites: Arc<SitesRequestExecutor>,
@@ -265,6 +282,7 @@ pub struct WpComApiClient {
     support_eligibility: Arc<SupportEligibilityRequestExecutor>,
     support_tickets: Arc<SupportTicketsRequestExecutor>,
     unified_conversations: Arc<UnifiedConversationsRequestExecutor>,
+    video_press: Arc<VideoPressRequestExecutor>,
 }
 
 impl WpComApiClient {
@@ -292,6 +310,9 @@ impl WpComApiClient {
             reader_posts,
             reader_saved,
             reader_seen,
+            reader_sites,
+            reader_subscriptions,
+            reader_users,
             shopping_cart,
             site_plans,
             sites,
@@ -323,7 +344,8 @@ impl WpComApiClient {
             support_bots,
             support_eligibility,
             support_tickets,
-            unified_conversations
+            unified_conversations,
+            video_press
         )
     }
 }
@@ -344,6 +366,9 @@ api_client_generate_endpoint_impl!(WpComApi, reader_likes);
 api_client_generate_endpoint_impl!(WpComApi, reader_posts);
 api_client_generate_endpoint_impl!(WpComApi, reader_saved);
 api_client_generate_endpoint_impl!(WpComApi, reader_seen);
+api_client_generate_endpoint_impl!(WpComApi, reader_sites);
+api_client_generate_endpoint_impl!(WpComApi, reader_subscriptions);
+api_client_generate_endpoint_impl!(WpComApi, reader_users);
 api_client_generate_endpoint_impl!(WpComApi, shopping_cart);
 api_client_generate_endpoint_impl!(WpComApi, site_plans);
 api_client_generate_endpoint_impl!(WpComApi, sites);
@@ -376,3 +401,4 @@ api_client_generate_endpoint_impl!(WpComApi, support_bots);
 api_client_generate_endpoint_impl!(WpComApi, support_eligibility);
 api_client_generate_endpoint_impl!(WpComApi, support_tickets);
 api_client_generate_endpoint_impl!(WpComApi, unified_conversations);
+api_client_generate_endpoint_impl!(WpComApi, video_press);

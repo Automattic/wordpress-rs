@@ -23,6 +23,9 @@ pub mod reader_page_views;
 pub mod reader_posts;
 pub mod reader_saved;
 pub mod reader_seen;
+pub mod reader_sites;
+pub mod reader_subscriptions;
+pub mod reader_users;
 pub mod segments;
 pub mod shopping_cart;
 pub mod site_plans;
@@ -55,6 +58,7 @@ pub mod support_feedback;
 pub mod support_tickets;
 pub mod transactions;
 pub mod unified_conversations;
+pub mod video_press;
 
 wp_content_u64_id!(WpComSiteId);
 

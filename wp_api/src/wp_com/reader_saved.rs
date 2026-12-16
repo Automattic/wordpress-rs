@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use wp_derive::WpDeriveParamsField;
 use wp_serde_helper::{
-    deserialize_null_as_empty_vec, deserialize_u64_or_string, deserialize_u64_or_string_or_none,
-    deserialize_u64_or_string_or_none_as_t,
+    deserialize_non_empty_string_or_none, deserialize_null_as_empty_vec, deserialize_u64_or_string,
+    deserialize_u64_or_string_or_none, deserialize_u64_or_string_or_none_as_t,
 };
 
 wp_content_u64_id!(ReaderFeedId);
@@ -242,12 +242,20 @@ pub struct ReaderUnsavePostResponse {
     pub total: u64,
 }
 
+crate::non_empty_list!(
+    /// The keys of a bulk import. There's always at least one, as the API rejects a request
+    /// without any.
+    ReaderSavedBulkKeys,
+    ReaderSavedBulkKey,
+    Serialize
+);
+
 /// Request body for `POST /wpcom/v2/read/saved/bulk`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
 pub struct ReaderSavedBulkParams {
     /// The keys to save, newest first: between 1 and 100, or the whole request is rejected. If they
     /// would take the user past the 1,000 save cap, the newest are the ones saved.
-    pub keys: Vec<ReaderSavedBulkKey>,
+    pub keys: ReaderSavedBulkKeys,
     pub source: ReaderSavedSource,
 }
 
@@ -376,7 +384,7 @@ pub struct ReaderPostSaveIdentity {
     #[serde(
         rename = "URL",
         default,
-        deserialize_with = "deserialize_optional_text"
+        deserialize_with = "deserialize_non_empty_string_or_none"
     )]
     pub url: Option<String>,
 }
@@ -528,31 +536,6 @@ fn normalized_url(url: &str) -> String {
 fn is_tracking_param(pair: &str) -> bool {
     let name = pair.split('=').next().unwrap_or_default();
     name.starts_with("utm_") || name == "fbclid" || name == "gclid"
-}
-
-/// Text the API can send as `null`, `false` or an empty string when there isn't any. A page saved by
-/// URL with no details has an empty title and site name, for example.
-///
-/// Unlike `deserialize_false_or_string_or_null`, the string `"false"` is kept: it can be a real
-/// title or name.
-pub(crate) fn deserialize_optional_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum FalseOrText {
-        False(bool),
-        Text(String),
-    }
-
-    match Option::<FalseOrText>::deserialize(deserializer)? {
-        None | Some(FalseOrText::False(false)) => Ok(None),
-        Some(FalseOrText::False(true)) => Err(serde::de::Error::custom(
-            "expected a string, `null`, or `false`, got `true`",
-        )),
-        Some(FalseOrText::Text(text)) => Ok(Some(text).filter(|text| !text.is_empty())),
-    }
 }
 
 /// A post in the saved list.
@@ -1224,7 +1207,8 @@ mod tests {
     #[test]
     fn test_serialize_bulk_params() {
         let params = ReaderSavedBulkParams {
-            keys: vec![bulk_post_key(), bulk_feed_item_key()],
+            keys: ReaderSavedBulkKeys::try_from(vec![bulk_post_key(), bulk_feed_item_key()])
+                .expect("two keys"),
             source: ReaderSavedSource::Ios,
         };
         assert_eq!(

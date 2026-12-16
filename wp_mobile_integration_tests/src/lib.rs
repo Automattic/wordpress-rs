@@ -24,10 +24,24 @@ pub fn test_site_api_url_resolver() -> Arc<dyn ApiUrlResolver> {
 }
 
 pub fn api_client_delegate() -> WpApiClientDelegate {
+    api_client_delegate_with_credentials(
+        TestCredentials::instance().admin_username,
+        TestCredentials::instance().admin_password,
+    )
+}
+
+pub fn api_client_delegate_as_author() -> WpApiClientDelegate {
+    api_client_delegate_with_credentials(
+        TestCredentials::instance().author_username,
+        TestCredentials::instance().author_password,
+    )
+}
+
+fn api_client_delegate_with_credentials(username: &str, password: &str) -> WpApiClientDelegate {
     WpApiClientDelegate {
         auth_provider: Arc::new(WpAuthenticationProvider::static_with_username_and_password(
-            TestCredentials::instance().admin_username.to_string(),
-            TestCredentials::instance().admin_password.to_string(),
+            username.to_string(),
+            password.to_string(),
         )),
         request_executor: Arc::new(ReqwestRequestExecutor::default()),
         middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
@@ -43,6 +57,14 @@ pub struct TestContext {
 }
 
 pub fn create_test_context() -> TestContext {
+    create_test_context_with_delegate(api_client_delegate())
+}
+
+pub fn create_test_context_as_author() -> TestContext {
+    create_test_context_with_delegate(api_client_delegate_as_author())
+}
+
+fn create_test_context_with_delegate(delegate: WpApiClientDelegate) -> TestContext {
     let cache = Arc::new(WpApiCache::new(None).expect("Failed to create in-memory cache"));
     cache
         .perform_migrations()
@@ -55,12 +77,12 @@ pub fn create_test_context() -> TestContext {
             site_url: Arc::new(site_url),
             api_root: Arc::new(test_site_url()),
         },
-        api_client_delegate(),
+        delegate.clone(),
         cache.clone(),
     )
     .expect("Failed to create WpService");
 
-    let api = WpApiClient::new(test_site_api_url_resolver(), api_client_delegate());
+    let api = WpApiClient::new(test_site_api_url_resolver(), delegate);
 
     TestContext {
         api,

@@ -22,8 +22,8 @@ wp_mobile_entity!(
 );
 
 wp_mobile_entity!(
-    EntityMediaWithEditContext,
-    wp_api::media::MediaWithEditContext
+    EntityMediaWithViewContext,
+    wp_api::media::MediaWithViewContext
 );
 
 wp_mobile_entity!(

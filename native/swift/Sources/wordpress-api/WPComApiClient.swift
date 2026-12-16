@@ -124,6 +124,23 @@ public final class WPComApiClient: Sendable {
         internalClient.readerComments()
     }
 
+    /// The sites and feeds the user follows in the Reader, following and unfollowing one, and how
+    /// each one sends the user its new posts and comments.
+    public var readerSubscriptions: ReaderSubscriptionsRequestExecutor {
+        internalClient.readerSubscriptions()
+    }
+
+    /// A site's or a feed's details as the Reader shows them, and searching for sites and feeds.
+    public var readerSites: ReaderSitesRequestExecutor {
+        internalClient.readerSites()
+    }
+
+    /// A WordPress.com user's public profile, and the people to suggest when a reader types `@` in
+    /// a comment.
+    public var readerUsers: ReaderUsersRequestExecutor {
+        internalClient.readerUsers()
+    }
+
     /// Creates the account's saved Reader posts service. Prefer it over `readerSaved` for anything a
     /// user sees: a save or unsave shows straight away and survives a relaunch, and one the server
     /// hasn't got yet is sent by a later call.
@@ -172,5 +189,10 @@ public final class WPComApiClient: Sendable {
 
     public var meConnections: MeConnectionsRequestExecutor {
         internalClient.meConnections()
+    }
+
+    /// VideoPress playback tokens and video records.
+    public var videoPress: VideoPressRequestExecutor {
+        internalClient.videoPress()
     }
 }

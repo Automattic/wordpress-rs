@@ -15,15 +15,36 @@ pub struct EmptyListError;
 /// It also implements `TryFrom<Vec<$item>>`, which fails with [`EmptyListError`] on an empty
 /// list, and an `iter` over every item, `first` included.
 ///
+/// Add `Serialize` after the item type when a request body sends the list as a JSON array. The
+/// list then serializes as an array of its items, `first` included. `$item` must implement
+/// `Serialize` too.
+///
 /// # Example
 /// ```rust,ignore
 /// wp_api::non_empty_list!(
 ///     /// The notes to mark.
 ///     NotificationReadChanges, NotificationReadChange
 /// );
+///
+/// wp_api::non_empty_list!(
+///     /// The keys to save, sent as an array.
+///     ReaderSavedBulkKeys, ReaderSavedBulkKey, Serialize
+/// );
 /// ```
 #[macro_export]
 macro_rules! non_empty_list {
+    ($(#[$meta:meta])* $name:ident, $item:ty, Serialize) => {
+        $crate::non_empty_list!($(#[$meta])* $name, $item);
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.iter())
+            }
+        }
+    };
     ($(#[$meta:meta])* $name:ident, $item:ty) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, ::uniffi::Record)]

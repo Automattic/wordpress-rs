@@ -24,6 +24,9 @@ pub mod reader_likes_endpoint;
 pub mod reader_posts_endpoint;
 pub mod reader_saved_endpoint;
 pub mod reader_seen_endpoint;
+pub mod reader_sites_endpoint;
+pub mod reader_subscriptions_endpoint;
+pub mod reader_users_endpoint;
 pub mod segments_endpoint;
 pub mod shopping_cart_endpoint;
 pub mod site_plans_endpoint;
@@ -56,6 +59,7 @@ pub mod support_bots_endpoint;
 pub mod support_eligibility_endpoint;
 pub mod support_tickets_endpoint;
 pub mod unified_conversations_endpoint;
+pub mod video_press_endpoint;
 
 #[derive(uniffi::Object)]
 pub struct WpComDotOrgApiUrlResolver {

@@ -1,10 +1,10 @@
 use crate::{
-    UserId, WpApiParamOrder,
+    UserId, WpAdditionalFields, WpApiParamOrder,
     date::{WpDateString, WpGmtDateTime},
     impl_as_query_value_from_to_string,
     posts::{
-        PostCommentStatus, PostId, PostPingStatus, PostStatus, WpApiParamPostsOrderBy,
-        WpApiParamPostsSearchColumn,
+        PostCommentStatus, PostGuidWithViewContext, PostId, PostPingStatus, PostStatus,
+        PostTitleWithViewContext, WpApiParamPostsOrderBy, WpApiParamPostsSearchColumn,
     },
     request::{MultipartFormFile, RequiresMultipartForm},
     url_query::{
@@ -441,7 +441,58 @@ pub struct SparseMedia {
     pub source_url: Option<String>,
     #[WpContext(edit)]
     pub missing_image_sizes: Option<Vec<String>>,
+    // Captures any additional JSON fields not explicitly modeled above
+    // (e.g., `jetpack_videopress` on Jetpack / WordPress.com sites).
+    #[serde(flatten)]
+    #[WpContext(edit, embed, view)]
+    #[WpContextualOption]
+    #[WpContextualExcludeFromFields]
+    pub additional_fields: Option<Arc<WpAdditionalFields>>,
     // meta field is omitted for now: https://github.com/Automattic/wordpress-rs/issues/381
+}
+
+/// Every field tagged for view context on [`SparseMedia`] is also tagged for edit context,
+/// so an edit-context item converts to view context locally without a network request.
+///
+/// Constructed exhaustively field by field with no default or rest syntax so that adding
+/// any view-context field to [`SparseMedia`] breaks compilation until mapped here.
+impl From<&MediaWithEditContext> for MediaWithViewContext {
+    fn from(media: &MediaWithEditContext) -> Self {
+        Self {
+            id: media.id,
+            date: media.date.clone(),
+            date_gmt: media.date_gmt,
+            guid: PostGuidWithViewContext {
+                rendered: media.guid.rendered.clone(),
+            },
+            link: media.link.clone(),
+            modified: media.modified.clone(),
+            modified_gmt: media.modified_gmt,
+            slug: media.slug.clone(),
+            status: media.status.clone(),
+            post_type: media.post_type.clone(),
+            title: PostTitleWithViewContext {
+                rendered: media.title.rendered.clone(),
+            },
+            author: media.author,
+            comment_status: media.comment_status.clone(),
+            ping_status: media.ping_status.clone(),
+            template: media.template.clone(),
+            alt_text: media.alt_text.clone(),
+            caption: MediaCaptionWithViewContext {
+                rendered: media.caption.rendered.clone(),
+            },
+            description: MediaDescriptionWithViewContext {
+                rendered: media.description.rendered.clone(),
+            },
+            media_type: media.media_type.clone(),
+            mime_type: media.mime_type.clone(),
+            media_details: Arc::clone(&media.media_details),
+            post_id: media.post_id,
+            source_url: media.source_url.clone(),
+            additional_fields: media.additional_fields.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, uniffi::Object)]
@@ -523,7 +574,7 @@ pub struct AudioMediaDetails {
 #[derive(Debug, Serialize, Deserialize, uniffi::Record)]
 pub struct ImageMediaDetails {
     #[serde(rename = "filesize")]
-    pub file_size: u64,
+    pub file_size: Option<u64>,
 
     pub width: u32,
     pub height: u32,
@@ -551,7 +602,7 @@ pub struct VideoMediaDetails {
     pub file_format: Option<String>,
     #[serde(rename = "dataformat")]
     pub data_format: Option<String>,
-    pub created_timestamp: Option<u64>,
+    pub created_timestamp: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, uniffi::Record)]
@@ -577,7 +628,7 @@ pub struct SparseMediaCaption {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         SparseField, generate,
@@ -741,6 +792,361 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_video_media_details_with_negative_created_timestamp() {
+        let raw = r#"{
+            "filesize": 5488221,
+            "mime_type": "video/mp4",
+            "length": 15,
+            "length_formatted": "0:15",
+            "width": 1280,
+            "height": 720,
+            "fileformat": "mp4",
+            "dataformat": "quicktime",
+            "created_timestamp": -2082844800
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("video/mp4".to_string())
+            .expect("video details should parse");
+        match parsed {
+            MediaDetailsPayload::Video(video) => {
+                assert_eq!(video.file_size, 5488221);
+                assert_eq!(video.length, 15);
+                assert_eq!(video.width, 1280);
+                assert_eq!(video.height, 720);
+                assert_eq!(video.file_format.as_deref(), Some("mp4"));
+                assert_eq!(video.data_format.as_deref(), Some("quicktime"));
+                assert_eq!(video.created_timestamp, Some(-2082844800));
+            }
+            other => panic!("expected MediaDetailsPayload::Video, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_without_filesize() {
+        let raw = r#"{
+            "width": 1600,
+            "height": 1200,
+            "file": "2019/05/archive-photo.jpg",
+            "sizes": {
+                "medium": {
+                    "file": "archive-photo-300x225.jpg",
+                    "width": 300,
+                    "height": 225,
+                    "source_url": "https://example.com/wp-content/uploads/2019/05/archive-photo-300x225.jpg"
+                }
+            }
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("image/jpeg".to_string())
+            .expect("image details without filesize should parse");
+        match parsed {
+            MediaDetailsPayload::Image(image) => {
+                assert_eq!(image.file_size, None);
+                assert_eq!(image.width, 1600);
+                assert_eq!(image.height, 1200);
+                assert_eq!(image.file, "2019/05/archive-photo.jpg");
+                let sizes = image.sizes.expect("sizes should be preserved");
+                let medium = sizes.get("medium").expect("medium size should be kept");
+                assert_eq!(medium.file, "archive-photo-300x225.jpg");
+                assert_eq!(medium.width, 300);
+                assert_eq!(medium.height, 225);
+                assert_eq!(
+                    medium.source_url,
+                    "https://example.com/wp-content/uploads/2019/05/archive-photo-300x225.jpg"
+                );
+            }
+            other => panic!("expected MediaDetailsPayload::Image, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_with_null_filesize() {
+        let raw = r#"{
+            "filesize": null,
+            "width": 800,
+            "height": 600,
+            "file": "2019/05/null-size.jpg"
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("image/jpeg".to_string())
+            .expect("image details with null filesize should parse");
+        match parsed {
+            MediaDetailsPayload::Image(image) => {
+                assert_eq!(image.file_size, None);
+                assert_eq!(image.width, 800);
+                assert_eq!(image.height, 600);
+                assert_eq!(image.file, "2019/05/null-size.jpg");
+            }
+            other => panic!("expected MediaDetailsPayload::Image, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_with_filesize() {
+        let raw = r#"{
+            "filesize": 245760,
+            "width": 1200,
+            "height": 900,
+            "file": "2026/12/new-photo.jpg"
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("image/jpeg".to_string())
+            .expect("image details with filesize should parse");
+        match parsed {
+            MediaDetailsPayload::Image(image) => {
+                assert_eq!(image.file_size, Some(245760));
+                assert_eq!(image.width, 1200);
+                assert_eq!(image.height, 900);
+                assert_eq!(image.file, "2026/12/new-photo.jpg");
+            }
+            other => panic!("expected MediaDetailsPayload::Image, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_rejects_text_filesize() {
+        let raw = r#"{
+            "filesize": "245760",
+            "width": 1200,
+            "height": 900,
+            "file": "2026/12/bad-size.jpg"
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        assert!(
+            details
+                .parse_as_mime_type("image/jpeg".to_string())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn parse_non_image_media_details_still_require_filesize() {
+        let document_details = MediaDetails {
+            payload: RawValue::from_string(r#"{"sizes":{}}"#.to_string()).unwrap(),
+        };
+        assert!(
+            document_details
+                .parse_as_mime_type("application/pdf".to_string())
+                .is_none()
+        );
+
+        let video_details = MediaDetails {
+            payload: RawValue::from_string(
+                r#"{
+                    "length": 15,
+                    "width": 1280,
+                    "height": 720,
+                    "fileformat": "mp4",
+                    "dataformat": "quicktime"
+                }"#
+                .to_string(),
+            )
+            .unwrap(),
+        };
+        assert!(
+            video_details
+                .parse_as_mime_type("video/mp4".to_string())
+                .is_none()
+        );
+
+        let audio_details = MediaDetails {
+            payload: RawValue::from_string(
+                r#"{
+                    "length": 120,
+                    "length_formatted": "2:00",
+                    "fileformat": "mp3",
+                    "dataformat": "mp3"
+                }"#
+                .to_string(),
+            )
+            .unwrap(),
+        };
+        assert!(
+            audio_details
+                .parse_as_mime_type("audio/mpeg".to_string())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn media_with_media_details_and_jetpack_videopress_parses_in_all_contexts() {
+        let json = video_media_json_with_extra(
+            r#""jetpack_videopress_guid": "AbCd1234",
+            "jetpack_videopress": {
+                "guid": "AbCd1234",
+                "is_private": true,
+                "needs_playback_token": true,
+                "privacy_setting": 1
+            }"#,
+        );
+
+        let edit: MediaWithEditContext = serde_json::from_str(&json).expect("edit context parse");
+        assert!(
+            edit.media_details.payload.get().contains("\"width\": 1280")
+                || edit.media_details.payload.get().contains("\"width\":1280")
+        );
+        let edit_additional = edit
+            .additional_fields
+            .as_ref()
+            .expect("edit additional_fields");
+        assert!(edit_additional.raw.get("jetpack_videopress").is_some());
+        assert!(edit_additional.raw.get("media_details").is_none());
+
+        let view: MediaWithViewContext = serde_json::from_str(&json).expect("view context parse");
+        assert!(
+            view.media_details.payload.get().contains("\"width\": 1280")
+                || view.media_details.payload.get().contains("\"width\":1280")
+        );
+        let view_additional = view
+            .additional_fields
+            .as_ref()
+            .expect("view additional_fields");
+        assert!(view_additional.raw.get("jetpack_videopress").is_some());
+        assert!(view_additional.raw.get("media_details").is_none());
+
+        let embed: MediaWithEmbedContext =
+            serde_json::from_str(&json).expect("embed context parse");
+        assert!(
+            embed
+                .media_details
+                .payload
+                .get()
+                .contains("\"width\": 1280")
+                || embed.media_details.payload.get().contains("\"width\":1280")
+        );
+        let embed_additional = embed
+            .additional_fields
+            .as_ref()
+            .expect("embed additional_fields");
+        assert!(embed_additional.raw.get("jetpack_videopress").is_some());
+        assert!(embed_additional.raw.get("media_details").is_none());
+
+        // Also verify sparse contextual types (which use `WpDeserialize`) parse
+        // a payload containing both `media_details` and `jetpack_videopress`.
+        let sparse_view: SparseMediaWithViewContext =
+            serde_json::from_str(&json).expect("sparse view context parse");
+        assert!(sparse_view.media_details.is_some());
+        assert!(
+            sparse_view
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.raw.get("jetpack_videopress"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn media_edit_to_view_conversion_preserves_every_view_field() {
+        let json = r#"{
+            "id": 99,
+            "date": "2026-12-14T10:11:12",
+            "date_gmt": "2026-12-14T10:11:12",
+            "guid": {
+                "raw": "https://example.com/?p=99",
+                "rendered": "https://example.com/?p=99"
+            },
+            "modified": "2026-12-15T01:02:03",
+            "modified_gmt": "2026-12-15T01:02:03",
+            "slug": "converted-item",
+            "status": "private",
+            "type": "attachment",
+            "link": "https://example.com/converted-item/",
+            "password": "secret",
+            "permalink_template": "https://example.com/?attachment_id=99",
+            "generated_slug": "converted-item",
+            "title": {
+                "raw": "Raw Title",
+                "rendered": "Rendered Title"
+            },
+            "author": 7,
+            "comment_status": "closed",
+            "ping_status": "open",
+            "template": "media-template",
+            "description": {
+                "raw": "Raw desc",
+                "rendered": "<p>Rendered desc</p>"
+            },
+            "caption": {
+                "raw": "Raw cap",
+                "rendered": "<p>Rendered cap</p>"
+            },
+            "alt_text": "Alt text",
+            "media_type": "image",
+            "mime_type": "image/jpeg",
+            "media_details": {
+                "filesize": 2048,
+                "width": 640,
+                "height": 480,
+                "file": "2026/12/sample.jpg"
+            },
+            "post": 42,
+            "source_url": "https://example.com/wp-content/uploads/2026/12/sample.jpg",
+            "missing_image_sizes": ["medium"],
+            "jetpack_videopress": {
+                "guid": "AbCd1234",
+                "needs_playback_token": true
+            }
+        }"#;
+
+        let edit: MediaWithEditContext = serde_json::from_str(json).expect("edit parse");
+        let expected_view: MediaWithViewContext = serde_json::from_str(json).expect("view parse");
+        let converted = MediaWithViewContext::from(&edit);
+
+        assert_eq!(converted.id, expected_view.id);
+        assert_eq!(converted.date, expected_view.date);
+        assert_eq!(converted.date_gmt, expected_view.date_gmt);
+        assert_eq!(converted.guid, expected_view.guid);
+        assert_eq!(converted.link, expected_view.link);
+        assert_eq!(converted.modified, expected_view.modified);
+        assert_eq!(converted.modified_gmt, expected_view.modified_gmt);
+        assert_eq!(converted.slug, expected_view.slug);
+        assert_eq!(converted.status, expected_view.status);
+        assert_eq!(converted.post_type, expected_view.post_type);
+        assert_eq!(converted.title, expected_view.title);
+        assert_eq!(converted.author, expected_view.author);
+        assert_eq!(converted.comment_status, expected_view.comment_status);
+        assert_eq!(converted.ping_status, expected_view.ping_status);
+        assert_eq!(converted.template, expected_view.template);
+        assert_eq!(converted.alt_text, expected_view.alt_text);
+        assert_eq!(converted.caption, expected_view.caption);
+        assert_eq!(converted.description, expected_view.description);
+        assert_eq!(converted.media_type, expected_view.media_type);
+        assert_eq!(converted.mime_type, expected_view.mime_type);
+        assert_eq!(converted.media_details, expected_view.media_details);
+        assert_eq!(converted.post_id, expected_view.post_id);
+        assert_eq!(converted.source_url, expected_view.source_url);
+        assert_eq!(
+            converted
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.raw.get("jetpack_videopress")),
+            expected_view
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.raw.get("jetpack_videopress"))
+        );
+    }
+
     #[rstest]
     #[case(SparseMediaFieldWithEditContext::Id, "id")]
     #[case(SparseMediaFieldWithEditContext::PostId, "post")]
@@ -771,5 +1177,62 @@ mod tests {
         #[case] expected_mapped_field_name: &str,
     ) {
         assert_eq!(field.as_mapped_field_name(), expected_mapped_field_name);
+    }
+
+    pub(crate) fn video_media_json_with_extra(extra_fields: &str) -> String {
+        let extra = if extra_fields.is_empty() {
+            String::new()
+        } else {
+            format!(", {extra_fields}")
+        };
+        format!(
+            r#"{{
+                "id": 457,
+                "date": "2026-12-14T12:00:00",
+                "date_gmt": "2026-12-14T12:00:00",
+                "guid": {{
+                    "raw": "https://example.com/wp-content/uploads/2026/12/sample.mp4",
+                    "rendered": "https://example.com/wp-content/uploads/2026/12/sample.mp4"
+                }},
+                "modified": "2026-12-14T12:00:00",
+                "modified_gmt": "2026-12-14T12:00:00",
+                "slug": "sample-video",
+                "status": "inherit",
+                "type": "attachment",
+                "link": "https://example.com/sample-video/",
+                "permalink_template": "https://example.com/?attachment_id=457",
+                "generated_slug": "sample-video",
+                "title": {{
+                    "raw": "Sample Video",
+                    "rendered": "Sample Video"
+                }},
+                "author": 1,
+                "comment_status": "open",
+                "ping_status": "closed",
+                "template": "",
+                "description": {{
+                    "raw": "",
+                    "rendered": "<p>Sample Video</p>\n"
+                }},
+                "caption": {{
+                    "raw": "",
+                    "rendered": ""
+                }},
+                "alt_text": "",
+                "media_type": "file",
+                "mime_type": "video/videopress",
+                "media_details": {{
+                    "width": 1280,
+                    "height": 720,
+                    "videopress": {{
+                        "duration": 15000,
+                        "poster": "https://videos.files.wordpress.com/AbCd1234/sample_mp4_hd_poster.jpg"
+                    }}
+                }},
+                "post": null,
+                "source_url": "https://videos.files.wordpress.com/AbCd1234/sample_mp4_hd.mp4",
+                "missing_image_sizes": []{extra}
+            }}"#
+        )
     }
 }

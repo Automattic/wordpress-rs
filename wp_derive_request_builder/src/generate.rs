@@ -89,7 +89,8 @@ fn generate_async_request_executor(
                     use #crate_ident::api_error::MaybeWpError;
                     use #crate_ident::middleware::PerformsRequests;
                     use #crate_ident::request::NetworkRequestAccessor;
-                    let perform_request = async || {
+                    let perform_request = async |can_retry: bool| {
+                        let auth_used = self.delegate.auth_provider.current_auth();
                         #request_from_request_builder
                         let request_url: String = request.url().into();
                         let response = #perform_call;
@@ -99,24 +100,38 @@ fn generate_async_request_executor(
                         // returns 401 `rest_forbidden` for a valid token on some Jetpack site
                         // endpoints. It rejects an invalid token with an explicit error code,
                         // which `is_unauthorized_error` covers.
-                        let uses_bearer_token = matches!(self.delegate.auth_provider.current_auth(), #crate_ident::auth::WpAuthentication::Bearer { .. });
-                        let unauthorized = parsed_response.is_unauthorized_error().unwrap_or_default() || (response_status_code == 401 && !uses_bearer_token && self.fetch_authentication_state().await.map(|auth_state| auth_state.map_or(true, |auth_state| auth_state.is_unauthorized())).unwrap_or_default());
+                        let uses_bearer_token = matches!(auth_used, #crate_ident::auth::WpAuthentication::Bearer { .. });
+                        let unauthorized = parsed_response.is_unauthorized_error().unwrap_or_default()
+                            || (response_status_code == 401
+                                && !uses_bearer_token
+                                && ((can_retry
+                                    && self.delegate.auth_provider.has_refreshed_auth(&auth_used))
+                                    || self
+                                        .fetch_authentication_state()
+                                        .await
+                                        .map(|auth_state| {
+                                            auth_state.map_or(true, |auth_state| {
+                                                auth_state.is_unauthorized()
+                                            })
+                                        })
+                                        .unwrap_or_default()));
 
-                        Ok((parsed_response, unauthorized, request_url))
+                        Ok((parsed_response, unauthorized, request_url, auth_used))
                     };
 
                     let mut parsed_response;
                     let mut unauthorized;
                     let mut request_url;
+                    let auth_used;
 
                     // The Rust compiler has trouble figuring out the return type. The statement below helps it.
-                    let result: Result<_, #error_type> = perform_request().await;
-                    (parsed_response, unauthorized, request_url) = result?;
+                    let result: Result<_, #error_type> = perform_request(true).await;
+                    (parsed_response, unauthorized, request_url, auth_used) = result?;
 
-                    // If the auth provider successfully refreshed the authentication, we can retry the request.
-                    if unauthorized && self.delegate.auth_provider.refresh().await {
+                    // Retry once if the auth provider already rotated or refreshes the credential.
+                    if unauthorized && self.delegate.auth_provider.refresh_if_needed(&auth_used).await {
                         // The response of the retried request will be returned instead of the original one.
-                        (parsed_response, unauthorized, request_url) = perform_request().await?;
+                        (parsed_response, unauthorized, request_url, _) = perform_request(false).await?;
                     }
 
                     if unauthorized {
