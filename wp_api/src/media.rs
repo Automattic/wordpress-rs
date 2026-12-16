@@ -1,5 +1,5 @@
 use crate::{
-    UserId, WpApiParamOrder,
+    UserId, WpAdditionalFields, WpApiParamOrder,
     date::{WpDateString, WpGmtDateTime},
     impl_as_query_value_from_to_string,
     posts::{
@@ -441,6 +441,13 @@ pub struct SparseMedia {
     pub source_url: Option<String>,
     #[WpContext(edit)]
     pub missing_image_sizes: Option<Vec<String>>,
+    // Captures any additional JSON fields not explicitly modeled above
+    // (e.g., `jetpack_videopress` on Jetpack / WordPress.com sites).
+    #[serde(flatten)]
+    #[WpContext(edit, embed, view)]
+    #[WpContextualOption]
+    #[WpContextualExcludeFromFields]
+    pub additional_fields: Option<Arc<WpAdditionalFields>>,
     // meta field is omitted for now: https://github.com/Automattic/wordpress-rs/issues/381
 }
 
@@ -577,7 +584,7 @@ pub struct SparseMediaCaption {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         SparseField, generate,
@@ -775,6 +782,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn media_with_media_details_and_jetpack_videopress_parses_in_all_contexts() {
+        let json = video_media_json_with_extra(
+            r#""jetpack_videopress_guid": "AbCd1234",
+            "jetpack_videopress": {
+                "guid": "AbCd1234",
+                "is_private": true,
+                "needs_playback_token": true,
+                "privacy_setting": 1
+            }"#,
+        );
+
+        let edit: MediaWithEditContext = serde_json::from_str(&json).expect("edit context parse");
+        assert!(
+            edit.media_details.payload.get().contains("\"width\": 1280")
+                || edit.media_details.payload.get().contains("\"width\":1280")
+        );
+        let edit_additional = edit
+            .additional_fields
+            .as_ref()
+            .expect("edit additional_fields");
+        assert!(edit_additional.raw.get("jetpack_videopress").is_some());
+        assert!(edit_additional.raw.get("media_details").is_none());
+
+        let view: MediaWithViewContext = serde_json::from_str(&json).expect("view context parse");
+        assert!(
+            view.media_details.payload.get().contains("\"width\": 1280")
+                || view.media_details.payload.get().contains("\"width\":1280")
+        );
+        let view_additional = view
+            .additional_fields
+            .as_ref()
+            .expect("view additional_fields");
+        assert!(view_additional.raw.get("jetpack_videopress").is_some());
+        assert!(view_additional.raw.get("media_details").is_none());
+
+        let embed: MediaWithEmbedContext =
+            serde_json::from_str(&json).expect("embed context parse");
+        assert!(
+            embed
+                .media_details
+                .payload
+                .get()
+                .contains("\"width\": 1280")
+                || embed.media_details.payload.get().contains("\"width\":1280")
+        );
+        let embed_additional = embed
+            .additional_fields
+            .as_ref()
+            .expect("embed additional_fields");
+        assert!(embed_additional.raw.get("jetpack_videopress").is_some());
+        assert!(embed_additional.raw.get("media_details").is_none());
+
+        // Also verify sparse contextual types (which use `WpDeserialize`) parse
+        // a payload containing both `media_details` and `jetpack_videopress`.
+        let sparse_view: SparseMediaWithViewContext =
+            serde_json::from_str(&json).expect("sparse view context parse");
+        assert!(sparse_view.media_details.is_some());
+        assert!(
+            sparse_view
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.raw.get("jetpack_videopress"))
+                .is_some()
+        );
+    }
+
     #[rstest]
     #[case(SparseMediaFieldWithEditContext::Id, "id")]
     #[case(SparseMediaFieldWithEditContext::PostId, "post")]
@@ -805,5 +879,62 @@ mod tests {
         #[case] expected_mapped_field_name: &str,
     ) {
         assert_eq!(field.as_mapped_field_name(), expected_mapped_field_name);
+    }
+
+    pub(crate) fn video_media_json_with_extra(extra_fields: &str) -> String {
+        let extra = if extra_fields.is_empty() {
+            String::new()
+        } else {
+            format!(", {extra_fields}")
+        };
+        format!(
+            r#"{{
+                "id": 457,
+                "date": "2026-12-14T12:00:00",
+                "date_gmt": "2026-12-14T12:00:00",
+                "guid": {{
+                    "raw": "https://example.com/wp-content/uploads/2026/12/sample.mp4",
+                    "rendered": "https://example.com/wp-content/uploads/2026/12/sample.mp4"
+                }},
+                "modified": "2026-12-14T12:00:00",
+                "modified_gmt": "2026-12-14T12:00:00",
+                "slug": "sample-video",
+                "status": "inherit",
+                "type": "attachment",
+                "link": "https://example.com/sample-video/",
+                "permalink_template": "https://example.com/?attachment_id=457",
+                "generated_slug": "sample-video",
+                "title": {{
+                    "raw": "Sample Video",
+                    "rendered": "Sample Video"
+                }},
+                "author": 1,
+                "comment_status": "open",
+                "ping_status": "closed",
+                "template": "",
+                "description": {{
+                    "raw": "",
+                    "rendered": "<p>Sample Video</p>\n"
+                }},
+                "caption": {{
+                    "raw": "",
+                    "rendered": ""
+                }},
+                "alt_text": "",
+                "media_type": "file",
+                "mime_type": "video/videopress",
+                "media_details": {{
+                    "width": 1280,
+                    "height": 720,
+                    "videopress": {{
+                        "duration": 15000,
+                        "poster": "https://videos.files.wordpress.com/AbCd1234/sample_mp4_hd_poster.jpg"
+                    }}
+                }},
+                "post": null,
+                "source_url": "https://videos.files.wordpress.com/AbCd1234/sample_mp4_hd.mp4",
+                "missing_image_sizes": []{extra}
+            }}"#
+        )
     }
 }

@@ -170,6 +170,7 @@ fn create_minimal_media() -> MediaWithEditContext {
         post_id: None,
         source_url: "https://example.com/media-0.bin".into(),
         missing_image_sizes: Vec::new(),
+        additional_fields: None,
     }
 }
 

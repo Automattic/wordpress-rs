@@ -322,11 +322,11 @@ impl MediaContext for EditContext {
             post_id: get_optional_id(row, PostId)?,
             source_url: row.get_column(SourceUrl)?,
             missing_image_sizes,
+            additional_fields: None,
         };
 
-        // additional_fields is part of the schema for future use but is not currently
-        // exposed on MediaWithEditContext. We still read+discard it (via the migration
-        // column) so writes that include it round-trip cleanly via the upsert column list.
+        // The edit-context table keeps writing NULL for `additional_fields` and returns
+        // `None` on read until the view-context media table replaces it.
         let _additional_fields: Option<wp_api::WpAdditionalFields> =
             deserialize_json_value(row.get_column(AdditionalFields)?)?;
 
