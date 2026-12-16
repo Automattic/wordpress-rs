@@ -2,7 +2,7 @@
 
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 
-use wp_api::media::{MediaId, MediaWithEditContext};
+use wp_api::media::{MediaId, MediaWithViewContext};
 use wp_mobile_cache::{
     UpdateHook, entity::FullEntity, repository::list_metadata::ListMetadataItemInput,
 };
@@ -20,10 +20,10 @@ use crate::{
 crate::wp_mobile_metadata_item!(
     MediaMetadataCollectionItem,
     MediaItemState,
-    crate::FullEntityMediaWithEditContext
+    crate::FullEntityMediaWithViewContext
 );
 
-/// Metadata-first collection for media with edit context.
+/// Metadata-first collection for media with view context.
 ///
 /// This collection uses a two-phase sync strategy:
 /// 1. Fetch lightweight metadata (id + modified_gmt) to define list structure
@@ -32,7 +32,7 @@ crate::wp_mobile_metadata_item!(
 /// Mirrors `PostMetadataCollectionWithEditContext` including the membership-update
 /// path.
 #[derive(uniffi::Object)]
-pub struct MediaMetadataCollectionWithEditContext {
+pub struct MediaMetadataCollectionWithViewContext {
     /// Core collection infrastructure (shared query logic)
     core: MetadataCollectionCore,
 
@@ -43,7 +43,7 @@ pub struct MediaMetadataCollectionWithEditContext {
     filter: MediaListFilter,
 }
 
-impl MediaMetadataCollectionWithEditContext {
+impl MediaMetadataCollectionWithViewContext {
     pub fn new(
         core: MetadataCollectionCore,
         service: Arc<MediaService>,
@@ -58,7 +58,7 @@ impl MediaMetadataCollectionWithEditContext {
 }
 
 #[uniffi::export]
-impl MediaMetadataCollectionWithEditContext {
+impl MediaMetadataCollectionWithViewContext {
     /// Load all items with their current states and data.
     ///
     /// Returns items in list order with type-safe state representation.
@@ -97,7 +97,7 @@ impl MediaMetadataCollectionWithEditContext {
         };
 
         // Build a map for quick lookup (using remove to take ownership)
-        let mut cached_map: HashMap<i64, FullEntity<MediaWithEditContext>> =
+        let mut cached_map: HashMap<i64, FullEntity<MediaWithViewContext>> =
             cached_media.into_iter().map(|m| (m.data.id.0, m)).collect();
 
         // Convert CollectionItem + cached data → MediaMetadataCollectionItem using From trait
@@ -248,7 +248,7 @@ impl MediaMetadataCollectionWithEditContext {
     /// Check if a database update affects this collection's data.
     ///
     /// Returns `true` if the update is to:
-    /// - An entity table this collection monitors (MediaEditContext)
+    /// - An entity table this collection monitors (MediaViewContext)
     /// - The ListMetadataItems table for this collection's key
     ///
     /// Use this for data observers that should refresh list contents.
@@ -284,7 +284,7 @@ enum MembershipAction {
     Insert,
 }
 
-impl MediaMetadataCollectionWithEditContext {
+impl MediaMetadataCollectionWithViewContext {
     /// Update list membership for a single media item.
     ///
     /// Should be called after the media database is modified externally
@@ -380,7 +380,7 @@ impl MediaMetadataCollectionWithEditContext {
             .map_err(|e| CollectionError::DatabaseError {
                 err_message: e.to_string(),
             })?;
-        let media_by_id: HashMap<i64, MediaWithEditContext> = all_media
+        let media_by_id: HashMap<i64, MediaWithViewContext> = all_media
             .into_iter()
             .map(|m| (m.data.id.0, m.data))
             .collect();
@@ -413,7 +413,7 @@ impl MediaMetadataCollectionWithEditContext {
     }
 
     /// Build a `ListMetadataItemInput` from a media's cached data.
-    fn media_to_item_input(media: &MediaWithEditContext) -> ListMetadataItemInput {
+    fn media_to_item_input(media: &MediaWithViewContext) -> ListMetadataItemInput {
         ListMetadataItemInput {
             entity_id: media.id.0,
             modified_gmt: Some(media.modified_gmt),
@@ -426,7 +426,7 @@ impl MediaMetadataCollectionWithEditContext {
     /// data to stored metadata to minimal entry. Mirrors the post-side helper.
     fn id_to_item_input(
         id: i64,
-        media_by_id: &HashMap<i64, MediaWithEditContext>,
+        media_by_id: &HashMap<i64, MediaWithViewContext>,
         metadata_by_id: &HashMap<i64, &EntityMetadata>,
     ) -> ListMetadataItemInput {
         if let Some(media) = media_by_id.get(&id) {
@@ -456,8 +456,8 @@ impl MediaMetadataCollectionWithEditContext {
     fn compute_final_list(
         &self,
         current_ids: &[i64],
-        media_to_insert: &MediaWithEditContext,
-        media_by_id: &HashMap<i64, MediaWithEditContext>,
+        media_to_insert: &MediaWithViewContext,
+        media_by_id: &HashMap<i64, MediaWithViewContext>,
         metadata_by_id: &HashMap<i64, &EntityMetadata>,
     ) -> Option<Vec<ListMetadataItemInput>> {
         if !self.filter.has_deterministic_ordering() {
@@ -537,7 +537,7 @@ mod tests {
     async fn test_load_items_empty_and_filter_round_trip(mock_api_client: Arc<WpApiClient>) {
         let service = make_service(mock_api_client);
         let collection = service
-            .create_media_metadata_collection_with_edit_context(MediaListFilter::default(), 10);
+            .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 10);
 
         let items = collection
             .load_items()

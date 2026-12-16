@@ -10,7 +10,7 @@ async fn test_refresh_loads_media_items() {
     let collection = ctx
         .service
         .media()
-        .create_media_metadata_collection_with_edit_context(MediaListFilter::default(), 5);
+        .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 5);
 
     let result = collection
         .refresh()

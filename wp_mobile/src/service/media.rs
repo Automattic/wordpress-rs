@@ -1,8 +1,8 @@
 use crate::{
-    EntityMediaWithEditContext,
+    EntityMediaWithViewContext,
     cache_key::media_list_filter_cache_key,
     collection::{
-        FetchError, FetchResult, MediaMetadataCollectionWithEditContext, MetadataCollectionCore,
+        FetchError, FetchResult, MediaMetadataCollectionWithViewContext, MetadataCollectionCore,
     },
     filters::MediaListFilter,
     service::{
@@ -19,13 +19,14 @@ use wp_api::{
     api_client::WpApiClient,
     media::{
         MediaCreateParams, MediaDeleteResponse, MediaId, MediaListParams, MediaStatus,
-        MediaUpdateParams, MediaWithEditContext, SparseMediaFieldWithEditContext,
+        MediaUpdateParams, MediaWithEditContext, MediaWithViewContext,
+        SparseMediaFieldWithViewContext,
     },
     request::RequestContext,
 };
 use wp_mobile_cache::{
     DbTable, WpApiCache,
-    context::EditContext,
+    context::ViewContext,
     db_types::db_site::DbSite,
     entity::{Entity, EntityId, FullEntity},
     list_metadata::ListKey,
@@ -94,7 +95,7 @@ pub struct MediaService {
     /// Used to notify collections directly when media items change,
     /// bypassing the SQLite update hook → rowid resolution path. Mirrors
     /// the post-side `collections` registry.
-    collections: Mutex<Vec<Weak<MediaMetadataCollectionWithEditContext>>>,
+    collections: Mutex<Vec<Weak<MediaMetadataCollectionWithViewContext>>>,
 }
 
 impl MediaService {
@@ -128,11 +129,11 @@ impl MediaService {
         let response = self
             .api_client
             .media()
-            .list_with_edit_context(&params)
+            .list_with_view_context(&params)
             .await?;
 
         let entity_ids = self.cache.execute(|conn| {
-            let repo = MediaRepository::<EditContext>::new();
+            let repo = MediaRepository::<ViewContext>::new();
             response
                 .data
                 .iter()
@@ -168,12 +169,12 @@ impl MediaService {
         let response = self
             .api_client
             .media()
-            .filter_list_with_edit_context(
+            .filter_list_with_view_context(
                 &request_params,
                 &[
-                    SparseMediaFieldWithEditContext::Id,
-                    SparseMediaFieldWithEditContext::ModifiedGmt,
-                    SparseMediaFieldWithEditContext::PostId,
+                    SparseMediaFieldWithViewContext::Id,
+                    SparseMediaFieldWithViewContext::ModifiedGmt,
+                    SparseMediaFieldWithViewContext::PostId,
                 ],
             )
             .await?;
@@ -225,7 +226,7 @@ impl MediaService {
         let cached_timestamps = self
             .cache
             .execute(|conn| {
-                let repo = MediaRepository::<EditContext>::new();
+                let repo = MediaRepository::<ViewContext>::new();
                 repo.select_modified_gmt_by_ids(conn, &self.db_site, &cached_ids)
             })
             .unwrap_or_else(|e| {
@@ -294,7 +295,7 @@ impl MediaService {
         // 2. Detect and mark stale media (always done - doesn't fetch)
         let stale_ids = self.find_stale_media_by_timestamp(
             &metadata_result.metadata,
-            self.state_reader_with_edit_context().as_ref(),
+            self.state_reader_with_view_context().as_ref(),
         );
 
         if !stale_ids.is_empty() {
@@ -305,7 +306,7 @@ impl MediaService {
             EntityStateService::save_batch(
                 &self.cache,
                 &self.db_site,
-                EntityType::MediaEditContext,
+                EntityType::MediaViewContext,
                 &stale_ids,
                 DbEntityState::Stale,
             );
@@ -357,7 +358,7 @@ impl MediaService {
                 let state = EntityStateService::get(
                     &self.cache,
                     &self.db_site,
-                    EntityType::MediaEditContext,
+                    EntityType::MediaViewContext,
                     m.id,
                 );
                 state.needs_fetch()
@@ -416,7 +417,7 @@ impl MediaService {
         let fetchable = EntityStateService::filter_fetchable(
             &self.cache,
             &self.db_site,
-            EntityType::MediaEditContext,
+            EntityType::MediaViewContext,
             &raw_ids,
         );
 
@@ -430,7 +431,7 @@ impl MediaService {
         EntityStateService::save_batch(
             &self.cache,
             &self.db_site,
-            EntityType::MediaEditContext,
+            EntityType::MediaViewContext,
             &fetchable,
             DbEntityState::Fetching,
         );
@@ -454,12 +455,12 @@ impl MediaService {
         match self
             .api_client
             .media()
-            .list_with_edit_context(&params)
+            .list_with_view_context(&params)
             .await
         {
             Ok(response) => {
                 let entity_ids = match self.cache.execute(|conn| {
-                    let repo = MediaRepository::<EditContext>::new();
+                    let repo = MediaRepository::<ViewContext>::new();
                     response
                         .data
                         .iter()
@@ -477,7 +478,7 @@ impl MediaService {
                         EntityStateService::save_batch(
                             &self.cache,
                             &self.db_site,
-                            EntityType::MediaEditContext,
+                            EntityType::MediaViewContext,
                             &fetchable,
                             DbEntityState::failed(e.to_string()),
                         );
@@ -489,7 +490,7 @@ impl MediaService {
                 EntityStateService::save_batch(
                     &self.cache,
                     &self.db_site,
-                    EntityType::MediaEditContext,
+                    EntityType::MediaViewContext,
                     &fetched_ids,
                     DbEntityState::Fresh,
                 );
@@ -505,7 +506,7 @@ impl MediaService {
                     EntityStateService::save_batch(
                         &self.cache,
                         &self.db_site,
-                        EntityType::MediaEditContext,
+                        EntityType::MediaViewContext,
                         &failed_ids,
                         DbEntityState::failed("Not found"),
                     );
@@ -520,7 +521,7 @@ impl MediaService {
                 EntityStateService::save_batch(
                     &self.cache,
                     &self.db_site,
-                    EntityType::MediaEditContext,
+                    EntityType::MediaViewContext,
                     &fetchable,
                     DbEntityState::failed(e.to_string()),
                 );
@@ -529,12 +530,12 @@ impl MediaService {
         }
     }
 
-    /// Get read-only access to the entity state reader for edit context.
-    pub fn state_reader_with_edit_context(&self) -> Arc<dyn EntityStateReader> {
+    /// Get read-only access to the entity state reader for view context.
+    pub fn state_reader_with_view_context(&self) -> Arc<dyn EntityStateReader> {
         Arc::new(EntityStateReaderImpl::new(
             self.cache.clone(),
             *self.db_site,
-            EntityType::MediaEditContext,
+            EntityType::MediaViewContext,
         ))
     }
 
@@ -547,12 +548,12 @@ impl MediaService {
     pub fn read_media_by_ids_from_db(
         &self,
         ids: &[i64],
-    ) -> Result<Vec<FullEntity<MediaWithEditContext>>, wp_mobile_cache::SqliteDbError> {
+    ) -> Result<Vec<FullEntity<MediaWithViewContext>>, wp_mobile_cache::SqliteDbError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
 
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
 
         // TODO: query database for all IDs in one call instead of iterating?
         self.cache.execute(|connection| {
@@ -574,15 +575,15 @@ impl MediaService {
 impl MediaService {
     /// Get an entity handle using an EntityId
     ///
-    /// Returns an entity that can be used to read media data with full edit context.
+    /// Returns an entity that can be used to read media data with view context.
     /// The entity is lightweight - it doesn't fetch data until you call load_data() on it.
-    pub fn get_entity_with_edit_context(&self, entity_id: EntityId) -> EntityMediaWithEditContext {
+    pub fn get_entity_with_view_context(&self, entity_id: EntityId) -> EntityMediaWithViewContext {
         let cache = self.cache.clone();
 
-        Entity::<MediaWithEditContext>::new(
+        Entity::<MediaWithViewContext>::new(
             entity_id,
             Box::new(move || {
-                let repo = MediaRepository::<EditContext>::new();
+                let repo = MediaRepository::<ViewContext>::new();
 
                 cache
                     .execute(|connection| repo.select_by_entity_id(connection, &entity_id))
@@ -600,8 +601,8 @@ impl MediaService {
     }
 
     /// Get the total count of media for this site
-    pub fn count_edit_context(&self) -> Result<i64, wp_mobile_cache::SqliteDbError> {
-        let repo = MediaRepository::<EditContext>::new();
+    pub fn count_view_context(&self) -> Result<i64, wp_mobile_cache::SqliteDbError> {
+        let repo = MediaRepository::<ViewContext>::new();
         self.cache
             .execute(|connection| repo.count(connection, &self.db_site))
     }
@@ -611,7 +612,7 @@ impl MediaService {
         &self,
         entity_id: &EntityId,
     ) -> Result<u64, wp_mobile_cache::SqliteDbError> {
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         self.cache.execute(|connection| {
             repo.delete_by_entity_id(connection, entity_id)
                 .map(|n| n as u64)
@@ -623,19 +624,19 @@ impl MediaService {
         &self,
         media_id: MediaId,
     ) -> Result<u64, wp_mobile_cache::SqliteDbError> {
-        let repo = MediaRepository::<EditContext>::new();
+        let repo = MediaRepository::<ViewContext>::new();
         self.cache.execute(|connection| {
             repo.delete_by_media_id(connection, &self.db_site, media_id)
                 .map(|n| n as u64)
         })
     }
 
-    /// Shared prefix for every cached edit-context media list key on this site.
+    /// Shared prefix for every cached view-context media list key on this site.
     /// Used both when constructing a list's `ListKey` and when scrubbing a
     /// deleted entity from every media list for the site, so the two paths
     /// can't drift apart.
     fn media_list_key_prefix(&self) -> String {
-        format!("site_{:?}:edit:media:", self.db_site.row_id)
+        format!("site_{:?}:view:media:", self.db_site.row_id)
     }
 
     /// Permanently delete a media item via the REST API and remove it from the local cache.
@@ -680,28 +681,28 @@ impl MediaService {
         Ok(response)
     }
 
-    /// Create a metadata-first media collection with edit context
+    /// Create a metadata-first media collection with view context
     ///
     /// Returns a collection that uses a two-phase sync strategy:
     /// 1. Fetch lightweight metadata (id + modified_gmt) to define list structure
     /// 2. Selectively fetch full data for missing or stale items
-    pub fn create_media_metadata_collection_with_edit_context(
+    pub fn create_media_metadata_collection_with_view_context(
         self: &Arc<Self>,
         filter: MediaListFilter,
         per_page: u32,
-    ) -> Arc<MediaMetadataCollectionWithEditContext> {
+    ) -> Arc<MediaMetadataCollectionWithViewContext> {
         let cache_key = media_list_filter_cache_key(&filter);
         let key: ListKey = format!("{}{}", self.media_list_key_prefix(), cache_key).into();
 
         let core = MetadataCollectionCore::new(
             key,
             self.persistent_metadata_reader(),
-            self.state_reader_with_edit_context(),
-            vec![DbTable::MediaEditContext, DbTable::ListMetadataItems],
+            self.state_reader_with_view_context(),
+            vec![DbTable::MediaViewContext, DbTable::ListMetadataItems],
             per_page,
         );
 
-        let collection = Arc::new(MediaMetadataCollectionWithEditContext::new(
+        let collection = Arc::new(MediaMetadataCollectionWithViewContext::new(
             core,
             self.clone(),
             filter,
@@ -716,7 +717,8 @@ impl MediaService {
         collection
     }
 
-    /// Create a new media item via REST POST and upsert it into the cache.
+    /// Create a new media item via REST POST and upsert its view-context representation
+    /// into the cache.
     ///
     /// Mirrors `PostService::create_post`. The `context` parameter threads a
     /// `RequestContext` from Swift (via `WordPressAPI::fulfill(progress:withApiCall:)`)
@@ -736,25 +738,18 @@ impl MediaService {
             .await
             .map_err(FetchError::from)?;
         let media = response.data;
-
-        self.cache.execute(|conn| {
-            MediaRepository::<EditContext>::new()
-                .upsert(conn, &self.db_site, &media)
-                .map_err(|e| FetchError::Database {
-                    err_message: e.to_string(),
-                })
-        })?;
-
-        self.notify_collections(media.id.0);
+        self.cache_and_notify(&media)?;
 
         Ok(media)
     }
 
-    /// Update a media item via REST POST and upsert it into the cache.
+    /// Update a media item via REST POST and upsert its view-context representation
+    /// into the cache.
     ///
-    /// Mirrors `PostService::update_post`. Successful HTTP response is
-    /// upserted into the cache and fanned out via `notify_collections`
-    /// so live collections refresh their membership without a full reload.
+    /// Mirrors `PostService::update_post`. Successful HTTP response is converted
+    /// to view context, upserted into the cache, and fanned out via
+    /// `notify_collections` so live collections refresh their membership without
+    /// a full reload.
     pub async fn update_media(
         self: &Arc<Self>,
         media_id: &MediaId,
@@ -767,10 +762,20 @@ impl MediaService {
             .await
             .map_err(FetchError::from)?;
         let media = response.data;
+        self.cache_and_notify(&media)?;
+
+        Ok(media)
+    }
+}
+
+impl MediaService {
+    /// Convert `media` to view context, upsert it into the cache, and notify live collections.
+    fn cache_and_notify(&self, media: &MediaWithEditContext) -> Result<(), FetchError> {
+        let view_media = MediaWithViewContext::from(media);
 
         self.cache.execute(|conn| {
-            MediaRepository::<EditContext>::new()
-                .upsert(conn, &self.db_site, &media)
+            MediaRepository::<ViewContext>::new()
+                .upsert(conn, &self.db_site, &view_media)
                 .map_err(|e| FetchError::Database {
                     err_message: e.to_string(),
                 })
@@ -778,18 +783,16 @@ impl MediaService {
 
         self.notify_collections(media.id.0);
 
-        Ok(media)
+        Ok(())
     }
-}
 
-impl MediaService {
     /// Notify all active collections about a changed media ID.
     ///
     /// Upgrades weak references, prunes dead ones, then calls
     /// `update_media_membership` on each live collection. Mirrors
     /// `PostService::notify_collections`.
     fn notify_collections(&self, media_id: i64) {
-        let live_collections: Vec<Arc<MediaMetadataCollectionWithEditContext>> = {
+        let live_collections: Vec<Arc<MediaMetadataCollectionWithViewContext>> = {
             let mut guard = match self.collections.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -839,7 +842,7 @@ mod tests {
     }
 
     impl TestMedia {
-        fn assert_matches(&self, media: &MediaWithEditContext) {
+        fn assert_matches(&self, media: &MediaWithViewContext) {
             assert_eq!(media.id, self.id);
             assert_eq!(media.title.rendered, self.title);
             assert_eq!(media.slug, self.slug);
@@ -862,7 +865,7 @@ mod tests {
 
         ctx.cache
             .execute(|conn| {
-                let repo = MediaRepository::<EditContext>::new();
+                let repo = MediaRepository::<ViewContext>::new();
                 repo.upsert(conn, &ctx.db_site, &media)
             })
             .expect("Media insert should succeed");
@@ -877,14 +880,14 @@ mod tests {
         let entity_id = ctx
             .cache
             .execute(|conn| {
-                let repo = MediaRepository::<EditContext>::new();
+                let repo = MediaRepository::<ViewContext>::new();
                 repo.select_by_media_id(conn, &ctx.db_site, test_media.id)
                     .map(|opt| opt.map(|full_entity| *full_entity.entity_id))
             })
             .expect("Database read should succeed")
             .expect("Media should exist");
 
-        let entity = ctx.media_service.get_entity_with_edit_context(entity_id);
+        let entity = ctx.media_service.get_entity_with_view_context(entity_id);
         let result = entity.0.load_data().expect("Database read should succeed");
 
         let full_entity = result.expect("Media should be found in cache");
@@ -897,7 +900,7 @@ mod tests {
         let entity_id = ctx
             .cache
             .execute(|conn| {
-                let repo = MediaRepository::<EditContext>::new();
+                let repo = MediaRepository::<ViewContext>::new();
                 repo.select_by_media_id(conn, &ctx.db_site, test_media.id)
                     .map(|opt| opt.map(|full_entity| *full_entity.entity_id))
             })
@@ -912,7 +915,7 @@ mod tests {
         assert_eq!(deleted, 1, "Should delete 1 media item");
 
         let result = ctx.cache.execute(|conn| {
-            let repo = MediaRepository::<EditContext>::new();
+            let repo = MediaRepository::<ViewContext>::new();
             repo.select_by_entity_id(conn, &entity_id)
         });
         assert!(
@@ -933,7 +936,7 @@ mod tests {
         assert_eq!(deleted, 1, "Should delete 1 media item");
 
         let result = ctx.cache.execute(|conn| {
-            let repo = MediaRepository::<EditContext>::new();
+            let repo = MediaRepository::<ViewContext>::new();
             repo.select_by_media_id(conn, &ctx.db_site, test_media.id)
         });
         assert!(
@@ -948,7 +951,7 @@ mod tests {
         let entity_id = ctx
             .cache
             .execute(|conn| {
-                let repo = MediaRepository::<EditContext>::new();
+                let repo = MediaRepository::<ViewContext>::new();
                 repo.select_by_media_id(conn, &ctx.db_site, test_media.id)
                     .map(|opt| opt.map(|full_entity| *full_entity.entity_id))
             })
@@ -1048,6 +1051,11 @@ mod tests {
 
         // URL-encoded comma is %2C
         assert!(
+            request_url.contains("context=view"),
+            "expected request URL to use context=view; got {}",
+            request_url
+        );
+        assert!(
             request_url.contains("status=inherit%2Cprivate%2Ctrash"),
             "expected request URL to include status=inherit,private,trash; got {}",
             request_url
@@ -1106,13 +1114,13 @@ mod tests {
         let state1 = EntityStateService::get(
             &service.cache,
             &service.db_site,
-            EntityType::MediaEditContext,
+            EntityType::MediaViewContext,
             1,
         );
         let state2 = EntityStateService::get(
             &service.cache,
             &service.db_site,
-            EntityType::MediaEditContext,
+            EntityType::MediaViewContext,
             2,
         );
         assert!(
@@ -1126,13 +1134,13 @@ mod tests {
     }
 
     #[rstest]
-    fn test_create_media_metadata_collection_with_edit_context_returns_arc(
+    fn test_create_media_metadata_collection_with_view_context_returns_arc(
         ctx: MediaServiceTestContext,
     ) {
         // Sanity check: the factory wires the collection without panicking.
         let _collection = ctx
             .media_service
-            .create_media_metadata_collection_with_edit_context(MediaListFilter::default(), 20);
+            .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 20);
     }
 
     /// Tests the cleanup helper directly (approach b in the bug-fix spec).
@@ -1149,7 +1157,7 @@ mod tests {
         };
 
         let media_key: ListKey =
-            format!("site_{:?}:edit:media:filter=fake", ctx.db_site.row_id).into();
+            format!("site_{:?}:view:media:filter=fake", ctx.db_site.row_id).into();
         let posts_key: ListKey = format!("site_{:?}:edit:posts:foo", ctx.db_site.row_id).into();
         let entity_id: i64 = 42;
 
@@ -1197,7 +1205,7 @@ mod tests {
         );
 
         // Act: scrub the entity from media-prefixed lists only.
-        let media_list_prefix = format!("site_{:?}:edit:media:", ctx.db_site.row_id);
+        let media_list_prefix = format!("site_{:?}:view:media:", ctx.db_site.row_id);
         let removed = ctx
             .media_service
             .metadata_service
@@ -1220,6 +1228,268 @@ mod tests {
                 .list_contains_entity(&posts_key, entity_id)
                 .expect("contains check"),
             "posts list should still contain the entity (prefix-scoped delete must not over-match)"
+        );
+    }
+
+    #[derive(Debug)]
+    struct StaticJsonExecutor {
+        body: String,
+    }
+
+    #[async_trait::async_trait]
+    impl RequestExecutor for StaticJsonExecutor {
+        async fn execute(
+            &self,
+            request: Arc<WpNetworkRequest>,
+        ) -> Result<WpNetworkResponse, RequestExecutionError> {
+            let body = if matches!(request.method(), RequestMethod::GET) {
+                b"[]".to_vec()
+            } else {
+                self.body.as_bytes().to_vec()
+            };
+            Ok(WpNetworkResponse {
+                body,
+                status_code: 200,
+                response_header_map: Arc::new(WpNetworkHeaderMap::default()),
+                request_url: request.url(),
+                response_url: None,
+                request_method: request.method(),
+                request_header_map: request.header_map(),
+            })
+        }
+
+        async fn upload(
+            &self,
+            request: Arc<wp_api::request::WpMultipartFormRequest>,
+        ) -> Result<WpNetworkResponse, RequestExecutionError> {
+            Ok(WpNetworkResponse {
+                body: self.body.as_bytes().to_vec(),
+                status_code: 201,
+                response_header_map: Arc::new(WpNetworkHeaderMap::default()),
+                request_url: request.url(),
+                response_url: None,
+                request_method: request.method(),
+                request_header_map: request.header_map(),
+            })
+        }
+
+        async fn sleep(&self, _: u64) {}
+
+        fn cancel(&self, _: Arc<RequestContext>) {}
+    }
+
+    fn service_with_static_json(body: &str) -> Arc<MediaService> {
+        let executor = Arc::new(StaticJsonExecutor {
+            body: body.to_string(),
+        });
+        let api_root_url =
+            Arc::new(ParsedUrl::parse("https://test.local/wp-json").expect("Parse URL"));
+        let api_client = Arc::new(WpApiClient::new(
+            Arc::new(WpOrgSiteApiUrlResolver::new(api_root_url)),
+            WpApiClientDelegate {
+                auth_provider: Arc::new(WpAuthenticationProvider::none()),
+                request_executor: executor,
+                middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
+                app_notifier: Arc::new(EmptyAppNotifier),
+                language_provider: None,
+            },
+        ));
+
+        ctx(api_client).media_service
+    }
+
+    fn sample_edit_context_media_json(id: i64, raw_title: &str, rendered_title: &str) -> String {
+        format!(
+            r#"{{
+                "id": {id},
+                "date": "2026-12-14T12:00:00",
+                "date_gmt": "2026-12-14T12:00:00",
+                "guid": {{
+                    "raw": "https://test.local/?p={id}",
+                    "rendered": "https://test.local/?p={id}"
+                }},
+                "modified": "2026-12-14T12:00:00",
+                "modified_gmt": "2026-12-14T12:00:00",
+                "slug": "item-{id}",
+                "status": "inherit",
+                "type": "attachment",
+                "link": "https://test.local/item-{id}/",
+                "permalink_template": "https://test.local/?attachment_id={id}",
+                "generated_slug": "item-{id}",
+                "title": {{
+                    "raw": "{raw_title}",
+                    "rendered": "{rendered_title}"
+                }},
+                "author": 1,
+                "comment_status": "open",
+                "ping_status": "closed",
+                "template": "",
+                "description": {{
+                    "raw": "Raw desc",
+                    "rendered": "<p>Rendered desc</p>"
+                }},
+                "caption": {{
+                    "raw": "Raw cap",
+                    "rendered": "<p>Rendered cap</p>"
+                }},
+                "alt_text": "Alt",
+                "media_type": "image",
+                "mime_type": "image/jpeg",
+                "media_details": {{
+                    "filesize": 1024,
+                    "width": 100,
+                    "height": 100,
+                    "file": "2026/12/item.jpg"
+                }},
+                "post": null,
+                "source_url": "https://test.local/wp-content/uploads/2026/12/item.jpg",
+                "missing_image_sizes": [],
+                "jetpack_videopress": {{
+                    "guid": "AbCd1234",
+                    "needs_playback_token": true
+                }}
+            }}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn test_create_media_returns_edit_context_caches_view_context_and_notifies_collection() {
+        use crate::collection::MediaItemState;
+        use wp_api::jetpack::videopress::{JetpackVideoPress, JetpackVideoPressExtension};
+
+        let body = sample_edit_context_media_json(501, "Uploaded Raw", "Uploaded Rendered");
+        let service = service_with_static_json(&body);
+        let collection = service
+            .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 20);
+        collection.refresh().await.expect("initial refresh");
+
+        let created = service
+            .create_media(
+                &MediaCreateParams {
+                    title: Some("Uploaded Raw".to_string()),
+                    file_path: "/tmp/does-not-need-to-exist-for-mock.jpg".to_string(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .expect("create_media should succeed");
+
+        assert_eq!(created.id, MediaId(501));
+        assert_eq!(created.title.raw.as_deref(), Some("Uploaded Raw"));
+        assert_eq!(created.title.rendered, "Uploaded Rendered");
+
+        let cached = service
+            .read_media_by_ids_from_db(&[501])
+            .expect("read_media_by_ids_from_db should succeed");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].data.title.rendered, "Uploaded Rendered");
+        assert_eq!(
+            cached[0]
+                .data
+                .additional_fields
+                .as_ref()
+                .and_then(|f| f.parse_jetpack_videopress()),
+            Some(JetpackVideoPress {
+                guid: Some("AbCd1234".to_string()),
+                needs_playback_token: true,
+            })
+        );
+
+        let items = collection.load_items().await.expect("load_items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 501);
+        match &items[0].state {
+            MediaItemState::Stale { data } => {
+                assert_eq!(data.data.title.rendered, "Uploaded Rendered");
+            }
+            other => panic!("expected Stale with cached view data, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_update_media_returns_edit_context_caches_view_context_and_notifies_collection() {
+        use crate::collection::MediaItemState;
+
+        let body = sample_edit_context_media_json(502, "Updated Raw", "Updated Rendered");
+        let service = service_with_static_json(&body);
+        let collection = service
+            .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 20);
+        collection.refresh().await.expect("initial refresh");
+
+        let updated = service
+            .update_media(
+                &MediaId(502),
+                &MediaUpdateParams {
+                    title: Some("Updated Raw".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("update_media should succeed");
+
+        assert_eq!(updated.id, MediaId(502));
+        assert_eq!(updated.title.raw.as_deref(), Some("Updated Raw"));
+        assert_eq!(updated.title.rendered, "Updated Rendered");
+
+        let cached = service
+            .read_media_by_ids_from_db(&[502])
+            .expect("read_media_by_ids_from_db should succeed");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].data.title.rendered, "Updated Rendered");
+
+        let items = collection.load_items().await.expect("load_items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 502);
+        match &items[0].state {
+            MediaItemState::Stale { data } => {
+                assert_eq!(data.data.title.rendered, "Updated Rendered");
+            }
+            other => panic!("expected Stale with cached view data, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_delete_media_permanently_removes_row_and_list_item() {
+        let previous = sample_edit_context_media_json(503, "To Delete", "To Delete");
+        let delete_body = format!(r#"{{"deleted": true, "previous": {previous}}}"#);
+        let service = service_with_static_json(&delete_body);
+        let collection = service
+            .create_media_metadata_collection_with_view_context(MediaListFilter::default(), 20);
+        collection.refresh().await.expect("initial refresh");
+
+        // Seed the cache row and list item via update_media_membership.
+        let seeded = MediaBuilder::minimal().with_id(503).build();
+        service
+            .cache
+            .execute(|conn| {
+                MediaRepository::<ViewContext>::new().upsert(conn, &service.db_site, &seeded)
+            })
+            .expect("seed row");
+        service.notify_collections(503);
+        assert_eq!(collection.load_items().await.expect("load_items").len(), 1);
+        assert_eq!(service.count_view_context().expect("count"), 1);
+
+        let response = service
+            .delete_media_permanently(&MediaId(503))
+            .await
+            .expect("delete_media_permanently should succeed");
+        assert!(response.deleted);
+        assert_eq!(response.previous.id, MediaId(503));
+
+        assert_eq!(service.count_view_context().expect("count"), 0);
+        assert!(
+            service
+                .read_media_by_ids_from_db(&[503])
+                .expect("read")
+                .is_empty()
+        );
+        assert!(
+            collection
+                .load_items()
+                .await
+                .expect("load_items")
+                .is_empty()
         );
     }
 

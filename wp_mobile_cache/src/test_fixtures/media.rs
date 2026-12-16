@@ -1,14 +1,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use wp_api::{
+    WpAdditionalFields,
     date::WpDateString,
     media::{
-        MediaCaptionWithEditContext, MediaDescriptionWithEditContext, MediaDetails, MediaId,
-        MediaStatus, MediaType, MediaWithEditContext,
+        MediaCaptionWithViewContext, MediaDescriptionWithViewContext, MediaDetails, MediaId,
+        MediaStatus, MediaType, MediaWithViewContext,
     },
     posts::{
-        PostCommentStatus, PostGuidWithEditContext, PostId, PostPingStatus,
-        PostTitleWithEditContext,
+        PostCommentStatus, PostGuidWithViewContext, PostId, PostPingStatus,
+        PostTitleWithViewContext,
     },
     users::UserId,
 };
@@ -28,7 +29,7 @@ pub enum MediaBuilderInitialState {
 ///
 /// Reduces boilerplate and prevents ID collisions in tests by auto-incrementing IDs.
 pub struct MediaBuilder {
-    media: MediaWithEditContext,
+    media: MediaWithViewContext,
 }
 
 impl MediaBuilder {
@@ -84,8 +85,7 @@ impl MediaBuilder {
 
     /// Set the media title.
     pub fn with_title(mut self, title: &str) -> Self {
-        self.media.title = PostTitleWithEditContext {
-            raw: Some(title.into()),
+        self.media.title = PostTitleWithViewContext {
             rendered: title.into(),
         };
         self
@@ -115,8 +115,14 @@ impl MediaBuilder {
         self
     }
 
-    /// Build the final MediaWithEditContext.
-    pub fn build(self) -> MediaWithEditContext {
+    /// Set the additional fields.
+    pub fn with_additional_fields(mut self, additional_fields: Arc<WpAdditionalFields>) -> Self {
+        self.media.additional_fields = Some(additional_fields);
+        self
+    }
+
+    /// Build the final MediaWithViewContext.
+    pub fn build(self) -> MediaWithViewContext {
         self.media
     }
 }
@@ -127,13 +133,12 @@ impl Default for MediaBuilder {
     }
 }
 
-fn create_minimal_media() -> MediaWithEditContext {
-    MediaWithEditContext {
+fn create_minimal_media() -> MediaWithViewContext {
+    MediaWithViewContext {
         id: MediaId(0),
         date: WpDateString::new("2026-01-01T00:00:00".to_string()),
         date_gmt: "2026-01-01T00:00:00Z".parse().unwrap(),
-        guid: PostGuidWithEditContext {
-            raw: None,
+        guid: PostGuidWithViewContext {
             rendered: "https://example.com/?p=0".into(),
         },
         link: "https://example.com/0".into(),
@@ -142,11 +147,7 @@ fn create_minimal_media() -> MediaWithEditContext {
         slug: "media-0".into(),
         status: MediaStatus::Inherit,
         post_type: "attachment".into(),
-        password: None,
-        permalink_template: "https://example.com/?attachment_id=0".into(),
-        generated_slug: "media-0".into(),
-        title: PostTitleWithEditContext {
-            raw: None,
+        title: PostTitleWithViewContext {
             rendered: "Media 0".into(),
         },
         author: UserId(1),
@@ -154,12 +155,10 @@ fn create_minimal_media() -> MediaWithEditContext {
         ping_status: PostPingStatus::Open,
         template: String::new(),
         alt_text: String::new(),
-        caption: MediaCaptionWithEditContext {
-            raw: String::new(),
+        caption: MediaCaptionWithViewContext {
             rendered: String::new(),
         },
-        description: MediaDescriptionWithEditContext {
-            raw: String::new(),
+        description: MediaDescriptionWithViewContext {
             rendered: String::new(),
         },
         media_type: MediaType::File,
@@ -169,38 +168,32 @@ fn create_minimal_media() -> MediaWithEditContext {
         }),
         post_id: None,
         source_url: "https://example.com/media-0.bin".into(),
-        missing_image_sizes: Vec::new(),
+        additional_fields: None,
     }
 }
 
-fn create_full_media() -> MediaWithEditContext {
+fn create_full_media() -> MediaWithViewContext {
     let mut m = create_minimal_media();
-    m.password = Some("secret".into());
     m.post_id = Some(PostId(100));
     m.alt_text = "alt text".into();
     m.media_type = MediaType::Image;
     m.mime_type = "image/jpeg".into();
-    m.caption = MediaCaptionWithEditContext {
-        raw: "caption raw".into(),
+    m.caption = MediaCaptionWithViewContext {
         rendered: "<p>caption rendered</p>".into(),
     };
-    m.description = MediaDescriptionWithEditContext {
-        raw: "description raw".into(),
+    m.description = MediaDescriptionWithViewContext {
         rendered: "<p>description rendered</p>".into(),
     };
-    m.missing_image_sizes = vec!["thumbnail".into(), "medium".into()];
     m.media_details = Arc::new(MediaDetails {
         payload: serde_json::value::RawValue::from_string(
             r#"{"filesize":12345,"width":1024,"height":768}"#.into(),
         )
         .unwrap(),
     });
-    m.title = PostTitleWithEditContext {
-        raw: Some("Full Media Title".into()),
+    m.title = PostTitleWithViewContext {
         rendered: "Full Media Title".into(),
     };
-    m.guid = PostGuidWithEditContext {
-        raw: Some("https://example.com/?p=999".into()),
+    m.guid = PostGuidWithViewContext {
         rendered: "https://example.com/?p=999".into(),
     };
     m

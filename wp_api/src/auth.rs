@@ -11,7 +11,7 @@ use crate::{
 };
 
 // Has custom `Debug` trait implementation, which leaves out the credential
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum WpAuthentication {
     AuthorizationHeader { token: String },
     Bearer { token: String },
@@ -345,13 +345,32 @@ impl WpAuthenticationProvider {
         }
     }
 
-    pub(crate) async fn refresh(&self) -> bool {
+    /// Returns `true` when this dynamic provider now holds a non-empty credential
+    /// different from `failed_auth`.
+    pub(crate) fn has_refreshed_auth(&self, failed_auth: &WpAuthentication) -> bool {
         match self {
-            WpAuthenticationProvider::StaticAuthenticationProvider { .. } => false,
             WpAuthenticationProvider::DynamicAuthenticationProvider { inner } => {
-                inner.refresh().await
+                let current = inner.auth();
+                current != WpAuthentication::None && &current != failed_auth
             }
-            WpAuthenticationProvider::Modifiable { .. } => false,
+            WpAuthenticationProvider::StaticAuthenticationProvider { .. }
+            | WpAuthenticationProvider::Modifiable { .. } => false,
+        }
+    }
+
+    pub(crate) async fn refresh_if_needed(&self, failed_auth: &WpAuthentication) -> bool {
+        match self {
+            WpAuthenticationProvider::StaticAuthenticationProvider { .. }
+            | WpAuthenticationProvider::Modifiable { .. } => false,
+            WpAuthenticationProvider::DynamicAuthenticationProvider { inner } => {
+                // Skip `refresh()` if another in-flight request already rotated the credential.
+                if self.has_refreshed_auth(failed_auth) {
+                    return true;
+                }
+                // Also retry if the credential changed before `refresh()` returned `false`
+                // (for example, via a concurrent refresh or an out-of-band update).
+                inner.refresh().await || self.has_refreshed_auth(failed_auth)
+            }
         }
     }
 }
@@ -409,5 +428,410 @@ mod tests {
         let value = headers.get(header).expect("the header was inserted");
 
         assert!(value.is_sensitive());
+    }
+
+    mod dynamic_refresh_retry_tests {
+        use super::*;
+        use crate::{
+            WpAppNotifier,
+            api_client::{WpApiClient, WpApiClientDelegate},
+            api_error::{RequestExecutionError, WpApiError},
+            middleware::WpApiMiddlewarePipeline,
+            parsed_url::ParsedUrl,
+            request::{
+                RequestContext, RequestExecutor, RequestMethod, WpMultipartFormRequest,
+                WpNetworkHeaderMap, WpNetworkRequest, WpNetworkResponse,
+                endpoint::{WpEndpointUrl, WpOrgSiteApiUrlResolver},
+            },
+            users::UserListParams,
+        };
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        type RefreshFn = Box<dyn Fn(&RwLock<WpAuthentication>) -> bool + Send + Sync>;
+        type ExecuteFn = Box<
+            dyn Fn(Arc<WpNetworkRequest>) -> Result<WpNetworkResponse, RequestExecutionError>
+                + Send
+                + Sync,
+        >;
+
+        struct StubDynamicAuthProvider {
+            auth: RwLock<WpAuthentication>,
+            refresh_calls: AtomicUsize,
+            on_refresh: RefreshFn,
+        }
+
+        impl Debug for StubDynamicAuthProvider {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct("StubDynamicAuthProvider").finish()
+            }
+        }
+
+        impl StubDynamicAuthProvider {
+            fn new(
+                initial: WpAuthentication,
+                on_refresh: impl Fn(&RwLock<WpAuthentication>) -> bool + Send + Sync + 'static,
+            ) -> Self {
+                Self {
+                    auth: RwLock::new(initial),
+                    refresh_calls: AtomicUsize::new(0),
+                    on_refresh: Box::new(on_refresh),
+                }
+            }
+
+            fn set_auth(&self, auth: WpAuthentication) {
+                *self.auth.write().unwrap() = auth;
+            }
+
+            fn refresh_calls(&self) -> usize {
+                self.refresh_calls.load(Ordering::SeqCst)
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl WpDynamicAuthenticationProvider for StubDynamicAuthProvider {
+            fn auth(&self) -> WpAuthentication {
+                self.auth.read().unwrap().clone()
+            }
+
+            async fn refresh(&self) -> bool {
+                self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+                (self.on_refresh)(&self.auth)
+            }
+        }
+
+        #[derive(Debug, Default)]
+        struct CountingNotifier {
+            notifications: AtomicUsize,
+        }
+
+        impl CountingNotifier {
+            fn count(&self) -> usize {
+                self.notifications.load(Ordering::SeqCst)
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl WpAppNotifier for CountingNotifier {
+            async fn requested_with_invalid_authentication(&self, _request_url: String) {
+                self.notifications.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        struct StubExecutor {
+            requests: Mutex<Vec<(String, Option<String>)>>,
+            on_execute: ExecuteFn,
+        }
+
+        impl StubExecutor {
+            fn new(
+                on_execute: impl Fn(
+                    Arc<WpNetworkRequest>,
+                ) -> Result<WpNetworkResponse, RequestExecutionError>
+                + Send
+                + Sync
+                + 'static,
+            ) -> Self {
+                Self {
+                    requests: Mutex::new(Vec::new()),
+                    on_execute: Box::new(on_execute),
+                }
+            }
+
+            fn recorded_requests(&self) -> Vec<(String, Option<String>)> {
+                self.requests.lock().unwrap().clone()
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl RequestExecutor for StubExecutor {
+            async fn execute(
+                &self,
+                request: Arc<WpNetworkRequest>,
+            ) -> Result<WpNetworkResponse, RequestExecutionError> {
+                let auth_header = request
+                    .header_map
+                    .get_str(http::header::AUTHORIZATION.as_str())
+                    .map(str::to_owned);
+                self.requests
+                    .lock()
+                    .unwrap()
+                    .push((request.url.0.clone(), auth_header));
+                (self.on_execute)(request)
+            }
+
+            async fn upload(
+                &self,
+                _request: Arc<WpMultipartFormRequest>,
+            ) -> Result<WpNetworkResponse, RequestExecutionError> {
+                unimplemented!()
+            }
+
+            async fn sleep(&self, _millis: u64) {}
+
+            fn cancel(&self, _context: Arc<RequestContext>) {}
+        }
+
+        fn json_response(
+            request: &WpNetworkRequest,
+            status_code: u32,
+            body: &str,
+        ) -> WpNetworkResponse {
+            WpNetworkResponse {
+                body: body.as_bytes().to_vec(),
+                status_code,
+                response_header_map: Arc::new(WpNetworkHeaderMap::default()),
+                request_url: WpEndpointUrl(request.url.0.clone()),
+                request_method: RequestMethod::GET,
+                request_header_map: request.header_map.clone(),
+                response_url: None,
+            }
+        }
+
+        fn make_client(
+            auth_provider: Arc<WpAuthenticationProvider>,
+            executor: Arc<StubExecutor>,
+            notifier: Arc<CountingNotifier>,
+        ) -> WpApiClient {
+            let resolver = Arc::new(WpOrgSiteApiUrlResolver::new(Arc::new(
+                ParsedUrl::parse("https://example.test/wp-json").unwrap(),
+            )));
+            let delegate = WpApiClientDelegate {
+                auth_provider,
+                request_executor: executor,
+                middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
+                app_notifier: notifier,
+                language_provider: None,
+            };
+            WpApiClient::new(resolver, delegate)
+        }
+
+        fn basic_auth(password: &str) -> WpAuthentication {
+            WpAuthentication::from_username_and_password("demo".to_string(), password.to_string())
+        }
+
+        fn expected_header(auth: &WpAuthentication) -> String {
+            let mut headers = HeaderMap::new();
+            auth.insert_header(&mut headers);
+            headers
+                .get(http::header::AUTHORIZATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        }
+
+        #[tokio::test]
+        async fn late_401_retries_with_rotated_auth_without_calling_refresh() {
+            let old_auth = basic_auth("old-password");
+            let new_auth = basic_auth("new-password");
+            let new_header = expected_header(&new_auth);
+
+            let dynamic_provider = Arc::new(StubDynamicAuthProvider::new(old_auth, |_| {
+                panic!("refresh() should not be called when auth already rotated")
+            }));
+            let provider_for_exec = dynamic_provider.clone();
+            let new_auth_for_exec = new_auth.clone();
+            let executor = Arc::new(StubExecutor::new(move |request| {
+                let auth_header = request
+                    .header_map
+                    .get_str(http::header::AUTHORIZATION.as_str());
+                if auth_header == Some(new_header.as_str()) {
+                    Ok(json_response(&request, 200, "[]"))
+                } else {
+                    // Another request rotated the credential while this 401 was in flight.
+                    provider_for_exec.set_auth(new_auth_for_exec.clone());
+                    Ok(json_response(
+                        &request,
+                        401,
+                        r#"{"code":"rest_not_logged_in","message":"Unauthorized","data":{"status":401}}"#,
+                    ))
+                }
+            }));
+            let notifier = Arc::new(CountingNotifier::default());
+            let client = make_client(
+                Arc::new(WpAuthenticationProvider::dynamic(dynamic_provider.clone())),
+                executor.clone(),
+                notifier.clone(),
+            );
+
+            let response = client
+                .users()
+                .list_with_embed_context(&UserListParams::default())
+                .await
+                .expect("retry with rotated auth should succeed");
+
+            assert!(response.data.is_empty());
+            assert_eq!(dynamic_provider.refresh_calls(), 0);
+            assert_eq!(notifier.count(), 0);
+            assert_eq!(executor.recorded_requests().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn late_forbidden_context_401_retries_without_introspect_or_refresh() {
+            let old_auth = basic_auth("old-password");
+            let new_auth = basic_auth("new-password");
+            let new_header = expected_header(&new_auth);
+
+            let dynamic_provider = Arc::new(StubDynamicAuthProvider::new(old_auth, |_| {
+                panic!("refresh() should not be called when auth already rotated")
+            }));
+            let provider_for_exec = dynamic_provider.clone();
+            let new_auth_for_exec = new_auth.clone();
+            let executor = Arc::new(StubExecutor::new(move |request| {
+                assert!(
+                    !request.url.0.contains("/introspect"),
+                    "should not introspect when credential already rotated"
+                );
+                let auth_header = request
+                    .header_map
+                    .get_str(http::header::AUTHORIZATION.as_str());
+                if auth_header == Some(new_header.as_str()) {
+                    Ok(json_response(&request, 200, "[]"))
+                } else {
+                    provider_for_exec.set_auth(new_auth_for_exec.clone());
+                    Ok(json_response(
+                        &request,
+                        401,
+                        r#"{"code":"rest_forbidden_context","message":"Forbidden","data":{"status":401}}"#,
+                    ))
+                }
+            }));
+            let notifier = Arc::new(CountingNotifier::default());
+            let client = make_client(
+                Arc::new(WpAuthenticationProvider::dynamic(dynamic_provider.clone())),
+                executor.clone(),
+                notifier.clone(),
+            );
+
+            let response = client
+                .users()
+                .list_with_embed_context(&UserListParams::default())
+                .await
+                .expect("retry with rotated auth should succeed");
+
+            assert!(response.data.is_empty());
+            assert_eq!(dynamic_provider.refresh_calls(), 0);
+            assert_eq!(notifier.count(), 0);
+            assert_eq!(executor.recorded_requests().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn retries_when_refresh_returns_false_after_concurrent_auth_rotation() {
+            let old_auth = basic_auth("old-password");
+            let new_auth = basic_auth("new-password");
+            let new_header = expected_header(&new_auth);
+            let new_auth_for_refresh = new_auth.clone();
+
+            let dynamic_provider = Arc::new(StubDynamicAuthProvider::new(old_auth, move |auth| {
+                // Simulate auth rotating during refresh while the provider returns `false`.
+                *auth.write().unwrap() = new_auth_for_refresh.clone();
+                false
+            }));
+            let executor = Arc::new(StubExecutor::new(move |request| {
+                let auth_header = request
+                    .header_map
+                    .get_str(http::header::AUTHORIZATION.as_str());
+                if auth_header == Some(new_header.as_str()) {
+                    Ok(json_response(&request, 200, "[]"))
+                } else {
+                    Ok(json_response(
+                        &request,
+                        401,
+                        r#"{"code":"rest_not_logged_in","message":"Unauthorized","data":{"status":401}}"#,
+                    ))
+                }
+            }));
+            let notifier = Arc::new(CountingNotifier::default());
+            let client = make_client(
+                Arc::new(WpAuthenticationProvider::dynamic(dynamic_provider.clone())),
+                executor.clone(),
+                notifier.clone(),
+            );
+
+            let response = client
+                .users()
+                .list_with_embed_context(&UserListParams::default())
+                .await
+                .expect("retry should succeed when credential rotated");
+
+            assert!(response.data.is_empty());
+            assert_eq!(dynamic_provider.refresh_calls(), 1);
+            assert_eq!(notifier.count(), 0);
+            assert_eq!(executor.recorded_requests().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn does_not_retry_when_refresh_clears_auth_to_none() {
+            let old_auth = basic_auth("old-password");
+
+            let dynamic_provider = Arc::new(StubDynamicAuthProvider::new(old_auth, |auth| {
+                *auth.write().unwrap() = WpAuthentication::None;
+                false
+            }));
+            let executor = Arc::new(StubExecutor::new(|request| {
+                Ok(json_response(
+                    &request,
+                    401,
+                    r#"{"code":"rest_not_logged_in","message":"Unauthorized","data":{"status":401}}"#,
+                ))
+            }));
+            let notifier = Arc::new(CountingNotifier::default());
+            let client = make_client(
+                Arc::new(WpAuthenticationProvider::dynamic(dynamic_provider.clone())),
+                executor.clone(),
+                notifier.clone(),
+            );
+
+            let err = client
+                .users()
+                .list_with_embed_context(&UserListParams::default())
+                .await
+                .expect_err("request should fail without retrying");
+
+            assert!(matches!(err, WpApiError::WpError { .. }));
+            assert_eq!(dynamic_provider.refresh_calls(), 1);
+            assert_eq!(notifier.count(), 1);
+            assert_eq!(executor.recorded_requests().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn notifies_once_when_retry_with_rotated_auth_also_returns_401() {
+            let old_auth = basic_auth("old-password");
+            let new_auth = basic_auth("new-password");
+
+            let dynamic_provider = Arc::new(StubDynamicAuthProvider::new(old_auth, |_| {
+                panic!("refresh() should not be called when auth already rotated")
+            }));
+            let provider_for_exec = dynamic_provider.clone();
+            let new_auth_for_exec = new_auth.clone();
+            let executor = Arc::new(StubExecutor::new(move |request| {
+                provider_for_exec.set_auth(new_auth_for_exec.clone());
+                Ok(json_response(
+                    &request,
+                    401,
+                    r#"{"code":"rest_not_logged_in","message":"Unauthorized","data":{"status":401}}"#,
+                ))
+            }));
+            let notifier = Arc::new(CountingNotifier::default());
+            let client = make_client(
+                Arc::new(WpAuthenticationProvider::dynamic(dynamic_provider.clone())),
+                executor.clone(),
+                notifier.clone(),
+            );
+
+            let err = client
+                .users()
+                .list_with_embed_context(&UserListParams::default())
+                .await
+                .expect_err("second 401 should fail");
+
+            assert!(matches!(err, WpApiError::WpError { .. }));
+            assert_eq!(dynamic_provider.refresh_calls(), 0);
+            assert_eq!(notifier.count(), 1);
+            assert_eq!(executor.recorded_requests().len(), 2);
+        }
     }
 }

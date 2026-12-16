@@ -1,0 +1,14 @@
+{
+  "title": "Sample Video",
+  "description": "",
+  "width": 1280,
+  "height": 720,
+  "duration": 15000,
+  "poster": "https://videos.files.wordpress.com/AbCd1234/sample_mp4_hd_poster.jpg",
+  "original": "https://videos.files.wordpress.com/AbCd1234/sample.mp4",
+  "files": {
+    "hd": {
+      "mp4": "sample_hd.mp4"
+    }
+  }
+}

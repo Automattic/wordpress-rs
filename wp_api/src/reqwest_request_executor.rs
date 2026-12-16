@@ -65,10 +65,11 @@ impl ReqwestRequestExecutor {
         wp_request: Arc<WpNetworkRequest>,
     ) -> Result<WpNetworkResponse, reqwest::Error> {
         let mut request_header_map = wp_request.header_map().to_header_map();
-        request_header_map.insert(
-            http::header::USER_AGENT,
-            user_agent::reqwest::user_agent_for_reqwest_request_executor(),
-        );
+        // A request that sets its own `User-Agent` keeps it. A Reader page view is sent with the
+        // app's, because a site's stats don't count a view sent with the library's.
+        request_header_map
+            .entry(http::header::USER_AGENT)
+            .or_insert_with(user_agent::reqwest::user_agent_for_reqwest_request_executor);
         let mut request = self
             .client
             .request(
@@ -391,6 +392,7 @@ pub(crate) fn find_error<'a, E: Error + 'static>(top: &'a (dyn Error + 'static))
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     #[tokio::test]
     async fn response_url_is_where_a_redirect_ended() {
@@ -502,5 +504,72 @@ mod tests {
             "{error_message}"
         );
         assert!(error_message.contains("token=REDACTED"), "{error_message}");
+    }
+
+    /// Sends `request` to a loopback server and returns the `User-Agent` values it arrived with.
+    async fn user_agents_sent_with(request: WpNetworkRequest) -> Vec<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port is free");
+        let origin = format!(
+            "http://{}",
+            listener.local_addr().expect("the listener has an address")
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("the request arrives");
+            // Read until the end of the headers, which can arrive in more than one piece.
+            let mut received = Vec::new();
+            while !received.windows(4).any(|end| end == b"\r\n\r\n") {
+                let mut piece = [0; 4096];
+                let read = socket.read(&mut piece).await.expect("the request is read");
+                assert!(read > 0, "the connection closed before the headers ended");
+                received.extend_from_slice(&piece[..read]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("the answer is sent");
+            String::from_utf8_lossy(&received).into_owned()
+        });
+
+        let request = WpNetworkRequest {
+            url: WpEndpointUrl(format!("{origin}/")),
+            ..request
+        };
+        ReqwestRequestExecutor::new_with_default_timeout(false)
+            .execute(request.into())
+            .await
+            .expect("the request succeeds");
+        let received = server.await.expect("the server finishes");
+        received
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.trim().to_string())
+            .collect()
+    }
+
+    #[rstest]
+    #[case::of_its_own(Some("Example/1.0 CFNetwork/3826.500.111 Darwin/27.2.0"))]
+    #[case::without_one(None)]
+    #[tokio::test]
+    async fn a_request_is_sent_with_one_user_agent(#[case] its_own: Option<&'static str>) {
+        let mut headers = http::HeaderMap::new();
+        if let Some(its_own) = its_own {
+            headers.insert(
+                http::header::USER_AGENT,
+                http::HeaderValue::from_static(its_own),
+            );
+        }
+        let request = WpNetworkRequest {
+            header_map: Arc::new(WpNetworkHeaderMap::new(headers)),
+            ..WpNetworkRequest::get(WpEndpointUrl(String::new()))
+        };
+
+        let library = user_agent::reqwest::user_agent_for_reqwest_request_executor();
+        let expected = its_own.unwrap_or(library.to_str().expect("the library's is text"));
+        assert_eq!(user_agents_sent_with(request).await, [expected]);
     }
 }

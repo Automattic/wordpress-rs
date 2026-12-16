@@ -19,8 +19,11 @@ use std::collections::HashMap;
 pub enum EntityType {
     /// Posts with edit context (table: posts_edit_context)
     PostsEditContext = 0,
-    /// Media with edit context (table: media_edit_context)
-    MediaEditContext = 1,
+    // Value 1 was MediaEditContext (table: media_edit_context), retired in
+    // migration 0016. Never reuse this value so stale rows from older cache
+    // versions cannot be misread as another entity type.
+    /// Media with view context (table: media_view_context)
+    MediaViewContext = 2,
 }
 
 impl EntityType {
@@ -31,7 +34,7 @@ impl EntityType {
     pub fn table_name(self) -> &'static str {
         match self {
             EntityType::PostsEditContext => "posts_edit_context",
-            EntityType::MediaEditContext => "media_edit_context",
+            EntityType::MediaViewContext => "media_view_context",
         }
     }
 }
@@ -46,7 +49,7 @@ impl FromSql for EntityType {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> FromSqlResult<Self> {
         i64::column_result(value).and_then(|i| match i {
             0 => Ok(EntityType::PostsEditContext),
-            1 => Ok(EntityType::MediaEditContext),
+            2 => Ok(EntityType::MediaViewContext),
             _ => Err(FromSqlError::OutOfRange(i)),
         })
     }
@@ -480,17 +483,21 @@ mod tests {
     }
 
     #[test]
-    fn test_entity_type_media_edit_context_sql_round_trip() {
+    fn test_entity_type_media_view_context_sql_round_trip() {
         let conn = Connection::open_in_memory().unwrap();
-        // discriminant guard: ensure on-disk value doesn't drift
-        assert_eq!(EntityType::MediaEditContext as i64, 1);
+        // discriminant guard: ensure on-disk value doesn't drift, and retired value 1 is rejected
+        assert_eq!(EntityType::MediaViewContext as i64, 2);
 
         // SQL round-trip: i64 -> EntityType
-        let value: i64 = 1;
+        let value: i64 = 2;
         let result: EntityType = conn
             .query_row("SELECT ?", [value], |row| row.get(0))
             .unwrap();
-        assert_eq!(result, EntityType::MediaEditContext);
+        assert_eq!(result, EntityType::MediaViewContext);
+
+        // Retired value 1 (former MediaEditContext) must be rejected.
+        let retired: Result<EntityType, _> = conn.query_row("SELECT ?", [1_i64], |row| row.get(0));
+        assert!(retired.is_err(), "retired entity_type 1 must not decode");
     }
 
     #[test]

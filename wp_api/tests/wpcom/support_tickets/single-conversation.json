@@ -15,7 +15,8 @@
       },
       "author_is_current_user": true,
       "created_at": "2025-05-21T01:03:11+00:00",
-      "attachments": []
+      "attachments": [],
+      "has_attached_logs": true
     },
     {
       "id": 37691118978324,
@@ -27,7 +28,8 @@
       },
       "author_is_current_user": false,
       "created_at": "2025-05-21T01:05:27+00:00",
-      "attachments": []
+      "attachments": [],
+      "has_attached_logs": false
     },
     {
       "id": 37691524437652,
@@ -39,7 +41,8 @@
       },
       "author_is_current_user": false,
       "created_at": "2025-05-21T01:35:23+00:00",
-      "attachments": []
+      "attachments": [],
+      "has_attached_logs": false
     },
     {
       "id": 37691573997588,
@@ -51,7 +54,8 @@
       },
       "author_is_current_user": false,
       "created_at": "2025-05-21T01:37:51+00:00",
-      "attachments": []
+      "attachments": [],
+      "has_attached_logs": false
     },
     {
       "id": 37725928573972,
@@ -76,7 +80,8 @@
             "height": 2556
           }
         }
-      ]
+      ],
+      "has_attached_logs": false
     },
     {
       "id": 37726042281364,
@@ -101,7 +106,8 @@
             "height": 2556
           }
         }
-      ]
+      ],
+      "has_attached_logs": false
     },
     {
       "id": 37726222988180,
@@ -123,7 +129,8 @@
           "url": "https:\/\/a8c.zendesk.com\/attachments\/token\/pxM2QJE7errXpreLxEgFA4w5L\/?name=test_recording_1.mp4",
           "metadata": {}
         }
-      ]
+      ],
+      "has_attached_logs": false
     }
   ],
   "created_at": "2025-05-21T01:03:10+00:00",
