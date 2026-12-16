@@ -58,6 +58,7 @@ pub mod support_feedback;
 pub mod support_tickets;
 pub mod transactions;
 pub mod unified_conversations;
+pub mod video_press;
 
 wp_content_u64_id!(WpComSiteId);
 

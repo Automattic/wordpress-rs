@@ -190,4 +190,9 @@ public final class WPComApiClient: Sendable {
     public var meConnections: MeConnectionsRequestExecutor {
         internalClient.meConnections()
     }
+
+    /// VideoPress playback tokens and video records.
+    public var videoPress: VideoPressRequestExecutor {
+        internalClient.videoPress()
+    }
 }

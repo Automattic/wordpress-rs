@@ -59,6 +59,7 @@ pub mod support_bots_endpoint;
 pub mod support_eligibility_endpoint;
 pub mod support_tickets_endpoint;
 pub mod unified_conversations_endpoint;
+pub mod video_press_endpoint;
 
 #[derive(uniffi::Object)]
 pub struct WpComDotOrgApiUrlResolver {
