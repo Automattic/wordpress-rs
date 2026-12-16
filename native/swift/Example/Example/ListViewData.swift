@@ -319,7 +319,9 @@ private extension Optional<MediaDetailsPayload> {
             fields["File size"] = "\(audio.fileSize) bytes"
         case let .image(image):
             fields["Size"] = "\(image.width)x\(image.height) pixels"
-            fields["File size"] = "\(image.fileSize) bytes"
+            if let fileSize = image.fileSize {
+                fields["File size"] = "\(fileSize) bytes"
+            }
         case let .video(video):
             fields["Size"] = "\(video.width)x\(video.height) pixels"
             fields["Duration"] = "\(video.length) seconds"

@@ -574,7 +574,7 @@ pub struct AudioMediaDetails {
 #[derive(Debug, Serialize, Deserialize, uniffi::Record)]
 pub struct ImageMediaDetails {
     #[serde(rename = "filesize")]
-    pub file_size: u64,
+    pub file_size: Option<u64>,
 
     pub width: u32,
     pub height: u32,
@@ -824,6 +824,168 @@ pub(crate) mod tests {
             }
             other => panic!("expected MediaDetailsPayload::Video, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_image_media_details_without_filesize() {
+        let raw = r#"{
+            "width": 1600,
+            "height": 1200,
+            "file": "2019/05/archive-photo.jpg",
+            "sizes": {
+                "medium": {
+                    "file": "archive-photo-300x225.jpg",
+                    "width": 300,
+                    "height": 225,
+                    "source_url": "https://example.com/wp-content/uploads/2019/05/archive-photo-300x225.jpg"
+                }
+            }
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("image/jpeg".to_string())
+            .expect("image details without filesize should parse");
+        match parsed {
+            MediaDetailsPayload::Image(image) => {
+                assert_eq!(image.file_size, None);
+                assert_eq!(image.width, 1600);
+                assert_eq!(image.height, 1200);
+                assert_eq!(image.file, "2019/05/archive-photo.jpg");
+                let sizes = image.sizes.expect("sizes should be preserved");
+                let medium = sizes.get("medium").expect("medium size should be kept");
+                assert_eq!(medium.file, "archive-photo-300x225.jpg");
+                assert_eq!(medium.width, 300);
+                assert_eq!(medium.height, 225);
+                assert_eq!(
+                    medium.source_url,
+                    "https://example.com/wp-content/uploads/2019/05/archive-photo-300x225.jpg"
+                );
+            }
+            other => panic!("expected MediaDetailsPayload::Image, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_with_null_filesize() {
+        let raw = r#"{
+            "filesize": null,
+            "width": 800,
+            "height": 600,
+            "file": "2019/05/null-size.jpg"
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("image/jpeg".to_string())
+            .expect("image details with null filesize should parse");
+        match parsed {
+            MediaDetailsPayload::Image(image) => {
+                assert_eq!(image.file_size, None);
+                assert_eq!(image.width, 800);
+                assert_eq!(image.height, 600);
+                assert_eq!(image.file, "2019/05/null-size.jpg");
+            }
+            other => panic!("expected MediaDetailsPayload::Image, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_with_filesize() {
+        let raw = r#"{
+            "filesize": 245760,
+            "width": 1200,
+            "height": 900,
+            "file": "2026/12/new-photo.jpg"
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        let parsed = details
+            .parse_as_mime_type("image/jpeg".to_string())
+            .expect("image details with filesize should parse");
+        match parsed {
+            MediaDetailsPayload::Image(image) => {
+                assert_eq!(image.file_size, Some(245760));
+                assert_eq!(image.width, 1200);
+                assert_eq!(image.height, 900);
+                assert_eq!(image.file, "2026/12/new-photo.jpg");
+            }
+            other => panic!("expected MediaDetailsPayload::Image, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_image_media_details_rejects_text_filesize() {
+        let raw = r#"{
+            "filesize": "245760",
+            "width": 1200,
+            "height": 900,
+            "file": "2026/12/bad-size.jpg"
+        }"#;
+        let details = MediaDetails {
+            payload: RawValue::from_string(raw.to_string()).unwrap(),
+        };
+
+        assert!(
+            details
+                .parse_as_mime_type("image/jpeg".to_string())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn parse_non_image_media_details_still_require_filesize() {
+        let document_details = MediaDetails {
+            payload: RawValue::from_string(r#"{"sizes":{}}"#.to_string()).unwrap(),
+        };
+        assert!(
+            document_details
+                .parse_as_mime_type("application/pdf".to_string())
+                .is_none()
+        );
+
+        let video_details = MediaDetails {
+            payload: RawValue::from_string(
+                r#"{
+                    "length": 15,
+                    "width": 1280,
+                    "height": 720,
+                    "fileformat": "mp4",
+                    "dataformat": "quicktime"
+                }"#
+                .to_string(),
+            )
+            .unwrap(),
+        };
+        assert!(
+            video_details
+                .parse_as_mime_type("video/mp4".to_string())
+                .is_none()
+        );
+
+        let audio_details = MediaDetails {
+            payload: RawValue::from_string(
+                r#"{
+                    "length": 120,
+                    "length_formatted": "2:00",
+                    "fileformat": "mp3",
+                    "dataformat": "mp3"
+                }"#
+                .to_string(),
+            )
+            .unwrap(),
+        };
+        assert!(
+            audio_details
+                .parse_as_mime_type("audio/mpeg".to_string())
+                .is_none()
+        );
     }
 
     #[test]
