@@ -5,8 +5,8 @@ use crate::{
     wp_com::{
         WpComNamespace, WpComSiteId,
         reader_likes::{
-            ReaderCommentLikeResponse, ReaderLikesParams, ReaderLikesResponse,
-            ReaderPostLikeResponse,
+            ReaderCommentLikeResponse, ReaderCommentLikeState, ReaderLikesParams,
+            ReaderLikesResponse, ReaderPostLikeResponse,
         },
     },
 };
@@ -32,6 +32,8 @@ enum ReaderLikesRequest {
     // like it's still a 200, with `success: false`.
     #[post(url = "/sites/<wp_com_site_id>/posts/<post_id>/likes/mine/delete", output = ReaderPostLikeResponse)]
     UnlikePost,
+    #[get(url = "/sites/<wp_com_site_id>/comments/<comment_id>/likes/mine", output = ReaderCommentLikeState)]
+    GetCommentLikeState,
     // Likes a comment, for the user. It takes no parameters. WordPress.com can refuse the like
     // with a 400 `comment_like_failed` and an empty message, or with a 200 and `success: false`.
     #[post(url = "/sites/<wp_com_site_id>/comments/<comment_id>/likes/new", output = ReaderCommentLikeResponse)]
@@ -49,9 +51,11 @@ impl DerivedRequest for ReaderLikesRequest {
             // `rest/v1.1` returns likes with no dates, and no way past the first 90 of a post's.
             Self::PostLikes | Self::CommentLikes => WpComNamespace::RestV1_2,
             // The only version of each: `rest/v1.2` has none of them.
-            Self::LikePost | Self::UnlikePost | Self::LikeComment | Self::UnlikeComment => {
-                WpComNamespace::RestV1_1
-            }
+            Self::LikePost
+            | Self::UnlikePost
+            | Self::GetCommentLikeState
+            | Self::LikeComment
+            | Self::UnlikeComment => WpComNamespace::RestV1_1,
         }
     }
 }
@@ -125,6 +129,14 @@ mod tests {
         validate_wp_com_rest_v1_1_endpoint(
             endpoint.unlike_post(&WpComSiteId(3584907), &PostId(6014)),
             "/sites/3584907/posts/6014/likes/mine/delete",
+        );
+    }
+
+    #[rstest]
+    fn get_comment_like_state(endpoint: ReaderLikesRequestEndpoint) {
+        validate_wp_com_rest_v1_1_endpoint(
+            endpoint.get_comment_like_state(&WpComSiteId(3584907), &CommentId(451572)),
+            "/sites/3584907/comments/451572/likes/mine",
         );
     }
 
