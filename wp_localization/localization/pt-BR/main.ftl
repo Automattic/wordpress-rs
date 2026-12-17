@@ -1,3 +1,51 @@
+parse_api_root = O site foi encontrado, mas não foi possível ler a resposta da API REST do WordPress. Um plugin ou a configuração do servidor pode estar interferindo na API REST.
+
+oauth_configuration_not_found = Este site faz login por um provedor OAuth que este aplicativo não está configurado para usar.
+
+http_timeout_error = O tempo limite da conexão foi atingido. O site pode estar lento ou inacessível – tente novamente mais tarde.
+
+non_existent_site_error = Não foi possível encontrar um servidor com o nome de host especificado. Verifique se o endereço do site está correto.
+
+invalid_ssl_error_generic_ssl_error = Não foi possível estabelecer uma conexão segura com o site. O certificado SSL dele pode ser inválido ou estar expirado.
+
+invalid_ssl_error_certificate_not_valid_for_name = Não foi possível estabelecer uma conexão segura com o site. O certificado SSL dele não é válido para este endereço.
+
+authorization_header_blocked = Seu servidor está bloqueando o login com senhas de aplicativo. Entre em contato com seu provedor de hospedagem para obter ajuda.
+
+cloudflare_error_other = O Cloudflare retornou um erro (código { $code }).
+
+cloudflare_error_challenge = A proteção contra bots do Cloudflare no seu site está bloqueando o aplicativo.
+
+cloudflare_error_access_denied = Uma regra de segurança do Cloudflare no seu site bloqueou esta requisição.
+
+cloudflare_error_rate_limited = O Cloudflare está limitando as requisições ao seu site. Tente novamente em instantes.
+
+cloudflare_error_cloudflare_internal = O Cloudflare teve um problema ao processar esta requisição. Tente novamente em instantes.
+
+cloudflare_error_origin_ssl = O servidor do seu site tem um problema de SSL, de acordo com o Cloudflare.
+
+cloudflare_error_origin_unreachable = O Cloudflare não consegue acessar o servidor do seu site.
+
+cloudflare_error_origin_timeout = O Cloudflare informa que o servidor do seu site não está respondendo.
+
+cloudflare_error_origin_down = O Cloudflare informa que o servidor do seu site está fora do ar.
+
+cloudflare_error_origin_error = O Cloudflare não conseguiu obter uma resposta válida do servidor do seu site.
+
+cloudflare_error_request_too_large = Este arquivo é maior do que o permitido pelas configurações do Cloudflare no seu site.
+
+device_is_offline = Sem conexão com a internet. Verifique suas configurações de rede e tente novamente.
+
+media_file_unreadable = Não foi possível ler o arquivo de mídia em { $path }.
+
+connection_error = Não foi possível conectar ao servidor: { $reason }. O site pode estar fora do ar ou inacessível.
+
+database_generic_message = Ocorreu um problema ao carregar seus dados: { $reason }.
+
+already_logged_in = Você já fez login como { $username }.
+
+site_error_message = { $error_message }
+
 http_cancellation_error = A solicitação foi cancelada.
 
 parse_api_root_failure_reason_wordfence_blocking_access = O Wordfence está bloqueando o acesso à API do site. Por favor, verifique sua configuração do Wordfence.
