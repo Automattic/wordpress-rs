@@ -11,6 +11,7 @@ pub mod mock;
 pub mod prelude;
 
 // The first user is also the current user
+pub const ABILITIES_NAMESPACE: &str = "wp-abilities/v1";
 pub const FIRST_USER_ID: UserId = UserId(1);
 pub const FIRST_USER_EMAIL: &str = "test@example.com";
 pub const SECOND_USER_ID: UserId = UserId(2);
@@ -204,6 +205,22 @@ pub fn test_site_url() -> ParsedUrl {
 
 pub fn test_site_api_url_resolver() -> Arc<dyn ApiUrlResolver> {
     Arc::new(WpOrgSiteApiUrlResolver::new(test_site_url().into()))
+}
+
+/// Whether the site lists `wp-abilities/v1` in the REST API root's
+/// `namespaces`, which is how a caller decides whether to ask at all.
+///
+/// The Abilities API arrived in WordPress 6.9, so the abilities tests use this
+/// to assert the behaviour of the version they are actually running against
+/// rather than accepting either outcome.
+pub async fn has_abilities_namespace(client: &WpApiClient) -> bool {
+    client
+        .api_root()
+        .get()
+        .await
+        .assert_response()
+        .data
+        .has_namespace(ABILITIES_NAMESPACE.to_string())
 }
 
 pub trait AssertWpError<T: std::fmt::Debug> {

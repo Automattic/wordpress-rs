@@ -67,6 +67,9 @@
 
 ## Additional Implemented Endpoints
 
+- [x] `/wp-abilities/v1/abilities/core/get-site-info/run`
+- [ ] `/wp-abilities/v1/abilities` (list & retrieve)
+- [ ] `/wp-abilities/v1/abilities/core/get-environment-info/run`
 - [x] `/wp-block-editor/v1/settings`
 - [x] `/wp-site-health/v1/tests`
 - [x] `/wp/v2` (API root)

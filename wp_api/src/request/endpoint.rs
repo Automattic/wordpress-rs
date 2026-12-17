@@ -3,6 +3,7 @@ use std::sync::Arc;
 use strum_macros::EnumIter;
 use url::Url;
 
+pub mod abilities_endpoint;
 pub mod api_root_endpoint;
 pub mod application_passwords_endpoint;
 pub mod block_autosaves_endpoint;
@@ -147,6 +148,7 @@ pub trait AsNamespace: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter)]
 pub enum WpNamespace {
     None,
+    WpAbilitiesV1,
     WpBlockEditorV1,
     WpSiteHealthV1,
     WpV2,
@@ -156,6 +158,7 @@ impl AsNamespace for WpNamespace {
     fn namespace_value(&self) -> &'static str {
         match self {
             Self::None => "",
+            Self::WpAbilitiesV1 => "/wp-abilities/v1",
             Self::WpBlockEditorV1 => "/wp-block-editor/v1",
             Self::WpSiteHealthV1 => "/wp-site-health/v1",
             Self::WpV2 => "/wp/v2",
@@ -251,6 +254,10 @@ mod tests {
 
     pub fn validate_wp_v2_endpoint(endpoint_url: ApiEndpointUrl, path: &str) {
         validate_endpoint(WpNamespace::WpV2, endpoint_url, path);
+    }
+
+    pub fn validate_wp_abilities_endpoint(endpoint_url: ApiEndpointUrl, path: &str) {
+        validate_endpoint(WpNamespace::WpAbilitiesV1, endpoint_url, path);
     }
 
     pub fn validate_wp_site_health_endpoint(endpoint_url: ApiEndpointUrl, path: &str) {

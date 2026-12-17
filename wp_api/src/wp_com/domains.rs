@@ -24,10 +24,9 @@ pub struct DomainSuggestionsParams {
     pub quantity: Option<u32>,
     /// Restrict suggestions to the given TLDs (e.g. `["com", "net"]`).
     ///
-    /// Must be serialized as PHP-style array parameters
-    /// (`tlds[]=com&tlds[]=net`). The API's PHP backend silently ignores
-    /// CSV (`tlds=com,net`) and honors only the last value when repeated
-    /// pairs (`tlds=com&tlds=net`) are used.
+    /// Sent as PHP-style array parameters (`tlds[]=com&tlds[]=net`) via
+    /// [`QueryPairsExtension::append_php_array_query_value_pairs`], which
+    /// documents why neither CSV nor repeated bare pairs work.
     #[uniffi(default = None)]
     pub tlds: Option<Vec<String>>,
     /// Restrict suggestions to a specific vendor (e.g. `"dot"`).
@@ -73,9 +72,7 @@ impl AppendUrlQueryPairs for DomainSuggestionsParams {
             )
             .append_option_query_value_pair("segment_id", self.segment_id.as_ref());
         if let Some(tlds) = self.tlds.as_ref() {
-            tlds.iter().for_each(|tld| {
-                query_pairs_mut.append_pair("tlds[]", tld);
-            });
+            query_pairs_mut.append_php_array_query_value_pairs("tlds", tlds);
         }
     }
 }
