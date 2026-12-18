@@ -25,8 +25,9 @@ use wp_mobile::service::sites::SiteInfo;
 use wp_mobile::service::terms::{TermRefreshPolicy, TermTaxonomy};
 use wp_mobile_cache::WpApiCache;
 
-/// The most tags whose stored name is compared with the site's own single-term answer.
-const NAMES_TO_COMPARE: usize = 25;
+/// How many plain tag names are compared with the site's own single-term answer. Every name
+/// that decodes differently is compared too.
+const PLAIN_NAMES_TO_COMPARE: usize = 25;
 
 struct LiveSite {
     name: String,
@@ -128,9 +129,20 @@ async fn test_stored_term_names_match_a_live_site() {
             terms.tags.missing,
             terms.categories.missing
         );
-        for term in terms.tags.terms.iter().chain(&terms.categories.terms) {
+        let tagged = terms.tags.terms.iter().map(|t| (TermTaxonomy::Tag, t));
+        let categorized = terms
+            .categories
+            .terms
+            .iter()
+            .map(|t| (TermTaxonomy::Category, t));
+        for (taxonomy, term) in tagged.chain(categorized) {
             if term.name != term.display_name {
-                encoded_names.insert((term.name.clone(), term.display_name.clone()));
+                encoded_names.insert((
+                    taxonomy == TermTaxonomy::Tag,
+                    term.id.0,
+                    term.name.clone(),
+                    term.display_name.clone(),
+                ));
             }
         }
         tag_ids.extend(terms.tags.terms.iter().map(|term| term.id.0));
@@ -143,25 +155,44 @@ async fn test_stored_term_names_match_a_live_site() {
         category_ids.len()
     );
     println!("Names that decode differently: {}", encoded_names.len());
-    for (name, display_name) in encoded_names.iter().take(5) {
+    for (_, _, name, display_name) in encoded_names.iter().take(5) {
         println!("  {name:?} -> {display_name:?}");
     }
 
     // Stored names match the site's answer for each single term.
     let terms = site.service.terms();
-    for id in tag_ids.iter().take(NAMES_TO_COMPARE) {
+    let plain_tags = tag_ids
+        .iter()
+        .take(PLAIN_NAMES_TO_COMPARE)
+        .map(|id| (true, *id));
+    let encoded = encoded_names
+        .iter()
+        .map(|(is_tag, id, _, _)| (*is_tag, *id));
+    let to_compare: BTreeSet<(bool, i64)> = plain_tags.chain(encoded).collect();
+    for (is_tag, id) in &to_compare {
+        let (endpoint, taxonomy) = if *is_tag {
+            (TermEndpointType::Tags, TermTaxonomy::Tag)
+        } else {
+            (TermEndpointType::Categories, TermTaxonomy::Category)
+        };
         let from_site = site
             .api
             .terms()
-            .retrieve_with_view_context(&TermEndpointType::Tags, &TermId(*id))
+            .retrieve_with_view_context(&endpoint, &TermId(*id))
             .await
-            .expect("a single tag")
+            .expect("a single term")
             .data;
         let stored = terms
-            .read_terms_from_db(TermTaxonomy::Tag, vec![TermId(*id)])
+            .read_terms_from_db(taxonomy, vec![TermId(*id)])
             .expect("a database read");
-        assert_eq!(stored.terms[0].name, from_site.name, "tag {id}");
+        assert_eq!(stored.terms[0].name, from_site.name, "{taxonomy:?} {id}");
+        assert_eq!(
+            stored.terms[0].display_name,
+            wp_api::html_entities::decode_html_entities(from_site.name.clone()),
+            "{taxonomy:?} {id}"
+        );
     }
+    println!("Names compared with the site: {}", to_compare.len());
 
     // Nothing was deleted on the site during the run, so a full refresh removes nothing.
     let started = Instant::now();
