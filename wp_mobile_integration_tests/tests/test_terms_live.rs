@@ -95,14 +95,31 @@ async fn test_stored_term_names_match_a_live_site() {
             PostListFilter::default(),
             20,
         );
+    // Large WordPress.com sites sometimes take longer than the test client's 10-second timeout
+    // to list posts, so each page is retried the way a user would, waiting longer each time.
     let started = Instant::now();
-    collection.refresh().await.expect("the first refresh");
+    let mut attempt = 1;
+    while let Err(e) = collection.refresh().await {
+        assert!(
+            attempt < 4,
+            "the first refresh failed {attempt} times: {e:?}"
+        );
+        println!("Retrying the first refresh after: {e}");
+        tokio::time::sleep(std::time::Duration::from_secs(10 * attempt)).await;
+        attempt += 1;
+    }
     println!("First refresh, page 1: {:?}", started.elapsed());
     for _ in 1..pages {
         if collection.has_more_pages() != Some(true) {
             break;
         }
-        collection.load_next_page().await.expect("the next page");
+        let mut attempt = 1;
+        while let Err(e) = collection.load_next_page().await {
+            assert!(attempt < 4, "the next page failed {attempt} times: {e:?}");
+            println!("Retrying a page after: {e}");
+            tokio::time::sleep(std::time::Duration::from_secs(10 * attempt)).await;
+            attempt += 1;
+        }
     }
 
     // Every loaded post has every category and tag name stored.
