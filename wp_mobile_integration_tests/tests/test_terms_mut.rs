@@ -3,7 +3,7 @@ use wp_api::request::endpoint::posts_endpoint::PostEndpointType;
 use wp_api::request::endpoint::terms_endpoint::TermEndpointType;
 use wp_api::terms::{TermCreateParams, TermId, TermUpdateParams};
 use wp_mobile::filters::PostListFilter;
-use wp_mobile::service::terms::{PostTerms, TermTaxonomy};
+use wp_mobile::service::terms::{PostTerms, TermRefreshPolicy, TermTaxonomy};
 use wp_mobile_integration_tests::*;
 
 async fn create_tag(ctx: &TestContext, name: &str) -> TermId {
@@ -317,6 +317,36 @@ async fn test_changing_a_tag_through_the_term_service_updates_stored_posts() {
         .expect("delete should succeed");
     let tags = read_post_terms(&ctx, post_id).tags;
     assert!(tags.terms.is_empty(), "{:?}", tags.terms);
+    assert!(tags.missing.is_empty(), "{:?}", tags.missing);
+
+    RestoreServer::db().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_post_list_refresh_removes_a_deleted_tag_under_the_post_list_policy() {
+    let ctx = create_test_context();
+    ctx.service
+        .terms()
+        .set_refresh_policy(TermRefreshPolicy::OnPostListRefresh {
+            min_interval_seconds: 0,
+        });
+    let deleted = create_tag(&ctx, "Deleted").await;
+    let kept = create_tag(&ctx, "Kept").await;
+    let post_id = create_post(&ctx, vec![deleted, kept]).await;
+    refresh_posts(&ctx).await;
+    assert_eq!(read_post_terms(&ctx, post_id).tags.terms.len(), 2);
+
+    ctx.api
+        .terms()
+        .delete(&TermEndpointType::Tags, &deleted)
+        .await
+        .expect("Failed to delete tag");
+    refresh_posts(&ctx).await;
+
+    let tags = read_post_terms(&ctx, post_id).tags;
+    let ids: Vec<_> = tags.terms.iter().map(|term| term.id).collect();
+    assert_eq!(ids, [kept]);
     assert!(tags.missing.is_empty(), "{:?}", tags.missing);
 
     RestoreServer::db().await;

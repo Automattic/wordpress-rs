@@ -165,7 +165,9 @@ impl PostService {
         })?;
 
         let post_ids: Vec<i64> = response.data.iter().map(|post| post.id.0).collect();
-        self.terms.store_terms_for_posts(&post_ids, page == 1).await;
+        self.terms
+            .store_terms_for_post_list(&post_ids, page == 1)
+            .await;
 
         Ok(FetchResult {
             entity_ids,
@@ -392,10 +394,11 @@ impl PostService {
                     .await;
                 // Once per page rather than per batch of posts, so a page costs one terms request
                 // per taxonomy. A refresh doesn't refetch unchanged posts, so it refetches their
-                // terms here to pick up renames.
+                // terms here to pick up renames, or refreshes every stored term if the term
+                // service's refresh policy says one is due.
                 let post_ids: Vec<i64> = metadata_result.metadata.iter().map(|m| m.id).collect();
                 self.terms
-                    .store_terms_for_posts(&post_ids, is_refresh)
+                    .store_terms_for_post_list(&post_ids, is_refresh)
                     .await;
                 stats
             }

@@ -44,6 +44,7 @@ public typealias StoredTerm = WordPressAPIInternal.StoredTerm
 public typealias TermLookup = WordPressAPIInternal.TermLookup
 public typealias PostTerms = WordPressAPIInternal.PostTerms
 public typealias TermRefreshResult = WordPressAPIInternal.TermRefreshResult
+public typealias TermRefreshPolicy = WordPressAPIInternal.TermRefreshPolicy
 
 // MARK: - Login
 

@@ -3,7 +3,8 @@ use crate::{
 };
 use std::{
     collections::{BTreeSet, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use wp_api::{
     api_client::WpApiClient,
@@ -116,6 +117,21 @@ pub struct TermRefreshResult {
     pub stale_post_count: u64,
 }
 
+/// When [`TermService`] refreshes every stored term by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum TermRefreshPolicy {
+    /// Only when the app calls [`TermService::refresh_stored_terms`].
+    #[default]
+    Manual,
+    /// On a post list refresh, when the last full refresh succeeded more than
+    /// `min_interval_seconds` ago or hasn't run since the service was created. `0` refreshes on
+    /// every post list refresh.
+    ///
+    /// A full refresh makes one request per 100 stored terms, so a site with many tags needs a
+    /// longer interval.
+    OnPostListRefresh { min_interval_seconds: u64 },
+}
+
 /// Fetches and stores a site's categories and tags, so their names can be read offline.
 ///
 /// Post sync fills the store for every post it saves, so apps don't need to call
@@ -125,6 +141,9 @@ pub struct TermService {
     api_client: Arc<WpApiClient>,
     db_site: Arc<DbSite>,
     cache: Arc<WpApiCache>,
+    refresh_policy: Mutex<TermRefreshPolicy>,
+    /// Kept in memory only, so the first post list refresh after launch is due a full refresh.
+    last_full_refresh: Mutex<Option<Instant>>,
 }
 
 impl TermService {
@@ -133,7 +152,37 @@ impl TermService {
             api_client,
             db_site,
             cache,
+            refresh_policy: Mutex::new(TermRefreshPolicy::default()),
+            last_full_refresh: Mutex::new(None),
         }
+    }
+
+    fn full_refresh_due(&self) -> bool {
+        match *self.refresh_policy.lock().unwrap() {
+            TermRefreshPolicy::Manual => false,
+            TermRefreshPolicy::OnPostListRefresh {
+                min_interval_seconds,
+            } => self
+                .last_full_refresh
+                .lock()
+                .unwrap()
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(min_interval_seconds)),
+        }
+    }
+
+    /// Stores the terms of a page of posts a list just saved.
+    ///
+    /// On a refresh, runs [`Self::refresh_stored_terms`] instead when the refresh policy says one
+    /// is due. If that fails, falls back to refetching the page's terms. Errors are logged and not
+    /// returned, as in [`Self::store_terms_for_posts`].
+    pub(crate) async fn store_terms_for_post_list(&self, post_ids: &[i64], is_refresh: bool) {
+        if is_refresh && self.full_refresh_due() {
+            match self.refresh_stored_terms().await {
+                Ok(_) => return,
+                Err(e) => log::warn!("Failed to refresh the stored terms: {}", e),
+            }
+        }
+        self.store_terms_for_posts(post_ids, is_refresh).await;
     }
 
     pub(crate) fn read_terms(
@@ -329,14 +378,26 @@ impl TermService {
         Ok(self.read_terms(taxonomy, &ids)?)
     }
 
+    /// Sets when the service refreshes every stored term by itself. The default is
+    /// [`TermRefreshPolicy::Manual`].
+    pub fn set_refresh_policy(&self, policy: TermRefreshPolicy) {
+        *self.refresh_policy.lock().unwrap() = policy;
+    }
+
+    /// Returns when the service refreshes every stored term by itself.
+    pub fn refresh_policy(&self) -> TermRefreshPolicy {
+        *self.refresh_policy.lock().unwrap()
+    }
+
     /// Refetches every stored category and tag, and every one a stored post uses, so renamed
     /// terms show their new names and deleted ones are removed.
     ///
     /// A term the site no longer returns is removed from the cache and from the stored posts that
     /// used it, and those posts are marked stale so the next sync refetches them. Nothing is
-    /// removed unless every request succeeds. This makes one request per 100 terms, and nothing
-    /// calls it automatically.
+    /// removed unless every request succeeds. This makes one request per 100 terms. It runs by
+    /// itself only under [`TermRefreshPolicy::OnPostListRefresh`].
     pub async fn refresh_stored_terms(&self) -> Result<TermRefreshResult, FetchError> {
+        let started = Instant::now();
         let mut checked_count = 0;
         let mut gone = Vec::new();
         for taxonomy in TermTaxonomy::ALL {
@@ -370,6 +431,7 @@ impl TermService {
             stale_post_count += self.forget_terms(taxonomy, &ids)?;
             removed_count += ids.len();
         }
+        *self.last_full_refresh.lock().unwrap() = Some(started);
         Ok(TermRefreshResult {
             checked_count: checked_count as u64,
             removed_count: removed_count as u64,
@@ -974,5 +1036,93 @@ mod tests {
         assert!(matches!(result, Err(FetchError::Api(_))), "{result:?}");
         assert_eq!(ctx.names(TermTaxonomy::Tag, &[1]).0, ["One"]);
         assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Tag), [1]);
+    }
+
+    /// Sets up a post with tag 1, and a stored tag 2 that no stored post uses, then deletes tag 2
+    /// on the site. Only a full refresh notices tag 2 is gone.
+    async fn context_with_an_unused_deleted_tag() -> Context {
+        let ctx = Context::new(
+            vec![(TermTaxonomy::Tag, 1, "One"), (TermTaxonomy::Tag, 2, "Two")],
+            100,
+        );
+        ctx.link_post(10, TermTaxonomy::Tag, &[1]);
+        ctx.service
+            .fetch_terms(TermTaxonomy::Tag, vec![TermId(1), TermId(2)])
+            .await
+            .unwrap();
+        ctx.site.lock().unwrap().terms.retain(|(_, id, _)| *id != 2);
+        ctx.take_requests();
+        ctx
+    }
+
+    fn tag_2_is_stored(ctx: &Context) -> bool {
+        ctx.names(TermTaxonomy::Tag, &[2]).1.is_empty()
+    }
+
+    #[tokio::test]
+    async fn test_the_manual_policy_refetches_only_the_page_on_a_list_refresh() {
+        let ctx = context_with_an_unused_deleted_tag().await;
+        assert_eq!(ctx.service.refresh_policy(), TermRefreshPolicy::Manual);
+
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+
+        assert!(tag_2_is_stored(&ctx));
+    }
+
+    #[tokio::test]
+    async fn test_the_post_list_policy_refreshes_once_per_interval() {
+        let ctx = context_with_an_unused_deleted_tag().await;
+        ctx.service
+            .set_refresh_policy(TermRefreshPolicy::OnPostListRefresh {
+                min_interval_seconds: 3600,
+            });
+
+        // Loading more pages never runs a full refresh.
+        ctx.service.store_terms_for_post_list(&[10], false).await;
+        assert!(tag_2_is_stored(&ctx));
+
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+        assert!(!tag_2_is_stored(&ctx));
+
+        // Within the interval, a refresh refetches only the page's tags.
+        ctx.take_requests();
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+        let requests = ctx.take_requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests[0].contains("/tags"), "{requests:?}");
+    }
+
+    #[tokio::test]
+    async fn test_a_zero_interval_refreshes_on_every_list_refresh() {
+        let ctx = context_with_an_unused_deleted_tag().await;
+        ctx.service
+            .set_refresh_policy(TermRefreshPolicy::OnPostListRefresh {
+                min_interval_seconds: 0,
+            });
+
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+
+        // Two full refreshes. Only tags are stored, so each is one request.
+        let requests = ctx.take_requests();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(!tag_2_is_stored(&ctx));
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_automatic_refresh_is_retried_on_the_next_list_refresh() {
+        let ctx = context_with_an_unused_deleted_tag().await;
+        ctx.service
+            .set_refresh_policy(TermRefreshPolicy::OnPostListRefresh {
+                min_interval_seconds: 3600,
+            });
+        ctx.site.lock().unwrap().offline = true;
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+        assert!(tag_2_is_stored(&ctx));
+
+        ctx.site.lock().unwrap().offline = false;
+        ctx.service.store_terms_for_post_list(&[10], true).await;
+
+        assert!(!tag_2_is_stored(&ctx));
     }
 }
