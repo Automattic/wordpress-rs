@@ -278,6 +278,94 @@ impl TermRelationshipRepository {
             },
         )
     }
+
+    /// Returns the distinct IDs of the `taxonomy_type` terms that any object of `site` uses,
+    /// in ascending order.
+    pub fn term_ids_in_use(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        taxonomy_type: &TaxonomyType,
+    ) -> Result<Vec<TermId>, SqliteDbError> {
+        let sql = format!(
+            "SELECT DISTINCT term_id FROM {} WHERE db_site_id = ? AND taxonomy_type = ? ORDER BY term_id",
+            Self::table().table_name()
+        );
+        let mut stmt = executor.prepare(&sql)?;
+        let ids = stmt
+            .query_map(
+                rusqlite::params![site.row_id, taxonomy_type.to_string()],
+                |row| row.get(0).map(TermId),
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Returns the distinct IDs of the objects that use any of the `taxonomy_type` terms with
+    /// `term_ids`, in ascending order.
+    ///
+    /// # Returns
+    /// WordPress object IDs (e.g., post.id), NOT SQLite rowids
+    pub fn object_ids_using_terms(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        taxonomy_type: &TaxonomyType,
+        term_ids: &[TermId],
+    ) -> Result<Vec<i64>, SqliteDbError> {
+        if term_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT DISTINCT object_id FROM {} WHERE db_site_id = ? AND taxonomy_type = ? AND term_id IN ({}) ORDER BY object_id",
+            Self::table().table_name(),
+            vec!["?"; term_ids.len()].join(", ")
+        );
+        let params = site_taxonomy_and_term_params(site, taxonomy_type, term_ids);
+        let params_refs: Vec<_> = params.iter().map(|p| p.as_ref()).collect();
+        let mut stmt = executor.prepare(&sql)?;
+        let ids = stmt
+            .query_map(params_refs.as_slice(), |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Removes the `taxonomy_type` terms with `term_ids` from every object of `site`, and
+    /// returns how many rows were deleted.
+    pub fn delete_terms_from_all_objects(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        taxonomy_type: &TaxonomyType,
+        term_ids: &[TermId],
+    ) -> Result<usize, SqliteDbError> {
+        if term_ids.is_empty() {
+            return Ok(0);
+        }
+        let sql = format!(
+            "DELETE FROM {} WHERE db_site_id = ? AND taxonomy_type = ? AND term_id IN ({})",
+            Self::table().table_name(),
+            vec!["?"; term_ids.len()].join(", ")
+        );
+        let params = site_taxonomy_and_term_params(site, taxonomy_type, term_ids);
+        let params_refs: Vec<_> = params.iter().map(|p| p.as_ref()).collect();
+        executor.execute(&sql, params_refs.as_slice())
+    }
+}
+
+fn site_taxonomy_and_term_params(
+    site: &DbSite,
+    taxonomy_type: &TaxonomyType,
+    term_ids: &[TermId],
+) -> Vec<Box<dyn rusqlite::ToSql>> {
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+        vec![Box::new(site.row_id), Box::new(taxonomy_type.to_string())];
+    params.extend(
+        term_ids
+            .iter()
+            .map(|term_id| Box::new(term_id.0) as Box<dyn rusqlite::ToSql>),
+    );
+    params
 }
 
 #[cfg(test)]
@@ -285,6 +373,75 @@ mod tests {
     use super::*;
     use crate::test_fixtures::{TestContext, test_ctx};
     use rstest::*;
+
+    fn sync(test_ctx: &mut TestContext, object_id: i64, taxonomy: TaxonomyType, ids: &[i64]) {
+        let ids: Vec<_> = ids.iter().map(|id| TermId(*id)).collect();
+        let tx = test_ctx.conn.transaction().unwrap();
+        TermRelationshipRepository
+            .sync_terms_for_object(&tx, &test_ctx.site, object_id, &taxonomy, &ids)
+            .unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[rstest]
+    fn test_term_ids_in_use_and_object_ids_using_terms(mut test_ctx: TestContext) {
+        sync(&mut test_ctx, 10, TaxonomyType::PostTag, &[3, 1]);
+        sync(&mut test_ctx, 11, TaxonomyType::PostTag, &[1, 2]);
+        sync(&mut test_ctx, 12, TaxonomyType::Category, &[4]);
+
+        let in_use = TermRelationshipRepository
+            .term_ids_in_use(&test_ctx.conn, &test_ctx.site, &TaxonomyType::PostTag)
+            .unwrap();
+        assert_eq!(in_use, vec![TermId(1), TermId(2), TermId(3)]);
+
+        let objects = TermRelationshipRepository
+            .object_ids_using_terms(
+                &test_ctx.conn,
+                &test_ctx.site,
+                &TaxonomyType::PostTag,
+                &[TermId(1), TermId(4)],
+            )
+            .unwrap();
+        // 12 uses term 4 only as a category.
+        assert_eq!(objects, vec![10, 11]);
+        assert!(
+            TermRelationshipRepository
+                .object_ids_using_terms(&test_ctx.conn, &test_ctx.site, &TaxonomyType::PostTag, &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[rstest]
+    fn test_delete_terms_from_all_objects(mut test_ctx: TestContext) {
+        sync(&mut test_ctx, 10, TaxonomyType::PostTag, &[1, 2]);
+        sync(&mut test_ctx, 11, TaxonomyType::PostTag, &[1]);
+        sync(&mut test_ctx, 11, TaxonomyType::Category, &[1]);
+
+        let deleted = TermRelationshipRepository
+            .delete_terms_from_all_objects(
+                &test_ctx.conn,
+                &test_ctx.site,
+                &TaxonomyType::PostTag,
+                &[TermId(1)],
+            )
+            .unwrap();
+
+        assert_eq!(deleted, 2);
+        let terms = TermRelationshipRepository
+            .get_terms_for_objects(&test_ctx.conn, &test_ctx.site, &[10, 11])
+            .unwrap();
+        let remaining = |object_id: i64| -> Vec<(TaxonomyType, TermId)> {
+            terms
+                .get(&object_id)
+                .into_iter()
+                .flatten()
+                .map(|r| (r.taxonomy_type.clone(), r.term_id))
+                .collect()
+        };
+        assert_eq!(remaining(10), vec![(TaxonomyType::PostTag, TermId(2))]);
+        assert_eq!(remaining(11), vec![(TaxonomyType::Category, TermId(1))]);
+    }
 
     #[rstest]
     fn test_sync_terms_insert_new(mut test_ctx: TestContext) {
