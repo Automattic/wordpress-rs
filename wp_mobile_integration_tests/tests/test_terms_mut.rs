@@ -324,13 +324,11 @@ async fn test_changing_a_tag_through_the_term_service_updates_stored_posts() {
 
 #[tokio::test]
 #[serial]
-async fn test_a_post_list_refresh_removes_a_deleted_tag_under_the_post_list_policy() {
+async fn test_a_post_list_refresh_removes_a_deleted_tag_under_always_update() {
     let ctx = create_test_context();
     ctx.service
         .terms()
-        .set_refresh_policy(TermRefreshPolicy::OnPostListRefresh {
-            min_interval_seconds: 0,
-        });
+        .set_refresh_policy(TermRefreshPolicy::AlwaysUpdate);
     let deleted = create_tag(&ctx, "Deleted").await;
     let kept = create_tag(&ctx, "Kept").await;
     let post_id = create_post(&ctx, vec![deleted, kept]).await;
@@ -348,6 +346,44 @@ async fn test_a_post_list_refresh_removes_a_deleted_tag_under_the_post_list_poli
     let ids: Vec<_> = tags.terms.iter().map(|term| term.id).collect();
     assert_eq!(ids, [kept]);
     assert!(tags.missing.is_empty(), "{:?}", tags.missing);
+
+    RestoreServer::db().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_update_interval_skips_the_full_refresh_within_the_interval() {
+    let ctx = create_test_context();
+    ctx.service
+        .terms()
+        .set_refresh_policy(TermRefreshPolicy::UpdateInterval { seconds: 3600 });
+    let deleted = create_tag(&ctx, "Deleted").await;
+    let kept = create_tag(&ctx, "Kept").await;
+    let post_id = create_post(&ctx, vec![deleted, kept]).await;
+    // The first refresh runs a full term refresh, which starts the interval.
+    refresh_posts(&ctx).await;
+
+    ctx.api
+        .terms()
+        .delete(&TermEndpointType::Tags, &deleted)
+        .await
+        .expect("Failed to delete tag");
+    refresh_posts(&ctx).await;
+
+    // Within the interval, the deleted tag stays until a manual refresh.
+    assert_eq!(read_post_terms(&ctx, post_id).tags.terms.len(), 2);
+    ctx.service
+        .terms()
+        .refresh_stored_terms()
+        .await
+        .expect("refresh should succeed");
+    let ids: Vec<_> = read_post_terms(&ctx, post_id)
+        .tags
+        .terms
+        .iter()
+        .map(|term| term.id)
+        .collect();
+    assert_eq!(ids, [kept]);
 
     RestoreServer::db().await;
 }

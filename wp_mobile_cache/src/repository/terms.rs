@@ -186,6 +186,47 @@ impl TermRepository {
     }
 }
 
+/// Records when each site's stored terms were last refreshed in full.
+pub struct TermRefreshRepository;
+
+impl TermRefreshRepository {
+    pub const fn table() -> DbTable {
+        DbTable::TermRefreshes
+    }
+
+    /// Returns when the last full refresh of `site`'s terms succeeded, in Unix seconds, or `None`
+    /// if none has.
+    pub fn last_full_refresh_at(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+    ) -> Result<Option<i64>, SqliteDbError> {
+        let sql = format!(
+            "SELECT last_full_refresh_at FROM {} WHERE db_site_id = ?",
+            Self::table().table_name()
+        );
+        let mut stmt = executor.prepare(&sql)?;
+        let mut rows = stmt.query_map([site.row_id], |row| row.get(0))?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Records that a full refresh of `site`'s terms succeeded at `unix_seconds`.
+    pub fn set_last_full_refresh_at(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        unix_seconds: i64,
+    ) -> Result<(), SqliteDbError> {
+        let sql = format!(
+            "INSERT INTO {} (db_site_id, last_full_refresh_at) VALUES (?, ?) \
+             ON CONFLICT(db_site_id) DO UPDATE SET last_full_refresh_at = excluded.last_full_refresh_at",
+            Self::table().table_name()
+        );
+        executor.execute(&sql, rusqlite::params![site.row_id, unix_seconds])?;
+        Ok(())
+    }
+}
+
 fn unique_in_order(ids: &[TermId]) -> Vec<TermId> {
     let mut seen = HashSet::new();
     ids.iter().copied().filter(|id| seen.insert(*id)).collect()
@@ -506,19 +547,56 @@ mod tests {
     }
 
     #[test]
+    fn test_last_full_refresh_at_is_stored_per_site() {
+        let (mut conn, site) = setup_db();
+        let other_site = create_random_test_site(&mut conn);
+        assert_eq!(
+            TermRefreshRepository
+                .last_full_refresh_at(&conn, &site)
+                .unwrap(),
+            None
+        );
+
+        TermRefreshRepository
+            .set_last_full_refresh_at(&conn, &site, 100)
+            .unwrap();
+        TermRefreshRepository
+            .set_last_full_refresh_at(&conn, &site, 200)
+            .unwrap();
+
+        assert_eq!(
+            TermRefreshRepository
+                .last_full_refresh_at(&conn, &site)
+                .unwrap(),
+            Some(200)
+        );
+        assert_eq!(
+            TermRefreshRepository
+                .last_full_refresh_at(&conn, &other_site)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn test_deleting_a_site_deletes_its_terms() {
         let (mut conn, site) = setup_db();
         TermRepository
             .upsert_batch(&mut conn, &site, &[tag(1, "One")])
             .unwrap();
+        TermRefreshRepository
+            .set_last_full_refresh_at(&conn, &site, 100)
+            .unwrap();
 
         assert!(SiteRepository.delete_site(&mut conn, &site).unwrap());
 
-        let remaining: i64 = conn
-            .query_row("SELECT COUNT(*) FROM terms_view_context", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(remaining, 0);
+        for table in ["terms_view_context", "term_refreshes"] {
+            let remaining: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(remaining, 0, "{table}");
+        }
     }
 }

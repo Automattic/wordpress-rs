@@ -389,16 +389,22 @@ impl PostService {
                 failed_count: 0,
             },
             SyncStrategy::Full => {
-                let stats = self
-                    .fetch_missing_and_stale_posts(endpoint_type, &metadata_result.metadata)
-                    .await;
+                let fetch_posts =
+                    self.fetch_missing_and_stale_posts(endpoint_type, &metadata_result.metadata);
+                // A full term refresh runs alongside the post downloads, so the list waits for
+                // whichever is slower rather than both.
+                let (stats, refreshed_terms) = if is_refresh && self.terms.full_refresh_due() {
+                    futures::join!(fetch_posts, self.terms.refresh_stored_terms_logged())
+                } else {
+                    (fetch_posts.await, false)
+                };
                 // Once per page rather than per batch of posts, so a page costs one terms request
                 // per taxonomy. A refresh doesn't refetch unchanged posts, so it refetches their
-                // terms here to pick up renames, or refreshes every stored term if the term
-                // service's refresh policy says one is due.
+                // terms here to pick up renames. After a full term refresh only names still
+                // missing are fetched, such as a new tag on a post downloaded during it.
                 let post_ids: Vec<i64> = metadata_result.metadata.iter().map(|m| m.id).collect();
                 self.terms
-                    .store_terms_for_post_list(&post_ids, is_refresh)
+                    .store_terms_for_posts(&post_ids, is_refresh && !refreshed_terms)
                     .await;
                 stats
             }
