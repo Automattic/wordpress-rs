@@ -103,6 +103,8 @@ pub enum DbTable {
     DbSites,
     /// Term relationships (post-category, post-tag associations)
     TermRelationships,
+    /// Terms (categories, tags) with view context, for their names
+    TermsViewContext,
     /// List metadata headers (pagination, version)
     ListMetadata,
     /// List metadata items (entity IDs with ordering)
@@ -144,6 +146,7 @@ impl DbTable {
             DbTable::SelfHostedSites => "self_hosted_sites",
             DbTable::DbSites => "db_sites",
             DbTable::TermRelationships => "term_relationships",
+            DbTable::TermsViewContext => "terms_view_context",
             DbTable::ListMetadata => "list_metadata",
             DbTable::ListMetadataItems => "list_metadata_items",
             DbTable::ListMetadataState => "list_metadata_state",
@@ -186,6 +189,7 @@ impl TryFrom<&str> for DbTable {
             "self_hosted_sites" => Ok(DbTable::SelfHostedSites),
             "db_sites" => Ok(DbTable::DbSites),
             "term_relationships" => Ok(DbTable::TermRelationships),
+            "terms_view_context" => Ok(DbTable::TermsViewContext),
             "list_metadata" => Ok(DbTable::ListMetadata),
             "list_metadata_items" => Ok(DbTable::ListMetadataItems),
             "list_metadata_state" => Ok(DbTable::ListMetadataState),
@@ -505,7 +509,7 @@ impl TryFrom<Connection> for WpApiCache {
     }
 }
 
-static MIGRATION_QUERIES: [&str; 16] = [
+static MIGRATION_QUERIES: [&str; 17] = [
     include_str!("../migrations/0001-create-sites-table.sql"),
     include_str!("../migrations/0002-create-posts-table.sql"),
     include_str!("../migrations/0003-create-term-relationships.sql"),
@@ -522,6 +526,7 @@ static MIGRATION_QUERIES: [&str; 16] = [
     include_str!("../migrations/0014-create-media-edit-context-table.sql"),
     include_str!("../migrations/0015-create-wordpress-com-account-and-reader-tables.sql"),
     include_str!("../migrations/0016-replace-media-edit-context-with-view-context.sql"),
+    include_str!("../migrations/0017-create-terms-view-context-table.sql"),
 ];
 
 pub struct MigrationManager<'a> {

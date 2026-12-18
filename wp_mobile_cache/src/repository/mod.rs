@@ -9,6 +9,7 @@ pub mod posts;
 pub mod reader;
 pub mod sites;
 pub mod term_relationships;
+pub mod terms;
 pub mod wordpress_com_accounts;
 
 #[cfg(test)]
