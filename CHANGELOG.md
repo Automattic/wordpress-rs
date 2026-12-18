@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** `wp_com_e2e` has trials for Reader subscriptions, sites and feeds, and user profiles and suggestions.
 - **Internal:** `wp_serde_helper` has helpers for the shapes WordPress.com sends: `deserialize_non_empty_string_or_none` (text that can be `null`, `false` or empty), `deserialize_nonzero_u64_or_string_or_none_as_t` (an ID that can be a string, `0`, `false` or empty), `deserialize_object_or_none` (an object that can be `null`, `false` or `[]`), and `deserialize_object_or_wp_error_as_none` and `deserialize_bool_or_wp_error_as_none` (a value the API can replace with a `WP_Error`). Each returns an error for anything else.
 
+### Fixed
+
+- A media upload file that exists but can't be read is now reported as `MediaFileUnreadable` on both platforms, and `MediaFileNotFound` is reserved for a path with nothing at it. Swift reported every field-construction failure (including permission and sandbox denials) as `MediaFileNotFound`, and Kotlin did the same for a directory or a file without read permission, while the other platform reported `MediaFileUnreadable` for the same input. The rustdoc for both variants now describes this split, which is by what's at the path rather than by when the read failed.
+
 ### Changed
 
 - **BREAKING:** `ImageMediaDetails.file_size` is now optional (`Option<u64>`, `UInt64?` in Swift, `ULong?` in Kotlin) instead of required (`u64`). Images uploaded before WordPress 6.0 have no `filesize` key in `media_details`, which previously caused `parse_as_mime_type` to fail and return `None`. Missing and `null` values now deserialize as `None`; `VideoMediaDetails`, `AudioMediaDetails`, and `DocumentMediaDetails` keep `file_size` required.
