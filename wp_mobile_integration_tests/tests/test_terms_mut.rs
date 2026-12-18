@@ -153,6 +153,109 @@ async fn test_creating_a_post_stores_its_tag_names() {
 
 #[tokio::test]
 #[serial]
+async fn test_deleting_a_parent_category_refetches_its_stored_child() {
+    let ctx = create_test_context();
+    let create_category = |name: &'static str, parent: Option<TermId>| {
+        let api = &ctx.api;
+        async move {
+            api.terms()
+                .create(
+                    &TermEndpointType::Categories,
+                    &TermCreateParams {
+                        name: name.to_string(),
+                        description: None,
+                        slug: None,
+                        parent,
+                    },
+                )
+                .await
+                .expect("Failed to create category")
+                .data
+                .id
+        }
+    };
+    let parent = create_category("Terms test parent category", None).await;
+    let child = create_category("Terms test child category", Some(parent)).await;
+    let post_id = ctx
+        .api
+        .posts()
+        .create(
+            &PostEndpointType::Posts,
+            &PostCreateParams {
+                title: Some("A post in a subcategory".to_string()),
+                status: Some(PostStatus::Publish),
+                categories: vec![child],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("Failed to create post")
+        .data
+        .id;
+    refresh_posts(&ctx).await;
+    assert_eq!(
+        read_post_terms(&ctx, post_id).categories.terms[0].parent,
+        Some(parent)
+    );
+
+    // WordPress moves the child up to the deleted category's parent.
+    ctx.service
+        .terms()
+        .delete_term(TermTaxonomy::Category, parent)
+        .await
+        .expect("delete should succeed");
+    let site_parent = ctx
+        .api
+        .terms()
+        .retrieve_with_view_context(&TermEndpointType::Categories, &child)
+        .await
+        .expect("Failed to read the child category")
+        .data
+        .parent;
+    let cached = ctx
+        .service
+        .terms()
+        .read_terms_from_db(TermTaxonomy::Category, vec![child])
+        .expect("read should succeed");
+
+    RestoreServer::db().await;
+    assert_eq!(site_parent, Some(TermId(0)));
+    assert_eq!(
+        cached.terms[0].parent, site_parent,
+        "the cache still points at the deleted parent"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn test_fetch_terms_forgets_a_tag_deleted_on_the_site() {
+    let ctx = create_test_context();
+    let tag = create_tag(&ctx, "Deleted elsewhere").await;
+    let terms = ctx.service.terms();
+    terms
+        .fetch_terms(TermTaxonomy::Tag, vec![tag])
+        .await
+        .expect("fetch_terms should succeed");
+
+    // Another device deletes the tag.
+    ctx.api
+        .terms()
+        .delete(&TermEndpointType::Tags, &tag)
+        .await
+        .expect("Failed to delete tag");
+    let lookup = terms
+        .fetch_terms(TermTaxonomy::Tag, vec![tag])
+        .await
+        .expect("fetch_terms should succeed");
+
+    RestoreServer::db().await;
+    let names: Vec<_> = lookup.terms.iter().map(|term| term.name.as_str()).collect();
+    assert!(names.is_empty(), "{names:?}");
+    assert_eq!(lookup.missing, [tag]);
+}
+
+#[tokio::test]
+#[serial]
 async fn test_reading_the_terms_of_an_unstored_post_returns_none() {
     let ctx = create_test_context();
 
@@ -354,12 +457,15 @@ async fn test_a_post_list_refresh_removes_a_deleted_tag_under_always_update() {
 #[serial]
 async fn test_update_interval_skips_the_full_refresh_within_the_interval() {
     let ctx = create_test_context();
-    ctx.service
-        .terms()
-        .set_refresh_policy(TermRefreshPolicy::UpdateInterval { seconds: 3600 });
+    let terms = ctx.service.terms();
+    terms.set_refresh_policy(TermRefreshPolicy::UpdateInterval { seconds: 3600 });
+    // A tag stored only through `fetch_terms`, so no post on the list's page uses it. Only a
+    // full refresh notices that it was deleted.
     let deleted = create_tag(&ctx, "Deleted").await;
-    let kept = create_tag(&ctx, "Kept").await;
-    let post_id = create_post(&ctx, vec![deleted, kept]).await;
+    terms
+        .fetch_terms(TermTaxonomy::Tag, vec![deleted])
+        .await
+        .expect("fetch_terms should succeed");
     // The first refresh runs a full term refresh, which starts the interval.
     refresh_posts(&ctx).await;
 
@@ -369,21 +475,21 @@ async fn test_update_interval_skips_the_full_refresh_within_the_interval() {
         .await
         .expect("Failed to delete tag");
     refresh_posts(&ctx).await;
-
-    // Within the interval, the deleted tag stays until a manual refresh.
-    assert_eq!(read_post_terms(&ctx, post_id).tags.terms.len(), 2);
-    ctx.service
-        .terms()
+    let missing_within_the_interval = terms
+        .read_terms_from_db(TermTaxonomy::Tag, vec![deleted])
+        .expect("read should succeed")
+        .missing;
+    terms
         .refresh_stored_terms()
         .await
         .expect("refresh should succeed");
-    let ids: Vec<_> = read_post_terms(&ctx, post_id)
-        .tags
-        .terms
-        .iter()
-        .map(|term| term.id)
-        .collect();
-    assert_eq!(ids, [kept]);
+    let missing_after_a_manual_refresh = terms
+        .read_terms_from_db(TermTaxonomy::Tag, vec![deleted])
+        .expect("read should succeed")
+        .missing;
 
     RestoreServer::db().await;
+    // Within the interval, the deleted tag stays until a manual refresh.
+    assert!(missing_within_the_interval.is_empty());
+    assert_eq!(missing_after_a_manual_refresh, [deleted]);
 }

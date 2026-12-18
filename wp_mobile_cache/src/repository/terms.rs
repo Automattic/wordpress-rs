@@ -184,6 +184,41 @@ impl TermRepository {
         let params_refs: Vec<_> = params.iter().map(|p| p.as_ref()).collect();
         executor.execute(&sql, params_refs.as_slice())
     }
+
+    /// Returns the IDs of the stored terms of `taxonomy` whose parent is one of `parent_ids`,
+    /// leaving out `parent_ids` themselves.
+    pub fn child_ids(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        taxonomy: &TaxonomyType,
+        parent_ids: &[TermId],
+    ) -> Result<Vec<TermId>, SqliteDbError> {
+        let parent_ids = unique_in_order(parent_ids);
+        if parent_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; parent_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT id FROM {} WHERE db_site_id = ? AND taxonomy = ? AND parent IN ({placeholders}) AND id NOT IN ({placeholders}) ORDER BY id",
+            Self::table().table_name(),
+        );
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(site.row_id), Box::new(taxonomy.to_string())];
+        for _ in 0..2 {
+            params.extend(
+                parent_ids
+                    .iter()
+                    .map(|id| Box::new(id.0) as Box<dyn rusqlite::ToSql>),
+            );
+        }
+        let params_refs: Vec<_> = params.iter().map(|p| p.as_ref()).collect();
+        let mut stmt = executor.prepare(&sql)?;
+        let ids = stmt
+            .query_map(params_refs.as_slice(), |row| row.get(0).map(TermId))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
 }
 
 /// Records when each site's stored terms were last refreshed in full.
@@ -544,6 +579,40 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn test_child_ids_lists_direct_children_of_one_site() {
+        let (mut conn, site) = setup_db();
+        let other_site = create_random_test_site(&mut conn);
+        TermRepository
+            .upsert_batch(
+                &mut conn,
+                &site,
+                &[
+                    category(1, "Travel", 0),
+                    category(2, "Europe", 1),
+                    category(3, "France", 2),
+                    category(4, "Spain", 2),
+                    category(5, "Food", 0),
+                ],
+            )
+            .unwrap();
+        TermRepository
+            .upsert_batch(&mut conn, &other_site, &[category(9, "Other", 2)])
+            .unwrap();
+
+        let children = |parents: &[i64]| {
+            TermRepository
+                .child_ids(&conn, &site, &TaxonomyType::Category, &ids(parents))
+                .unwrap()
+        };
+
+        assert_eq!(children(&[2]), ids(&[3, 4]));
+        // Grandchildren aren't listed, nor a parent that is a child of another listed parent.
+        assert_eq!(children(&[1, 2]), ids(&[3, 4]));
+        assert_eq!(children(&[5]), ids(&[]));
+        assert_eq!(children(&[]), ids(&[]));
     }
 
     #[test]

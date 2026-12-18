@@ -276,17 +276,48 @@ impl TermService {
             })
     }
 
-    /// Removes the terms with `ids` from the cache and from every stored post, and marks those
-    /// posts stale so the next sync refetches them. Returns the number of posts marked stale.
+    /// Fetches the terms with `ids`, stores them, and returns the IDs the site no longer has.
+    ///
+    /// IDs missing from the first answer are asked for again on their own before they count as
+    /// gone. A term deleted while the pages of the first answer were fetched shifts later terms
+    /// to earlier pages, so a term that still exists can be missing from it.
+    async fn fetch_and_find_gone(
+        &self,
+        taxonomy: TermTaxonomy,
+        ids: &[TermId],
+    ) -> Result<Vec<TermId>, FetchError> {
+        let returned = self.fetch_and_store(taxonomy, ids).await?;
+        let missing: Vec<TermId> = ids
+            .iter()
+            .copied()
+            .filter(|id| !returned.contains(id))
+            .collect();
+        if missing.is_empty() {
+            return Ok(missing);
+        }
+        let returned = self.fetch_and_store(taxonomy, &missing).await?;
+        Ok(missing
+            .into_iter()
+            .filter(|id| !returned.contains(id))
+            .collect())
+    }
+
+    /// Removes the terms with `ids` from the cache and from every stored post, marks those posts
+    /// stale so the next sync refetches them, and returns their IDs.
     ///
     /// Deleting a term on the site doesn't change the `modified_gmt` of its posts, so without the
-    /// stale mark a sync would never refetch them.
-    fn forget_terms(&self, taxonomy: TermTaxonomy, ids: &[TermId]) -> Result<usize, SqliteDbError> {
+    /// stale mark a sync would never refetch them. The site also gives the deleted categories'
+    /// children a new parent, so those are refetched.
+    async fn forget_terms(
+        &self,
+        taxonomy: TermTaxonomy,
+        ids: &[TermId],
+    ) -> Result<Vec<i64>, SqliteDbError> {
         if ids.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let taxonomy_type = taxonomy.taxonomy_type();
-        let post_ids = self.cache.execute(|conn| {
+        let (post_ids, child_ids) = self.cache.execute(|conn| {
             let tx = conn.transaction()?;
             let post_ids = TermRelationshipRepository.object_ids_using_terms(
                 &tx,
@@ -294,6 +325,7 @@ impl TermService {
                 &taxonomy_type,
                 ids,
             )?;
+            let child_ids = TermRepository.child_ids(&tx, &self.db_site, &taxonomy_type, ids)?;
             TermRelationshipRepository.delete_terms_from_all_objects(
                 &tx,
                 &self.db_site,
@@ -302,7 +334,7 @@ impl TermService {
             )?;
             TermRepository.delete_by_ids(&tx, &self.db_site, &taxonomy_type, ids)?;
             tx.commit()?;
-            Ok::<_, SqliteDbError>(post_ids)
+            Ok::<_, SqliteDbError>((post_ids, child_ids))
         })?;
         if !post_ids.is_empty() {
             EntityStateService::save_batch(
@@ -313,7 +345,18 @@ impl TermService {
                 DbEntityState::Stale,
             );
         }
-        Ok(post_ids.len())
+        // The terms are already forgotten, so a failure here isn't returned: the children keep
+        // their old parent until the next full refresh.
+        if !child_ids.is_empty()
+            && let Err(e) = self.fetch_and_store(taxonomy, &child_ids).await
+        {
+            log::warn!(
+                "Failed to refetch {} child term(s) of a deleted term: {}",
+                child_ids.len(),
+                e
+            );
+        }
+        Ok(post_ids)
     }
 
     /// Stores the categories and tags of the stored posts with `post_ids`.
@@ -365,7 +408,8 @@ impl TermService {
                 })?
             };
             if !ids_to_fetch.is_empty() {
-                self.fetch_and_store(taxonomy, &ids_to_fetch).await?;
+                let gone = self.fetch_and_find_gone(taxonomy, &ids_to_fetch).await?;
+                self.forget_terms(taxonomy, &gone).await?;
             }
         }
         Ok(())
@@ -388,7 +432,8 @@ impl TermService {
 
     /// Fetches the terms with `ids` from the site, stores them, and returns what is now stored.
     ///
-    /// Terms the site doesn't return, such as deleted ones, are listed in `missing`.
+    /// Terms the site no longer has are listed in `missing`, and are removed from the cache and
+    /// from the stored posts that used them, as in [`Self::refresh_stored_terms`].
     pub async fn fetch_terms(
         &self,
         taxonomy: TermTaxonomy,
@@ -396,7 +441,8 @@ impl TermService {
     ) -> Result<TermLookup, FetchError> {
         let mut seen = HashSet::new();
         let unique: Vec<TermId> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
-        self.fetch_and_store(taxonomy, &unique).await?;
+        let gone = self.fetch_and_find_gone(taxonomy, &unique).await?;
+        self.forget_terms(taxonomy, &gone).await?;
         Ok(self.read_terms(taxonomy, &ids)?)
     }
 
@@ -439,21 +485,18 @@ impl TermService {
                 );
                 Ok::<_, SqliteDbError>(ids.into_iter().map(TermId).collect())
             })?;
-            let returned = self.fetch_and_store(taxonomy, &ids).await?;
+            gone.push((taxonomy, self.fetch_and_find_gone(taxonomy, &ids).await?));
             checked_count += ids.len();
-            let missing: Vec<TermId> = ids
-                .into_iter()
-                .filter(|id| !returned.contains(id))
-                .collect();
-            gone.push((taxonomy, missing));
         }
 
         let mut removed_count = 0;
-        let mut stale_post_count = 0;
+        // A post can lose both a category and a tag, and counts once.
+        let mut stale_posts = HashSet::new();
         for (taxonomy, ids) in gone {
-            stale_post_count += self.forget_terms(taxonomy, &ids)?;
+            stale_posts.extend(self.forget_terms(taxonomy, &ids).await?);
             removed_count += ids.len();
         }
+        let stale_post_count = stale_posts.len();
         // The terms are up to date either way, so a failure here only means the next refresh
         // comes sooner.
         if let Err(e) = self.cache.execute(|conn| {
@@ -498,7 +541,8 @@ impl TermService {
     }
 
     /// Deletes a term on the site, then removes it from the cache and from the stored posts that
-    /// used it. Those posts are marked stale, so the next sync refetches them.
+    /// used it. Those posts are marked stale, so the next sync refetches them, and a deleted
+    /// category's stored children are refetched, since the site gives them a new parent.
     pub async fn delete_term(
         &self,
         taxonomy: TermTaxonomy,
@@ -508,7 +552,7 @@ impl TermService {
             .terms()
             .delete(&taxonomy.endpoint_type(), &term_id)
             .await?;
-        self.forget_terms(taxonomy, &[term_id])?;
+        self.forget_terms(taxonomy, &[term_id]).await?;
         Ok(())
     }
 }
@@ -550,6 +594,10 @@ mod tests {
     /// and creates, updates and deletes terms in `terms`.
     struct FakeSite {
         terms: Vec<(TermTaxonomy, i64, String)>,
+        /// Category parents by category ID. A category not listed is top-level.
+        parents: std::collections::HashMap<i64, i64>,
+        /// IDs left out of the next `include` answer only, as a page shifted by a deletion would.
+        skip_once: Vec<i64>,
         page_size: usize,
         offline: bool,
         requests: Vec<String>,
@@ -557,7 +605,7 @@ mod tests {
 
     struct FakeSiteExecutor(Arc<Mutex<FakeSite>>);
 
-    fn term_json(taxonomy: TermTaxonomy, id: i64, name: &str) -> serde_json::Value {
+    fn term_json(taxonomy: TermTaxonomy, id: i64, name: &str, parent: i64) -> serde_json::Value {
         let mut term = serde_json::json!({
             "id": id,
             "count": 1,
@@ -569,7 +617,7 @@ mod tests {
             "meta": [],
         });
         if taxonomy == TermTaxonomy::Category {
-            term["parent"] = serde_json::json!(0);
+            term["parent"] = serde_json::json!(parent);
         }
         term
     }
@@ -609,7 +657,7 @@ mod tests {
                 (RequestMethod::POST, None) => {
                     let id = self.terms.iter().map(|(_, id, _)| *id).max().unwrap_or(0) + 1;
                     let name = body_name();
-                    let term = term_json(taxonomy, id, &name);
+                    let term = term_json(taxonomy, id, &name, 0);
                     self.terms.push((taxonomy, id, name));
                     return Ok((serde_json::to_vec(&term).unwrap(), 1));
                 }
@@ -621,7 +669,7 @@ mod tests {
                         .find(|(t, i, _)| *t == taxonomy && *i == id)
                         .unwrap();
                     stored.2 = name.clone();
-                    let term = term_json(taxonomy, id, &name);
+                    let term = term_json(taxonomy, id, &name, self.parent(taxonomy, id));
                     return Ok((serde_json::to_vec(&term).unwrap(), 1));
                 }
                 (RequestMethod::DELETE, Some(id)) => {
@@ -631,9 +679,19 @@ mod tests {
                         .position(|(t, i, _)| *t == taxonomy && *i == id)
                         .unwrap();
                     let (_, _, name) = self.terms.remove(index);
+                    let parent = self.parent(taxonomy, id);
+                    // WordPress moves a deleted category's children to its parent.
+                    if taxonomy == TermTaxonomy::Category {
+                        self.parents.remove(&id);
+                        for child_parent in self.parents.values_mut() {
+                            if *child_parent == id {
+                                *child_parent = parent;
+                            }
+                        }
+                    }
                     let response = serde_json::json!({
                         "deleted": true,
-                        "previous": term_json(taxonomy, id, &name),
+                        "previous": term_json(taxonomy, id, &name, parent),
                     });
                     return Ok((serde_json::to_vec(&response).unwrap(), 1));
                 }
@@ -654,19 +712,27 @@ mod tests {
                 .find(|(key, _)| key == "page")
                 .map(|(_, value)| value.parse().unwrap())
                 .unwrap_or(1);
+            let skip = std::mem::take(&mut self.skip_once);
             let matching: Vec<_> = self
                 .terms
                 .iter()
-                .filter(|(t, id, _)| *t == taxonomy && include.contains(id))
+                .filter(|(t, id, _)| *t == taxonomy && include.contains(id) && !skip.contains(id))
                 .collect();
             let total_pages = matching.len().div_ceil(self.page_size).max(1);
             let body: Vec<serde_json::Value> = matching
                 .iter()
                 .skip((page - 1) * self.page_size)
                 .take(self.page_size)
-                .map(|(t, id, name)| term_json(*t, *id, name))
+                .map(|(t, id, name)| term_json(*t, *id, name, self.parent(*t, *id)))
                 .collect();
             Ok((serde_json::to_vec(&body).unwrap(), total_pages as u32))
+        }
+
+        fn parent(&self, taxonomy: TermTaxonomy, id: i64) -> i64 {
+            match taxonomy {
+                TermTaxonomy::Category => self.parents.get(&id).copied().unwrap_or(0),
+                TermTaxonomy::Tag => 0,
+            }
         }
     }
 
@@ -729,6 +795,8 @@ mod tests {
                     .into_iter()
                     .map(|(taxonomy, id, name)| (taxonomy, id, name.to_string()))
                     .collect(),
+                parents: Default::default(),
+                skip_once: Vec::new(),
                 page_size,
                 offline: false,
                 requests: Vec::new(),
@@ -904,6 +972,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_fetch_terms_forgets_a_stored_term_deleted_on_the_site() {
+        let ctx = Context::new(
+            vec![(TermTaxonomy::Tag, 1, "One"), (TermTaxonomy::Tag, 2, "Two")],
+            100,
+        );
+        ctx.service
+            .fetch_terms(TermTaxonomy::Tag, vec![TermId(1), TermId(2)])
+            .await
+            .unwrap();
+        // Tag 2 is deleted on the site, for example from the web.
+        ctx.site.lock().unwrap().terms.retain(|(_, id, _)| *id != 2);
+
+        let lookup = ctx
+            .service
+            .fetch_terms(TermTaxonomy::Tag, vec![TermId(1), TermId(2)])
+            .await
+            .unwrap();
+
+        let names: Vec<_> = lookup.terms.iter().map(|term| term.name.as_str()).collect();
+        assert_eq!(names, ["One"]);
+        assert_eq!(lookup.missing, [TermId(2)]);
+    }
+
+    #[tokio::test]
+    async fn test_a_post_that_lost_a_category_and_a_tag_counts_once_as_stale() {
+        let ctx = Context::new(
+            vec![
+                (TermTaxonomy::Tag, 1, "One"),
+                (TermTaxonomy::Category, 2, "Two"),
+            ],
+            100,
+        );
+        ctx.link_post(10, TermTaxonomy::Tag, &[1]);
+        ctx.link_post(10, TermTaxonomy::Category, &[2]);
+        ctx.service.store_terms_for_posts(&[10], false).await;
+        // Both of post 10's terms are deleted on the site.
+        ctx.site.lock().unwrap().terms.clear();
+
+        let result = ctx.service.refresh_stored_terms().await.unwrap();
+
+        assert_eq!(result.removed_count, 2);
+        assert_eq!(
+            result.stale_post_count, 1,
+            "only post 10 used a removed term"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_term_missing_from_one_answer_is_kept_when_asked_again() {
+        let ctx = Context::new(
+            vec![(TermTaxonomy::Tag, 1, "One"), (TermTaxonomy::Tag, 2, "Two")],
+            100,
+        );
+        ctx.link_post(10, TermTaxonomy::Tag, &[1, 2]);
+        ctx.service.store_terms_for_posts(&[10], false).await;
+        ctx.take_requests();
+        // Tag 2 still exists, but the first answer leaves it out.
+        ctx.site.lock().unwrap().skip_once = vec![2];
+
+        let result = ctx.service.refresh_stored_terms().await.unwrap();
+
+        assert_eq!(result.removed_count, 0);
+        assert_eq!(ctx.names(TermTaxonomy::Tag, &[1, 2]).1, Vec::<i64>::new());
+        assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Tag), [1, 2]);
+        assert_eq!(ctx.post_state(10), None);
+        let requests = ctx.take_requests();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests[1].ends_with("include=2"), "{requests:?}");
+    }
+
+    #[tokio::test]
+    async fn test_a_post_list_refresh_forgets_a_deleted_tag_of_a_post_on_the_page() {
+        let ctx = Context::new(
+            vec![(TermTaxonomy::Tag, 1, "One"), (TermTaxonomy::Tag, 2, "Two")],
+            100,
+        );
+        ctx.link_post(10, TermTaxonomy::Tag, &[1, 2]);
+        ctx.service.store_terms_for_posts(&[10], false).await;
+        ctx.site.lock().unwrap().terms.retain(|(_, id, _)| *id != 2);
+
+        ctx.service.store_terms_for_posts(&[10], true).await;
+
+        assert_eq!(ctx.names(TermTaxonomy::Tag, &[2]).1, [2]);
+        assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Tag), [1]);
+        assert_eq!(ctx.post_state(10), Some(DbEntityState::Stale));
+    }
+
+    #[tokio::test]
+    async fn test_deleting_a_category_refetches_its_stored_children() {
+        let ctx = Context::new(
+            vec![
+                (TermTaxonomy::Category, 1, "Travel"),
+                (TermTaxonomy::Category, 2, "Europe"),
+                (TermTaxonomy::Category, 3, "France"),
+            ],
+            100,
+        );
+        ctx.site.lock().unwrap().parents = [(2, 1), (3, 2)].into_iter().collect();
+        ctx.service
+            .fetch_terms(
+                TermTaxonomy::Category,
+                vec![TermId(1), TermId(2), TermId(3)],
+            )
+            .await
+            .unwrap();
+
+        ctx.service
+            .delete_term(TermTaxonomy::Category, TermId(2))
+            .await
+            .unwrap();
+
+        let lookup = ctx
+            .service
+            .read_terms_from_db(TermTaxonomy::Category, vec![TermId(3)])
+            .unwrap();
+        assert_eq!(lookup.terms[0].parent, Some(TermId(1)));
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_child_refetch_still_deletes_the_category() {
+        let ctx = Context::new(
+            vec![
+                (TermTaxonomy::Category, 1, "Europe"),
+                (TermTaxonomy::Category, 2, "France"),
+            ],
+            100,
+        );
+        ctx.site.lock().unwrap().parents = [(2, 1)].into_iter().collect();
+        ctx.service
+            .fetch_terms(TermTaxonomy::Category, vec![TermId(1), TermId(2)])
+            .await
+            .unwrap();
+        // The site deletes category 1 and then can't be reached for the child refetch.
+        ctx.site.lock().unwrap().terms.retain(|(_, id, _)| *id != 1);
+        ctx.site.lock().unwrap().offline = true;
+        let forgotten = ctx
+            .service
+            .forget_terms(TermTaxonomy::Category, &[TermId(1)])
+            .await;
+
+        assert!(forgotten.is_ok(), "{forgotten:?}");
+        assert_eq!(ctx.names(TermTaxonomy::Category, &[1, 2]).1, [1]);
+    }
+
+    #[tokio::test]
     async fn test_fetch_terms_returns_the_error_when_the_site_cannot_be_reached() {
         let ctx = Context::new(vec![(TermTaxonomy::Tag, 1, "One")], 100);
         ctx.site.lock().unwrap().offline = true;
@@ -948,7 +1161,8 @@ mod tests {
                 stale_post_count: 1,
             }
         );
-        assert_eq!(ctx.take_requests().len(), 2, "one request per taxonomy");
+        // One request per taxonomy, and one more to check that tag 2 is really gone.
+        assert_eq!(ctx.take_requests().len(), 3);
         assert_eq!(
             ctx.names(TermTaxonomy::Tag, &[1, 2]),
             (vec!["Uno".into()], vec![2])
@@ -1175,10 +1389,11 @@ mod tests {
         ctx.service.store_terms_for_post_list(&[10], true).await;
         ctx.service.store_terms_for_post_list(&[10], true).await;
 
-        // Two full refreshes. Only tags are stored, so each is one request, and the page's
-        // names are all stored by then, so nothing else is fetched.
+        // Two full refreshes. Only tags are stored, so the first is one request plus one to check
+        // that tag 2 is really gone. The second is one request, and the page's names are all
+        // stored by then, so nothing else is fetched.
         let requests = ctx.take_requests();
-        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(requests.len(), 3, "{requests:?}");
         assert!(!tag_2_is_stored(&ctx));
     }
 
