@@ -1,16 +1,27 @@
-use crate::collection::FetchError;
-use std::{collections::HashSet, sync::Arc};
+use crate::{
+    collection::FetchError, service::entity_state_service::EntityStateService, sync::DbEntityState,
+};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 use wp_api::{
     api_client::WpApiClient,
     html_entities::decode_html_entities,
     request::endpoint::terms_endpoint::TermEndpointType,
     taxonomies::TaxonomyType,
-    terms::{TermId, TermListParams},
+    terms::{
+        AnyTermWithEditContext, AnyTermWithViewContext, TermCreateParams, TermId, TermListParams,
+        TermUpdateParams,
+    },
 };
 use wp_mobile_cache::{
     SqliteDbError, WpApiCache,
     db_types::{db_site::DbSite, terms::DbTerm},
-    repository::{term_relationships::TermRelationshipRepository, terms::TermRepository},
+    repository::{
+        entity_state::EntityType, term_relationships::TermRelationshipRepository,
+        terms::TermRepository,
+    },
 };
 
 /// The most IDs the terms endpoint returns in one page.
@@ -92,6 +103,19 @@ pub struct PostTerms {
     pub tags: TermLookup,
 }
 
+/// The outcome of [`TermService::refresh_stored_terms`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TermRefreshResult {
+    /// The number of categories and tags fetched from the site.
+    pub checked_count: u64,
+    /// The number of categories and tags the site no longer has, which were removed from the
+    /// cache and from the stored posts that used them.
+    pub removed_count: u64,
+    /// The number of stored posts that used a removed term. They are marked stale, so the next
+    /// sync refetches them.
+    pub stale_post_count: u64,
+}
+
 /// Fetches and stores a site's categories and tags, so their names can be read offline.
 ///
 /// Post sync fills the store for every post it saves, so apps don't need to call
@@ -129,15 +153,17 @@ impl TermService {
         })
     }
 
-    /// Fetches the terms with `ids` from the site and stores them.
+    /// Fetches the terms with `ids` from the site, stores them, and returns the IDs the site
+    /// returned.
     ///
     /// IDs the site doesn't return, such as deleted terms, are left out without an error.
     async fn fetch_and_store(
         &self,
         taxonomy: TermTaxonomy,
         ids: &[TermId],
-    ) -> Result<(), FetchError> {
+    ) -> Result<HashSet<TermId>, FetchError> {
         let endpoint_type = taxonomy.endpoint_type();
+        let mut returned = HashSet::new();
         for chunk in ids.chunks(MAX_TERMS_PER_REQUEST) {
             // `include` doesn't raise the page size, and a server may return smaller pages than
             // asked for, so follow pagination or terms past the first page are dropped.
@@ -155,10 +181,68 @@ impl TermService {
                 self.cache.execute(|conn| {
                     TermRepository.upsert_batch(conn, &self.db_site, &response.data)
                 })?;
+                returned.extend(response.data.iter().map(|term| term.id));
                 params = response.next_page_params;
             }
         }
-        Ok(())
+        Ok(returned)
+    }
+
+    /// Stores one term the site returned after a write.
+    fn store_edited_term(&self, term: AnyTermWithEditContext) -> Result<StoredTerm, FetchError> {
+        let term = view_from_edit(term);
+        let (id, taxonomy) = (term.id, term.taxonomy.clone());
+        let stored = self.cache.execute(|conn| {
+            TermRepository.upsert_batch(conn, &self.db_site, std::slice::from_ref(&term))?;
+            TermRepository.select_by_ids(conn, &self.db_site, &taxonomy, &[id])
+        })?;
+        stored
+            .into_iter()
+            .next()
+            .map(StoredTerm::from)
+            .ok_or_else(|| FetchError::Database {
+                err_message: format!("Term {} was not found in the cache after saving it.", id.0),
+            })
+    }
+
+    /// Removes the terms with `ids` from the cache and from every stored post, and marks those
+    /// posts stale so the next sync refetches them. Returns the number of posts marked stale.
+    ///
+    /// Deleting a term on the site doesn't change the `modified_gmt` of its posts, so without the
+    /// stale mark a sync would never refetch them.
+    fn forget_terms(&self, taxonomy: TermTaxonomy, ids: &[TermId]) -> Result<usize, SqliteDbError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let taxonomy_type = taxonomy.taxonomy_type();
+        let post_ids = self.cache.execute(|conn| {
+            let tx = conn.transaction()?;
+            let post_ids = TermRelationshipRepository.object_ids_using_terms(
+                &tx,
+                &self.db_site,
+                &taxonomy_type,
+                ids,
+            )?;
+            TermRelationshipRepository.delete_terms_from_all_objects(
+                &tx,
+                &self.db_site,
+                &taxonomy_type,
+                ids,
+            )?;
+            TermRepository.delete_by_ids(&tx, &self.db_site, &taxonomy_type, ids)?;
+            tx.commit()?;
+            Ok::<_, SqliteDbError>(post_ids)
+        })?;
+        if !post_ids.is_empty() {
+            EntityStateService::save_batch(
+                &self.cache,
+                &self.db_site,
+                EntityType::PostsEditContext,
+                &post_ids,
+                DbEntityState::Stale,
+            );
+        }
+        Ok(post_ids.len())
     }
 
     /// Stores the categories and tags of the stored posts with `post_ids`.
@@ -244,6 +328,111 @@ impl TermService {
         self.fetch_and_store(taxonomy, &unique).await?;
         Ok(self.read_terms(taxonomy, &ids)?)
     }
+
+    /// Refetches every stored category and tag, and every one a stored post uses, so renamed
+    /// terms show their new names and deleted ones are removed.
+    ///
+    /// A term the site no longer returns is removed from the cache and from the stored posts that
+    /// used it, and those posts are marked stale so the next sync refetches them. Nothing is
+    /// removed unless every request succeeds. This makes one request per 100 terms, and nothing
+    /// calls it automatically.
+    pub async fn refresh_stored_terms(&self) -> Result<TermRefreshResult, FetchError> {
+        let mut checked_count = 0;
+        let mut gone = Vec::new();
+        for taxonomy in TermTaxonomy::ALL {
+            let taxonomy_type = taxonomy.taxonomy_type();
+            let ids: Vec<TermId> = self.cache.execute(|conn| {
+                let mut ids: BTreeSet<i64> = TermRepository
+                    .stored_ids(conn, &self.db_site, &taxonomy_type)?
+                    .into_iter()
+                    .map(|id| id.0)
+                    .collect();
+                ids.extend(
+                    TermRelationshipRepository
+                        .term_ids_in_use(conn, &self.db_site, &taxonomy_type)?
+                        .into_iter()
+                        .map(|id| id.0),
+                );
+                Ok::<_, SqliteDbError>(ids.into_iter().map(TermId).collect())
+            })?;
+            let returned = self.fetch_and_store(taxonomy, &ids).await?;
+            checked_count += ids.len();
+            let missing: Vec<TermId> = ids
+                .into_iter()
+                .filter(|id| !returned.contains(id))
+                .collect();
+            gone.push((taxonomy, missing));
+        }
+
+        let mut removed_count = 0;
+        let mut stale_post_count = 0;
+        for (taxonomy, ids) in gone {
+            stale_post_count += self.forget_terms(taxonomy, &ids)?;
+            removed_count += ids.len();
+        }
+        Ok(TermRefreshResult {
+            checked_count: checked_count as u64,
+            removed_count: removed_count as u64,
+            stale_post_count: stale_post_count as u64,
+        })
+    }
+
+    /// Creates a term on the site, stores it, and returns it.
+    pub async fn create_term(
+        &self,
+        taxonomy: TermTaxonomy,
+        params: TermCreateParams,
+    ) -> Result<StoredTerm, FetchError> {
+        let response = self
+            .api_client
+            .terms()
+            .create(&taxonomy.endpoint_type(), &params)
+            .await?;
+        self.store_edited_term(response.data)
+    }
+
+    /// Updates a term on the site, stores the new values, and returns them.
+    pub async fn update_term(
+        &self,
+        taxonomy: TermTaxonomy,
+        term_id: TermId,
+        params: TermUpdateParams,
+    ) -> Result<StoredTerm, FetchError> {
+        let response = self
+            .api_client
+            .terms()
+            .update(&taxonomy.endpoint_type(), &term_id, &params)
+            .await?;
+        self.store_edited_term(response.data)
+    }
+
+    /// Deletes a term on the site, then removes it from the cache and from the stored posts that
+    /// used it. Those posts are marked stale, so the next sync refetches them.
+    pub async fn delete_term(
+        &self,
+        taxonomy: TermTaxonomy,
+        term_id: TermId,
+    ) -> Result<(), FetchError> {
+        self.api_client
+            .terms()
+            .delete(&taxonomy.endpoint_type(), &term_id)
+            .await?;
+        self.forget_terms(taxonomy, &[term_id])?;
+        Ok(())
+    }
+}
+
+fn view_from_edit(term: AnyTermWithEditContext) -> AnyTermWithViewContext {
+    AnyTermWithViewContext {
+        id: term.id,
+        count: term.count,
+        description: term.description,
+        link: term.link,
+        name: term.name,
+        slug: term.slug,
+        taxonomy: term.taxonomy,
+        parent: term.parent,
+    }
 }
 
 #[cfg(test)]
@@ -260,9 +449,10 @@ mod tests {
         repository::sites::SiteRepository,
     };
 
-    /// A terms endpoint that answers `include` queries from `terms`, `page_size` terms a page.
+    /// A terms endpoint that answers `include` queries from `terms`, `page_size` terms a page,
+    /// and creates, updates and deletes terms in `terms`.
     struct FakeSite {
-        terms: Vec<(TermTaxonomy, i64, &'static str)>,
+        terms: Vec<(TermTaxonomy, i64, String)>,
         page_size: usize,
         offline: bool,
         requests: Vec<String>,
@@ -270,19 +460,88 @@ mod tests {
 
     struct FakeSiteExecutor(Arc<Mutex<FakeSite>>);
 
+    fn term_json(taxonomy: TermTaxonomy, id: i64, name: &str) -> serde_json::Value {
+        let mut term = serde_json::json!({
+            "id": id,
+            "count": 1,
+            "description": "",
+            "link": format!("https://test.local/term/{id}"),
+            "name": name,
+            "slug": format!("term-{id}"),
+            "taxonomy": taxonomy.taxonomy_type().to_string(),
+            "meta": [],
+        });
+        if taxonomy == TermTaxonomy::Category {
+            term["parent"] = serde_json::json!(0);
+        }
+        term
+    }
+
     impl FakeSite {
-        fn answer(&mut self, url: &str) -> Result<(Vec<u8>, u32), String> {
-            self.requests.push(url.to_string());
+        fn answer(
+            &mut self,
+            method: RequestMethod,
+            url: &str,
+            body: Option<String>,
+        ) -> Result<(Vec<u8>, u32), String> {
+            self.requests.push(format!("{method:?} {url}"));
             if self.offline {
                 return Err("The Internet connection appears to be offline.".to_string());
             }
             let url = url::Url::parse(url).unwrap();
-            let taxonomy = if url.path().ends_with("/categories") {
+            let segments: Vec<_> = url.path_segments().unwrap().collect();
+            let (collection, term_id) = match segments.as_slice() {
+                [.., collection @ ("tags" | "categories")] => (*collection, None),
+                [.., collection @ ("tags" | "categories"), id] => {
+                    (*collection, Some(id.parse::<i64>().unwrap()))
+                }
+                _ => panic!("unexpected request: {url}"),
+            };
+            let taxonomy = if collection == "categories" {
                 TermTaxonomy::Category
             } else {
-                assert!(url.path().ends_with("/tags"), "unexpected request: {url}");
                 TermTaxonomy::Tag
             };
+            let body_name = || -> String {
+                let body: serde_json::Value =
+                    serde_json::from_str(body.as_deref().unwrap()).unwrap();
+                body["name"].as_str().unwrap().to_string()
+            };
+            match (method.clone(), term_id) {
+                (RequestMethod::GET, None) => {}
+                (RequestMethod::POST, None) => {
+                    let id = self.terms.iter().map(|(_, id, _)| *id).max().unwrap_or(0) + 1;
+                    let name = body_name();
+                    let term = term_json(taxonomy, id, &name);
+                    self.terms.push((taxonomy, id, name));
+                    return Ok((serde_json::to_vec(&term).unwrap(), 1));
+                }
+                (RequestMethod::POST, Some(id)) => {
+                    let name = body_name();
+                    let stored = self
+                        .terms
+                        .iter_mut()
+                        .find(|(t, i, _)| *t == taxonomy && *i == id)
+                        .unwrap();
+                    stored.2 = name.clone();
+                    let term = term_json(taxonomy, id, &name);
+                    return Ok((serde_json::to_vec(&term).unwrap(), 1));
+                }
+                (RequestMethod::DELETE, Some(id)) => {
+                    let index = self
+                        .terms
+                        .iter()
+                        .position(|(t, i, _)| *t == taxonomy && *i == id)
+                        .unwrap();
+                    let (_, _, name) = self.terms.remove(index);
+                    let response = serde_json::json!({
+                        "deleted": true,
+                        "previous": term_json(taxonomy, id, &name),
+                    });
+                    return Ok((serde_json::to_vec(&response).unwrap(), 1));
+                }
+                _ => panic!("unexpected request: {method:?} {url}"),
+            }
             let include: Vec<i64> = url
                 .query_pairs()
                 .filter(|(key, _)| key.starts_with("include"))
@@ -308,22 +567,7 @@ mod tests {
                 .iter()
                 .skip((page - 1) * self.page_size)
                 .take(self.page_size)
-                .map(|(t, id, name)| {
-                    let mut term = serde_json::json!({
-                        "id": id,
-                        "count": 1,
-                        "description": "",
-                        "link": format!("https://test.local/term/{id}"),
-                        "name": name,
-                        "slug": format!("term-{id}"),
-                        "taxonomy": t.taxonomy_type().to_string(),
-                        "meta": [],
-                    });
-                    if *t == TermTaxonomy::Category {
-                        term["parent"] = serde_json::json!(0);
-                    }
-                    term
-                })
+                .map(|(t, id, name)| term_json(*t, *id, name))
                 .collect();
             Ok((serde_json::to_vec(&body).unwrap(), total_pages as u32))
         }
@@ -335,7 +579,11 @@ mod tests {
             &self,
             request: Arc<WpNetworkRequest>,
         ) -> Result<WpNetworkResponse, RequestExecutionError> {
-            let answer = self.0.lock().unwrap().answer(&request.url().0);
+            let answer = self.0.lock().unwrap().answer(
+                request.method(),
+                &request.url().0,
+                request.body_as_string(),
+            );
             match answer {
                 Ok((body, total_pages)) => {
                     let mut headers = http::HeaderMap::new();
@@ -380,7 +628,10 @@ mod tests {
     impl Context {
         fn new(terms: Vec<(TermTaxonomy, i64, &'static str)>, page_size: usize) -> Self {
             let site = Arc::new(Mutex::new(FakeSite {
-                terms,
+                terms: terms
+                    .into_iter()
+                    .map(|(taxonomy, id, name)| (taxonomy, id, name.to_string()))
+                    .collect(),
                 page_size,
                 offline: false,
                 requests: Vec::new(),
@@ -445,6 +696,37 @@ mod tests {
             )
         }
 
+        fn post_state(&self, post_id: i64) -> Option<DbEntityState> {
+            self.service
+                .cache
+                .execute(|conn| {
+                    wp_mobile_cache::repository::entity_state::EntityStateRepository::get_state(
+                        conn,
+                        post_id,
+                        &self.service.db_site,
+                        EntityType::PostsEditContext,
+                    )
+                })
+                .unwrap()
+        }
+
+        fn post_term_ids(&self, post_id: i64, taxonomy: TermTaxonomy) -> Vec<i64> {
+            self.service
+                .cache
+                .execute(|conn| {
+                    TermRelationshipRepository.get_terms_for_object(
+                        conn,
+                        &self.service.db_site,
+                        post_id,
+                        &taxonomy.taxonomy_type(),
+                    )
+                })
+                .unwrap()
+                .into_iter()
+                .map(|id| id.0)
+                .collect()
+        }
+
         fn take_requests(&self) -> Vec<String> {
             std::mem::take(&mut self.site.lock().unwrap().requests)
         }
@@ -483,7 +765,7 @@ mod tests {
         ctx.service.store_terms_for_posts(&[1], false).await;
         assert!(ctx.take_requests().is_empty(), "every name is stored");
 
-        ctx.site.lock().unwrap().terms[0].2 = "Uno";
+        ctx.site.lock().unwrap().terms[0].2 = "Uno".to_string();
         ctx.service.store_terms_for_posts(&[1], true).await;
         assert_eq!(ctx.take_requests().len(), 2);
         assert_eq!(ctx.names(TermTaxonomy::Tag, &[1]).0, ["Uno"]);
@@ -535,5 +817,162 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(FetchError::Api(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn test_refresh_stored_terms_removes_deleted_terms_and_marks_their_posts_stale() {
+        let ctx = Context::new(
+            vec![
+                (TermTaxonomy::Tag, 1, "One"),
+                (TermTaxonomy::Tag, 2, "Two"),
+                (TermTaxonomy::Category, 3, "Three"),
+            ],
+            100,
+        );
+        ctx.link_post(10, TermTaxonomy::Tag, &[1, 2]);
+        ctx.link_post(11, TermTaxonomy::Tag, &[1]);
+        ctx.link_post(11, TermTaxonomy::Category, &[3]);
+        ctx.service.store_terms_for_posts(&[10, 11], false).await;
+        ctx.take_requests();
+
+        // Tag 2 is deleted and tag 1 renamed on the site, which changes neither post.
+        {
+            let mut site = ctx.site.lock().unwrap();
+            site.terms.retain(|(_, id, _)| *id != 2);
+            site.terms[0].2 = "Uno".to_string();
+        }
+        let result = ctx.service.refresh_stored_terms().await.unwrap();
+
+        assert_eq!(
+            result,
+            TermRefreshResult {
+                checked_count: 3,
+                removed_count: 1,
+                stale_post_count: 1,
+            }
+        );
+        assert_eq!(ctx.take_requests().len(), 2, "one request per taxonomy");
+        assert_eq!(
+            ctx.names(TermTaxonomy::Tag, &[1, 2]),
+            (vec!["Uno".into()], vec![2])
+        );
+        assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Tag), [1]);
+        assert_eq!(ctx.post_state(10), Some(DbEntityState::Stale));
+        assert_eq!(ctx.post_state(11), None);
+    }
+
+    #[tokio::test]
+    async fn test_refresh_stored_terms_also_checks_terms_no_stored_post_uses() {
+        let ctx = Context::new(vec![(TermTaxonomy::Tag, 1, "One")], 100);
+        ctx.service
+            .fetch_terms(TermTaxonomy::Tag, vec![TermId(1)])
+            .await
+            .unwrap();
+        ctx.site.lock().unwrap().terms.clear();
+
+        let result = ctx.service.refresh_stored_terms().await.unwrap();
+
+        assert_eq!(result.removed_count, 1);
+        assert_eq!(result.stale_post_count, 0);
+        assert_eq!(ctx.names(TermTaxonomy::Tag, &[1]), (vec![], vec![1]));
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_refresh_removes_nothing() {
+        let ctx = Context::new(vec![(TermTaxonomy::Tag, 1, "One")], 100);
+        ctx.link_post(10, TermTaxonomy::Tag, &[1]);
+        ctx.service.store_terms_for_posts(&[10], false).await;
+        {
+            let mut site = ctx.site.lock().unwrap();
+            site.terms.clear();
+            site.offline = true;
+        }
+
+        let result = ctx.service.refresh_stored_terms().await;
+
+        assert!(matches!(result, Err(FetchError::Api(_))), "{result:?}");
+        assert_eq!(ctx.names(TermTaxonomy::Tag, &[1]).0, ["One"]);
+        assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Tag), [1]);
+        assert_eq!(ctx.post_state(10), None);
+    }
+
+    #[tokio::test]
+    async fn test_creating_and_updating_a_term_stores_it() {
+        let ctx = Context::new(vec![], 100);
+
+        let created = ctx
+            .service
+            .create_term(
+                TermTaxonomy::Tag,
+                TermCreateParams {
+                    name: "Tom &amp; Jerry".to_string(),
+                    description: None,
+                    slug: None,
+                    parent: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.display_name, "Tom & Jerry");
+        assert_eq!(
+            ctx.names(TermTaxonomy::Tag, &[created.id.0]).0,
+            ["Tom &amp; Jerry"]
+        );
+
+        let updated = ctx
+            .service
+            .update_term(
+                TermTaxonomy::Tag,
+                created.id,
+                TermUpdateParams {
+                    name: Some("Jerry".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.name, "Jerry");
+        assert_eq!(ctx.names(TermTaxonomy::Tag, &[created.id.0]).0, ["Jerry"]);
+    }
+
+    #[tokio::test]
+    async fn test_deleting_a_term_removes_it_from_the_cache_and_its_posts() {
+        let ctx = Context::new(
+            vec![
+                (TermTaxonomy::Category, 1, "One"),
+                (TermTaxonomy::Category, 2, "Two"),
+            ],
+            100,
+        );
+        ctx.link_post(10, TermTaxonomy::Category, &[1, 2]);
+        ctx.link_post(11, TermTaxonomy::Category, &[2]);
+        ctx.service.store_terms_for_posts(&[10, 11], false).await;
+
+        ctx.service
+            .delete_term(TermTaxonomy::Category, TermId(1))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            ctx.names(TermTaxonomy::Category, &[1, 2]),
+            (vec!["Two".into()], vec![1])
+        );
+        assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Category), [2]);
+        assert_eq!(ctx.post_state(10), Some(DbEntityState::Stale));
+        assert_eq!(ctx.post_state(11), None);
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_delete_keeps_the_term() {
+        let ctx = Context::new(vec![(TermTaxonomy::Tag, 1, "One")], 100);
+        ctx.link_post(10, TermTaxonomy::Tag, &[1]);
+        ctx.service.store_terms_for_posts(&[10], false).await;
+        ctx.site.lock().unwrap().offline = true;
+
+        let result = ctx.service.delete_term(TermTaxonomy::Tag, TermId(1)).await;
+
+        assert!(matches!(result, Err(FetchError::Api(_))), "{result:?}");
+        assert_eq!(ctx.names(TermTaxonomy::Tag, &[1]).0, ["One"]);
+        assert_eq!(ctx.post_term_ids(10, TermTaxonomy::Tag), [1]);
     }
 }

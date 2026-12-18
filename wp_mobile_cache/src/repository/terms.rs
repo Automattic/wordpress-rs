@@ -136,6 +136,54 @@ impl TermRepository {
             .filter(|id| !found.contains(id))
             .collect())
     }
+
+    /// Returns the IDs of every stored term of `taxonomy` for `site`, in ascending order.
+    pub fn stored_ids(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        taxonomy: &TaxonomyType,
+    ) -> Result<Vec<TermId>, SqliteDbError> {
+        let sql = format!(
+            "SELECT id FROM {} WHERE db_site_id = ? AND taxonomy = ? ORDER BY id",
+            Self::table().table_name()
+        );
+        let mut stmt = executor.prepare(&sql)?;
+        let ids = stmt
+            .query_map(
+                rusqlite::params![site.row_id, taxonomy.to_string()],
+                |row| row.get(0).map(TermId),
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Deletes the stored terms of `taxonomy` with `ids`, and returns how many rows were deleted.
+    pub fn delete_by_ids(
+        &self,
+        executor: &impl QueryExecutor,
+        site: &DbSite,
+        taxonomy: &TaxonomyType,
+        ids: &[TermId],
+    ) -> Result<usize, SqliteDbError> {
+        let ids = unique_in_order(ids);
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let sql = format!(
+            "DELETE FROM {} WHERE db_site_id = ? AND taxonomy = ? AND id IN ({})",
+            Self::table().table_name(),
+            vec!["?"; ids.len()].join(", ")
+        );
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(site.row_id), Box::new(taxonomy.to_string())];
+        params.extend(
+            ids.iter()
+                .map(|id| Box::new(id.0) as Box<dyn rusqlite::ToSql>),
+        );
+        let params_refs: Vec<_> = params.iter().map(|p| p.as_ref()).collect();
+        executor.execute(&sql, params_refs.as_slice())
+    }
 }
 
 fn unique_in_order(ids: &[TermId]) -> Vec<TermId> {
@@ -386,6 +434,75 @@ mod tests {
             .select_by_ids(&conn, &site, &TaxonomyType::PostTag, &ids(&[1]))
             .unwrap();
         assert_eq!(renamed[0].name, "Uno");
+    }
+
+    #[test]
+    fn test_stored_ids_lists_one_taxonomy_of_one_site() {
+        let (mut conn, site) = setup_db();
+        let other_site = create_random_test_site(&mut conn);
+        TermRepository
+            .upsert_batch(
+                &mut conn,
+                &site,
+                &[tag(5, "Five"), tag(1, "One"), category(2, "Two", 0)],
+            )
+            .unwrap();
+        TermRepository
+            .upsert_batch(&mut conn, &other_site, &[tag(3, "Three")])
+            .unwrap();
+
+        let stored = TermRepository
+            .stored_ids(&conn, &site, &TaxonomyType::PostTag)
+            .unwrap();
+
+        assert_eq!(stored, ids(&[1, 5]));
+    }
+
+    #[test]
+    fn test_delete_by_ids_deletes_only_the_given_terms() {
+        let (mut conn, site) = setup_db();
+        let other_site = create_random_test_site(&mut conn);
+        TermRepository
+            .upsert_batch(
+                &mut conn,
+                &site,
+                &[tag(1, "One"), tag(2, "Two"), category(1, "Cat", 0)],
+            )
+            .unwrap();
+        TermRepository
+            .upsert_batch(&mut conn, &other_site, &[tag(1, "Other one")])
+            .unwrap();
+
+        let deleted = TermRepository
+            .delete_by_ids(&conn, &site, &TaxonomyType::PostTag, &ids(&[1, 9, 1]))
+            .unwrap();
+
+        assert_eq!(deleted, 1);
+        assert_eq!(
+            TermRepository
+                .stored_ids(&conn, &site, &TaxonomyType::PostTag)
+                .unwrap(),
+            ids(&[2])
+        );
+        // The category with the same ID and the other site's tag are kept.
+        assert_eq!(
+            TermRepository
+                .stored_ids(&conn, &site, &TaxonomyType::Category)
+                .unwrap(),
+            ids(&[1])
+        );
+        assert_eq!(
+            TermRepository
+                .stored_ids(&conn, &other_site, &TaxonomyType::PostTag)
+                .unwrap(),
+            ids(&[1])
+        );
+        assert_eq!(
+            TermRepository
+                .delete_by_ids(&conn, &site, &TaxonomyType::PostTag, &[])
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

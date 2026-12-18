@@ -3,7 +3,7 @@ use wp_api::request::endpoint::posts_endpoint::PostEndpointType;
 use wp_api::request::endpoint::terms_endpoint::TermEndpointType;
 use wp_api::terms::{TermCreateParams, TermId, TermUpdateParams};
 use wp_mobile::filters::PostListFilter;
-use wp_mobile::service::terms::PostTerms;
+use wp_mobile::service::terms::{PostTerms, TermTaxonomy};
 use wp_mobile_integration_tests::*;
 
 async fn create_tag(ctx: &TestContext, name: &str) -> TermId {
@@ -163,4 +163,161 @@ async fn test_reading_the_terms_of_an_unstored_post_returns_none() {
         .expect("read should succeed");
 
     assert!(terms.is_none());
+}
+
+#[tokio::test]
+#[serial]
+async fn test_an_author_syncing_posts_stores_the_names_of_tags_on_others_posts() {
+    let admin = create_test_context();
+    let tag = create_tag(&admin, "Made by an admin").await;
+    let post_id = create_post(&admin, vec![tag]).await;
+    let author = create_test_context_as_author();
+
+    refresh_posts(&author).await;
+
+    let terms = read_post_terms(&author, post_id);
+    assert_eq!(terms.tags.terms[0].name, "Made by an admin");
+    assert!(terms.tags.missing.is_empty());
+
+    RestoreServer::db().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_an_author_creating_a_post_with_their_own_new_tag_stores_its_name() {
+    let author = create_test_context_as_author();
+    let tag = create_tag(&author, "Made by an author").await;
+
+    let post = author
+        .service
+        .posts()
+        .create_post(
+            &PostEndpointType::Posts,
+            &PostCreateParams {
+                title: Some("An author's post".to_string()),
+                status: Some(PostStatus::Publish),
+                tags: vec![tag],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create_post should succeed");
+
+    let terms = read_post_terms(&author, post.id);
+    assert_eq!(terms.tags.terms[0].name, "Made by an author");
+    assert!(terms.tags.missing.is_empty());
+
+    RestoreServer::db().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_subscriber_can_fetch_and_read_term_names() {
+    let admin = create_test_context();
+    let tag = create_tag(&admin, "Seen by a subscriber").await;
+    let subscriber = create_test_context_as_subscriber();
+
+    let lookup = subscriber
+        .service
+        .terms()
+        .fetch_terms(TermTaxonomy::Tag, vec![tag])
+        .await
+        .expect("fetch_terms should succeed for a subscriber");
+
+    assert_eq!(lookup.terms[0].name, "Seen by a subscriber");
+    assert!(lookup.missing.is_empty());
+
+    RestoreServer::db().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_refreshing_stored_terms_removes_a_tag_deleted_on_the_site() {
+    let ctx = create_test_context();
+    let deleted = create_tag(&ctx, "Deleted").await;
+    let kept = create_tag(&ctx, "Kept").await;
+    let post_id = create_post(&ctx, vec![deleted, kept]).await;
+    refresh_posts(&ctx).await;
+    assert_eq!(read_post_terms(&ctx, post_id).tags.terms.len(), 2);
+
+    // Deleting a tag doesn't change the post's `modified_gmt`, so a post list refresh alone
+    // would keep showing it.
+    ctx.api
+        .terms()
+        .delete(&TermEndpointType::Tags, &deleted)
+        .await
+        .expect("Failed to delete tag");
+    let result = ctx
+        .service
+        .terms()
+        .refresh_stored_terms()
+        .await
+        .expect("refresh should succeed");
+
+    assert_eq!(result.removed_count, 1);
+    assert_eq!(result.stale_post_count, 1);
+    let tags = read_post_terms(&ctx, post_id).tags;
+    let ids: Vec<_> = tags.terms.iter().map(|term| term.id).collect();
+    assert_eq!(ids, [kept]);
+    assert!(tags.missing.is_empty(), "{:?}", tags.missing);
+
+    // The stale post is refetched, and the site agrees on its tags.
+    refresh_posts(&ctx).await;
+    let ids: Vec<_> = read_post_terms(&ctx, post_id)
+        .tags
+        .terms
+        .iter()
+        .map(|term| term.id)
+        .collect();
+    assert_eq!(ids, [kept]);
+
+    RestoreServer::db().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn test_changing_a_tag_through_the_term_service_updates_stored_posts() {
+    let ctx = create_test_context();
+    let terms = ctx.service.terms();
+    let tag = terms
+        .create_term(
+            TermTaxonomy::Tag,
+            TermCreateParams {
+                name: "Before".to_string(),
+                description: None,
+                slug: None,
+                parent: None,
+            },
+        )
+        .await
+        .expect("create should succeed");
+    let post_id = create_post(&ctx, vec![tag.id]).await;
+    refresh_posts(&ctx).await;
+
+    let renamed = terms
+        .update_term(
+            TermTaxonomy::Tag,
+            tag.id,
+            TermUpdateParams {
+                name: Some("Tom & Jerry".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update should succeed");
+    assert_eq!(renamed.name, "Tom &amp; Jerry");
+    assert_eq!(
+        read_post_terms(&ctx, post_id).tags.terms[0].display_name,
+        "Tom & Jerry"
+    );
+
+    terms
+        .delete_term(TermTaxonomy::Tag, tag.id)
+        .await
+        .expect("delete should succeed");
+    let tags = read_post_terms(&ctx, post_id).tags;
+    assert!(tags.terms.is_empty(), "{:?}", tags.terms);
+    assert!(tags.missing.is_empty(), "{:?}", tags.missing);
+
+    RestoreServer::db().await;
 }
