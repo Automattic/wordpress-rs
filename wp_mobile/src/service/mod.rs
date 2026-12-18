@@ -15,6 +15,7 @@ pub mod post_types;
 pub mod posts;
 pub mod reader_saved;
 pub mod sites;
+pub mod terms;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WpServiceError {
@@ -129,6 +130,11 @@ impl WpService {
     /// Get the post service for this WordPress site
     pub fn posts(&self) -> Arc<PostService> {
         self.posts.clone()
+    }
+
+    /// Get the term service for this WordPress site
+    pub fn terms(&self) -> Arc<crate::service::terms::TermService> {
+        self.posts.term_service()
     }
 
     /// Get the site service for this WordPress site

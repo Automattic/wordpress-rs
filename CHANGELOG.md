@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The cache stores the names of the categories and tags of the posts it syncs, so an app can show them offline. Syncing a post list, or creating or updating a post, stores any names it doesn't have yet. A refresh fetches them all again, so a renamed tag shows its new name. `PostService.read_post_terms_from_db` returns a stored post's categories and tags, and `WpService.terms()` returns a `TermService` with `read_terms_from_db` and `fetch_terms`. Each lookup lists the IDs with no stored name in `missing`. An editor that saves a post's whole tag list must not save while any are missing, or the post loses those tags. Names come back as the REST API sends them, HTML-encoded (`Tom &amp; Jerry`), with a decoded `display_name` for showing to people.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added
