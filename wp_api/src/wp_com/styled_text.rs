@@ -175,7 +175,7 @@ pub(crate) enum TextBlock {
     Quote,
     /// A list whose items are the [`Self::ListItem`] marks inside it.
     List(ListKind),
-    /// An item of the smallest list around it.
+    /// An item of the first list in its chain of parents, or else of the smallest list around it.
     ListItem,
     /// A separator at the mark's position. It covers no text.
     Separator,
@@ -268,15 +268,15 @@ impl Placed {
 
 /// Resolves `marks` over `text` into paragraphs.
 ///
-/// Every `\n` of the text is left out of the runs, except in the text an attachment covers. One
-/// that a line break mark stands for is that line break. One inside preformatted text becomes a
-/// line break. Any other ends a paragraph. Block marks also start and end paragraphs. A paragraph
-/// with only spaces and line breaks in it, such as the indentation between two blocks, is left
-/// out.
+/// A `\n` that a line break mark stands for is that line break. One inside preformatted text
+/// becomes a line break. Either is left out of the runs, unless it's inside the text an
+/// attachment covers. Any other `\n` ends a paragraph, and is left out. Block marks also start
+/// and end paragraphs. A paragraph with only spaces and line breaks in it, such as the
+/// indentation between two blocks, is left out.
 ///
 /// An attachment that covers no text goes before the text at its position. Where one block ends
-/// and the next starts, it goes at the end of the block it names as its parent, or a parent of
-/// its parent.
+/// and the next starts, it goes at the end of the last paragraph with text of the block it names
+/// as its parent, or a parent of its parent, when that block has one.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. A mark with a position between
@@ -440,19 +440,28 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .collect();
     let markers = list_item_markers(&marks, &ids, &blocks);
 
-    // Each point's span. A point inside a block that ends at its position goes at the end of
-    // that block's span, though the next paragraph starts there too.
+    // Each point's span. A point inside a block that ends at its position goes in that block's
+    // last span with text, though the next paragraph starts there too.
     let mut points_by_span: Vec<Vec<(u32, &Placed)>> = vec![Vec::new(); spans.len()];
     for &(position, point) in &points {
-        let ends_its_block = blocks.iter().any(|block| {
-            block.end == position && is_inside(&marks, &ids, point.order, block.order)
-        });
-        let span = ends_its_block
-            .then(|| spans.iter().position(|(_, end)| *end == position))
-            .flatten()
+        let its_block = blocks
+            .iter()
+            .filter(|block| {
+                block.end == position && is_inside(&marks, &ids, point.order, block.order)
+            })
+            .min_by_key(|block| (block.len(), usize::MAX - block.order));
+        let span = its_block
+            .and_then(|block| {
+                spans.iter().rposition(|&(start, end)| {
+                    block.start <= start && start < end && end <= position
+                })
+            })
             .or_else(|| span_of(&spans, position));
         if let Some(span) = span {
-            points_by_span[span].push((position, point));
+            // A block's last span can end before the block does, at a `\n` that ends a
+            // paragraph: the point goes at the span's end.
+            let (start, end) = spans[span];
+            points_by_span[span].push((position.clamp(start, end), point));
         }
     }
 
@@ -492,7 +501,22 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             }
             _ => StyledParagraphKind::Body,
         };
-        let item = innermost(|block| block == TextBlock::ListItem).map(|item| item.order);
+        // The innermost item is the one no other item around the paragraph names as a parent.
+        // Items can cover the same text, so their size can't tell.
+        let items: Vec<&Placed> = covering
+            .iter()
+            .copied()
+            .filter(|block| marks[block.order].block == Some(TextBlock::ListItem))
+            .collect();
+        let item = items
+            .iter()
+            .filter(|outer| {
+                !items.iter().any(|inner| {
+                    inner.order != outer.order && is_inside(&marks, &ids, inner.order, outer.order)
+                })
+            })
+            .min_by_key(|item| (item.len(), usize::MAX - item.order))
+            .map(|item| item.order);
         paragraphs.push((
             (start, 1),
             StyledParagraph {
@@ -735,9 +759,27 @@ fn is_inside(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize, outer
     false
 }
 
+/// The first list in the chain of parents of the mark at `inner`, by its place in the list of
+/// marks.
+fn parent_list(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize) -> Option<usize> {
+    let mut current = inner;
+    // A chain of parents longer than the list of marks has gone round in a circle.
+    for _ in 0..marks.len() {
+        let parent = *marks[current]
+            .parent
+            .as_deref()
+            .and_then(|id| ids.get(id))?;
+        if matches!(marks[parent].block, Some(TextBlock::List(_))) {
+            return Some(parent);
+        }
+        current = parent;
+    }
+    None
+}
+
 /// The marker of each list item, by its place in the list of marks. An item belongs to the
-/// innermost list it names as a parent, or a parent of its parent. Without one, it belongs to the
-/// smallest list around it. It's numbered among that list's items when the list is numbered.
+/// first list in its chain of parents. Without one, it belongs to the smallest list around it.
+/// It's numbered among that list's items when the list is numbered.
 fn list_item_markers(
     marks: &[TextMark],
     ids: &HashMap<&str, usize>,
@@ -761,17 +803,13 @@ fn list_item_markers(
     items
         .into_iter()
         .map(|item| {
-            let innermost_first =
-                |(list, _): &&(&Placed, ListKind)| (list.len(), usize::MAX - list.order);
-            let list = lists
-                .iter()
-                .filter(|(list, _)| is_inside(marks, ids, item.order, list.order))
-                .min_by_key(innermost_first)
+            let list = parent_list(marks, ids, item.order)
+                .and_then(|order| lists.iter().find(|(list, _)| list.order == order))
                 .or_else(|| {
                     lists
                         .iter()
                         .filter(|(list, _)| list.covers(item.start, item.end))
-                        .min_by_key(innermost_first)
+                        .min_by_key(|(list, _)| (list.len(), usize::MAX - list.order))
                 });
             let marker = match list {
                 Some((list, ListKind::Numbered)) => {
@@ -1328,19 +1366,40 @@ mod tests {
             ..mark
         };
         let marks = [
-            with_id("1", block(0, 4, TextBlock::List(ListKind::Numbered))),
-            with_parent("1", with_id("2", block(0, 2, TextBlock::ListItem))),
+            with_id("1", block(0, 2, TextBlock::List(ListKind::Numbered))),
+            with_parent("1", with_id("2", block(0, 1, TextBlock::ListItem))),
             with_parent(
                 "2",
-                with_id("3", block(0, 2, TextBlock::List(ListKind::Bulleted))),
+                with_id("3", block(0, 1, TextBlock::List(ListKind::Bulleted))),
             ),
-            with_parent("3", block(0, 2, TextBlock::ListItem)),
-            with_parent("1", block(2, 4, TextBlock::ListItem)),
+            with_parent("3", block(0, 1, TextBlock::ListItem)),
+            with_parent("1", block(1, 2, TextBlock::ListItem)),
         ];
         assert_eq!(
-            summary("y\nz\n", &marks),
+            summary("yz", &marks),
             [item("y", 2, BULLET), item("z", 1, number(2))]
         );
+    }
+
+    /// `<ol><li><ul><li>y</li></ul></li></ol>`: both lists and both items cover the same text,
+    /// and the inner list and item come first. The inner item belongs to the list that's its
+    /// nearest parent, and the paragraph shows the inner item's marker.
+    #[test]
+    fn test_an_item_belongs_to_its_nearest_list_whatever_the_order() {
+        let mark = |id: &str, parent: Option<&str>, block: TextBlock| TextMark {
+            indices: (0, 1),
+            block: Some(block),
+            id: Some(id.to_string()),
+            parent: parent.map(str::to_string),
+            ..Default::default()
+        };
+        let marks = [
+            mark("3", Some("2"), TextBlock::List(ListKind::Bulleted)),
+            mark("4", Some("3"), TextBlock::ListItem),
+            mark("1", None, TextBlock::List(ListKind::Numbered)),
+            mark("2", Some("1"), TextBlock::ListItem),
+        ];
+        assert_eq!(summary("y", &marks), [item("y", 2, BULLET)]);
     }
 
     #[test]
@@ -1460,6 +1519,55 @@ mod tests {
             summary("onetwo", &marks),
             [item("onex", 1, BULLET), item("two", 1, BULLET)]
         );
+    }
+
+    /// `<blockquote><p>q</p><img></blockquote>` and then more text: the quote's last character is
+    /// the `\n` the server adds after `</p>`, which ends the paragraph. The image still goes in
+    /// the quote's last paragraph.
+    #[test]
+    fn test_an_image_after_a_paragraph_break_at_the_end_of_a_block_stays_in_it() {
+        let quote = TextMark {
+            id: Some("1".to_string()),
+            ..block(0, 2, TextBlock::Quote)
+        };
+        let paragraph = TextMark {
+            parent: Some("1".to_string()),
+            ..block(0, 1, TextBlock::Paragraph)
+        };
+        let image = TextMark {
+            parent: Some("1".to_string()),
+            ..attachment(2, 2, icon("x"))
+        };
+        assert_eq!(
+            summary("q\nafter", &[quote, paragraph, image]),
+            [
+                ("qx".to_string(), StyledParagraphKind::Body, 1, 0, None),
+                body("after"),
+            ]
+        );
+    }
+
+    /// An image in an empty list item covers no text, at the position where the item before it
+    /// ends. It doesn't go in that item.
+    #[test]
+    fn test_an_image_in_an_empty_list_item_is_not_in_the_item_before_it() {
+        let empty = TextMark {
+            id: Some("2".to_string()),
+            ..block(1, 1, TextBlock::ListItem)
+        };
+        let image = TextMark {
+            parent: Some("2".to_string()),
+            ..attachment(1, 1, icon("x"))
+        };
+        let marks = [
+            block(0, 2, TextBlock::List(ListKind::Numbered)),
+            block(0, 1, TextBlock::ListItem),
+            empty,
+            image,
+            block(1, 2, TextBlock::ListItem),
+        ];
+        let paragraphs = summary("ab", &marks);
+        assert_eq!(paragraphs[0], item("a", 1, number(1)));
     }
 
     /// A paragraph of only line breaks, sent as `<p><br></p>`, is left out like one of only

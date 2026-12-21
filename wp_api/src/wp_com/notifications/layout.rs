@@ -276,8 +276,8 @@ pub enum NotificationHeadline {
     },
     /// A card for the site the note's header names.
     Site { card: NotificationSiteCard },
-    /// The note's header, as the API wrote it: the paragraphs of its lines, in order. An empty
-    /// line has none, and a header with no paragraphs gives no headline.
+    /// The note's header, as the API wrote it: the paragraphs of its lines, in order. A line with
+    /// nothing to show has none, and a header with no paragraphs gives no headline.
     Header { paragraphs: Vec<StyledParagraph> },
 }
 
@@ -515,7 +515,7 @@ fn reactions(
     title: &Option<NotificationLayoutText>,
 ) -> NotificationReactionsLayout {
     let has_post_card = meta.post.is_some();
-    // Likes and new subscribers have their count in the title, so they list the people.
+    // Likes and new subscribers list the people.
     let people_list: Option<fn(u64) -> NotificationLabel> = match &note.note_type {
         NotificationType::Like => Some(|count| NotificationLabel::OthersLikedYourPost { count }),
         NotificationType::CommentLike => {

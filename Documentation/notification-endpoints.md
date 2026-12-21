@@ -158,7 +158,7 @@ Whether the account has a note newer than the seen time: whether the bell should
 | New post | `new_post`, and `automattcher` for a mention in a post |
 | Notice | every other type, and every note without note context |
 
-The note's summary, header, body blocks and quoted comment come as styled paragraphs. A label the library writes, such as "12 likes on your post", is a `NotificationLabel`. `localize_notification_label` returns it in the user's language, or in English until it's translated.
+The note's summary, body blocks and quoted comment come as styled paragraphs, and so does its header unless it's shown as a site card. A label the library writes, such as "12 likes on your post", is a `NotificationLabel`. `localize_notification_label` returns it in the user's language, or in English until it's translated.
 
 ## Testing against WordPress.com
 
