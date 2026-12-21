@@ -19,8 +19,8 @@ use crate::{
 
 /// Turns a note's subject, header or context summary into paragraphs to show, in order.
 ///
-/// Ranges and media whose positions don't fit the text don't fail: they're cut at the end of the
-/// text, and an image or icon placed past the end goes at the end.
+/// This never fails. A range or image that ends past the end of the text is cut there, and an image
+/// or icon placed past the end goes at the end.
 #[uniffi::export]
 pub fn notification_text_styled_paragraphs(text: &NotificationText) -> Vec<StyledParagraph> {
     notification_styled_paragraphs(&text.text, &text.ranges, &text.media)
@@ -28,8 +28,8 @@ pub fn notification_text_styled_paragraphs(text: &NotificationText) -> Vec<Style
 
 /// Turns a body block's text into paragraphs to show, in order.
 ///
-/// Ranges and media whose positions don't fit the text don't fail: they're cut at the end of the
-/// text, and an image or icon placed past the end goes at the end.
+/// This never fails. A range or image that ends past the end of the text is cut there, and an image
+/// or icon placed past the end goes at the end.
 #[uniffi::export]
 pub fn notification_block_styled_paragraphs(block: &NotificationBlock) -> Vec<StyledParagraph> {
     notification_styled_paragraphs(&block.text, &block.ranges, &block.media)
@@ -108,7 +108,7 @@ fn range_mark(range: &NotificationRange) -> TextMark {
             });
         }
         Kind::User => {
-            let user_id = id(range).map(WpComUserId);
+            let user_id = user_or_site_id(range).map(WpComUserId);
             if user_id.is_some() || range.url.is_some() {
                 mark.link = Some(TextRunLink::User {
                     user_id,
@@ -118,7 +118,7 @@ fn range_mark(range: &NotificationRange) -> TextMark {
             }
         }
         Kind::Site => {
-            let site_id = id(range).map(WpComSiteId).or(range.site_id);
+            let site_id = user_or_site_id(range).map(WpComSiteId).or(range.site_id);
             if site_id.is_some() || range.url.is_some() {
                 mark.link = Some(TextRunLink::Site {
                     site_id,
@@ -127,7 +127,7 @@ fn range_mark(range: &NotificationRange) -> TextMark {
             }
         }
         Kind::Post | Kind::Page => {
-            let post_id = signed_id(range).map(PostId);
+            let post_id = post_or_comment_id(range).map(PostId);
             if post_id.is_some() || range.url.is_some() {
                 mark.link = Some(TextRunLink::Post {
                     site_id: range.site_id,
@@ -137,7 +137,7 @@ fn range_mark(range: &NotificationRange) -> TextMark {
             }
         }
         Kind::Comment => {
-            let comment_id = signed_id(range).map(CommentId);
+            let comment_id = post_or_comment_id(range).map(CommentId);
             if comment_id.is_some() || range.url.is_some() {
                 mark.link = Some(TextRunLink::Comment {
                     site_id: range.site_id,
@@ -178,7 +178,7 @@ fn media_mark(medium: &NotificationMedia) -> TextMark {
 }
 
 /// The ID a post or comment range names. A [`NotificationRangeId::Local`] names nothing.
-fn signed_id(range: &NotificationRange) -> Option<i64> {
+fn post_or_comment_id(range: &NotificationRange) -> Option<i64> {
     match range.id {
         Some(NotificationRangeId::Id { id }) => Some(id).filter(|id| *id > 0),
         _ => None,
@@ -186,14 +186,14 @@ fn signed_id(range: &NotificationRange) -> Option<i64> {
 }
 
 /// The ID a person or site range names.
-fn id(range: &NotificationRange) -> Option<u64> {
-    signed_id(range).and_then(|id| u64::try_from(id).ok())
+fn user_or_site_id(range: &NotificationRange) -> Option<u64> {
+    post_or_comment_id(range).and_then(|id| u64::try_from(id).ok())
 }
 
 /// Whether a person's range names a site, not a person. A follow note's header names the followed
 /// site this way, with the site's ID as the range's ID.
 pub(super) fn names_its_site(range: &NotificationRange) -> bool {
-    range.site_id.is_some() && id(range).map(WpComSiteId) == range.site_id
+    range.site_id.is_some() && user_or_site_id(range).map(WpComSiteId) == range.site_id
 }
 
 /// A number of pixels, such as `"256"`. Anything else, such as `"100%"`, is `None`.

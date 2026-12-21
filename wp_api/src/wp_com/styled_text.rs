@@ -170,7 +170,8 @@ pub(crate) struct TextMark {
 /// What a mark makes of the paragraphs it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextBlock {
-    /// Text of its own paragraphs, with nothing else to it.
+    /// Plain paragraphs, such as an HTML `<p>` or `<div>`. It starts and ends paragraphs without
+    /// changing how they look.
     Paragraph,
     Heading(u8),
     Preformatted,
@@ -268,7 +269,8 @@ impl Placed {
     }
 }
 
-/// Resolves `marks` over `text` into paragraphs.
+/// Resolves `marks` over `text` into paragraphs. A block mark below is one with a
+/// [`TextMark::block`].
 ///
 /// A `\n` inside preformatted text becomes a line break. Elsewhere, a `\n` right before or after a
 /// line break mark shows nothing, as in HTML, and any other `\n` ends a paragraph. Each is left out

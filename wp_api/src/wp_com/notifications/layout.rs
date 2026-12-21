@@ -117,8 +117,8 @@ pub struct NotificationLayout {
 /// The note's content, in one of five layouts.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NotificationLayoutContent {
-    /// A comment, under the comment it replies to. For a comment note, and for a mention in a
-    /// comment.
+    /// A comment, under the comment it replies to. For a comment note, and for a mention that
+    /// doesn't get [`Self::NewPost`], such as one in a comment.
     Comment { layout: NotificationCommentLayout },
     /// People who liked or reblogged a post or comment.
     Reactions { layout: NotificationReactionsLayout },
