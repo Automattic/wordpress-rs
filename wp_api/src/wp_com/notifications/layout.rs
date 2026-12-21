@@ -126,7 +126,7 @@ pub enum NotificationLayoutContent {
 /// Why a note is shown as a [`NotificationLayoutContent::Notice`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum NotificationLayoutFallback {
-    /// The note's note context names no person it's from, such as when the note context wasn't
+    /// The note context names no person the note is from, such as when the note context wasn't
     /// asked for. The notice is the note's header and its whole body.
     NoContext,
     /// The note's type has no layout of its own.
