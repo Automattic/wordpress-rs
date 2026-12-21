@@ -286,6 +286,28 @@ mod tests {
         );
     }
 
+    /// The server names a range's parent by the number it counted up for it, sent as text. An
+    /// image at the start of a link it names as its parent is inside the link.
+    #[test]
+    fn test_an_image_whose_parent_is_a_link_is_inside_it() {
+        let runs = runs(json!({
+            "text": "abcd",
+            "ranges": [
+                { "type": "a", "indices": [0, 4], "id": "3", "url": "https://example.com" }
+            ],
+            "media": [
+                { "type": "image", "indices": [0, 0], "id": "4", "parent": "3", "url": "https://example.com/a.png" }
+            ]
+        }));
+        assert!(runs[0].attachment.is_some(), "The image comes first");
+        assert_eq!(
+            runs[0].link,
+            Some(TextRunLink::Web {
+                url: "https://example.com".to_string()
+            })
+        );
+    }
+
     #[test]
     fn test_a_noticon_without_a_character_is_left_out() {
         let runs =
@@ -302,14 +324,14 @@ mod tests {
             "text": text,
             "type": "comment",
             "ranges": [
-                { "type": "p", "indices": [0, 21], "id": 1 },
-                { "type": "b", "indices": [0, 10], "id": 2, "parent": 1 },
-                { "type": "a", "indices": [15, 19], "id": 3, "parent": 1, "url": "https://example.com/this" },
-                { "type": "em", "indices": [15, 19], "id": 4, "parent": 3 },
-                { "type": "blockquote", "indices": [21, 28], "id": 5 },
-                { "type": "ol", "indices": [28, 41], "id": 6 },
-                { "type": "li", "indices": [28, 34], "id": 7, "parent": 6 },
-                { "type": "li", "indices": [34, 41], "id": 8, "parent": 6 }
+                { "type": "p", "indices": [0, 21], "id": "1" },
+                { "type": "b", "indices": [0, 10], "id": "2", "parent": "1" },
+                { "type": "a", "indices": [15, 19], "id": "3", "parent": "1", "url": "https://example.com/this" },
+                { "type": "em", "indices": [15, 19], "id": "4", "parent": "3" },
+                { "type": "blockquote", "indices": [21, 28], "id": "5" },
+                { "type": "ol", "indices": [28, 41], "id": "6" },
+                { "type": "li", "indices": [28, 34], "id": "7", "parent": "6" },
+                { "type": "li", "indices": [34, 41], "id": "8", "parent": "6" }
             ]
         }));
         let structure: Vec<_> = paragraphs

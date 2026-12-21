@@ -7,7 +7,8 @@
 //! quote or a list item. Its text comes as [`StyledTextRun`]s, each with its own styles.
 //!
 //! To build attributed text, start each paragraph on a new line, styled and indented by what the
-//! paragraph says, and append each of its runs' text with the run's styles and link.
+//! paragraph says. Then append each of its runs: the run's attachment, or else its text, with the
+//! run's styles and link.
 
 use crate::{
     comments::CommentId,
@@ -267,14 +268,20 @@ impl Placed {
 
 /// Resolves `marks` over `text` into paragraphs.
 ///
-/// Every `\n` of the text is left out of the runs. One that a line break mark stands for is that
-/// line break. One inside preformatted text becomes a line break. Any other ends a paragraph.
-/// Block marks also start and end paragraphs. A paragraph with only spaces in it, such as the
-/// indentation between two blocks, is left out.
+/// Every `\n` of the text is left out of the runs, except in the text an attachment covers. One
+/// that a line break mark stands for is that line break. One inside preformatted text becomes a
+/// line break. Any other ends a paragraph. Block marks also start and end paragraphs. A paragraph
+/// with only spaces and line breaks in it, such as the indentation between two blocks, is left
+/// out.
+///
+/// An attachment that covers no text goes before the text at its position. Where one block ends
+/// and the next starts, it goes at the end of the block it names as its parent, or a parent of
+/// its parent.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
-/// at its start. One past the end of the text is moved to the end. One between the two halves of
-/// a character is widened to the whole character.
+/// at its start. One past the end of the text is moved to the end. A mark with a position between
+/// the two halves of a character is widened to the whole character, or moved to the start of the
+/// character when it covers no text.
 pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledParagraph> {
     let index = Utf16Index::new(text);
     let length = index.len();
@@ -431,16 +438,28 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                 .is_some_and(|block| block != TextBlock::Separator)
         })
         .collect();
-    let markers = list_item_markers(&marks, &blocks);
+    let markers = list_item_markers(&marks, &ids, &blocks);
+
+    // Each point's span. A point inside a block that ends at its position goes at the end of
+    // that block's span, though the next paragraph starts there too.
+    let mut points_by_span: Vec<Vec<(u32, &Placed)>> = vec![Vec::new(); spans.len()];
+    for &(position, point) in &points {
+        let ends_its_block = blocks.iter().any(|block| {
+            block.end == position && is_inside(&marks, &ids, point.order, block.order)
+        });
+        let span = ends_its_block
+            .then(|| spans.iter().position(|(_, end)| *end == position))
+            .flatten()
+            .or_else(|| span_of(&spans, position));
+        if let Some(span) = span {
+            points_by_span[span].push((position, point));
+        }
+    }
 
     // Each paragraph with where it goes, and the list item it's the start of, if any.
     let mut paragraphs: Vec<((u32, u8), StyledParagraph, Option<usize>)> = Vec::new();
     for (span, &(start, end)) in spans.iter().enumerate() {
-        let span_points: Vec<(u32, &Placed)> = points
-            .iter()
-            .filter(|(position, _)| span_of(&spans, *position) == Some(span))
-            .copied()
-            .collect();
+        let span_points = &points_by_span[span];
         let runs = span_runs(SpanRuns {
             text,
             index: &index,
@@ -449,7 +468,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             styling: &styling,
             attachment_spans: &attachment_spans,
             left_out: &left_out,
-            points: &span_points,
+            points: span_points,
             start,
             end,
         });
@@ -520,10 +539,11 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .into_iter()
         .filter(|(_, paragraph, _)| {
             paragraph.kind == StyledParagraphKind::Separator
-                || paragraph
-                    .runs
-                    .iter()
-                    .any(|run| run.attachment.is_some() || !run.text.trim().is_empty())
+                || paragraph.runs.iter().any(|run| match &run.attachment {
+                    Some(TextRunAttachment::LineBreak) => false,
+                    Some(_) => true,
+                    None => !run.text.trim().is_empty(),
+                })
         })
         .map(|(_, mut paragraph, item)| {
             if let Some(item) = item
@@ -716,8 +736,13 @@ fn is_inside(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize, outer
 }
 
 /// The marker of each list item, by its place in the list of marks. An item belongs to the
-/// smallest list around it, and is numbered among that list's items when the list is numbered.
-fn list_item_markers(marks: &[TextMark], blocks: &[&Placed]) -> HashMap<usize, StyledListMarker> {
+/// innermost list it names as a parent, or a parent of its parent. Without one, it belongs to the
+/// smallest list around it. It's numbered among that list's items when the list is numbered.
+fn list_item_markers(
+    marks: &[TextMark],
+    ids: &HashMap<&str, usize>,
+    blocks: &[&Placed],
+) -> HashMap<usize, StyledListMarker> {
     let lists: Vec<(&Placed, ListKind)> = blocks
         .iter()
         .filter_map(|placed| match marks[placed.order].block {
@@ -736,10 +761,18 @@ fn list_item_markers(marks: &[TextMark], blocks: &[&Placed]) -> HashMap<usize, S
     items
         .into_iter()
         .map(|item| {
+            let innermost_first =
+                |(list, _): &&(&Placed, ListKind)| (list.len(), usize::MAX - list.order);
             let list = lists
                 .iter()
-                .filter(|(list, _)| list.covers(item.start, item.end))
-                .min_by_key(|(list, _)| (list.len(), usize::MAX - list.order));
+                .filter(|(list, _)| is_inside(marks, ids, item.order, list.order))
+                .min_by_key(innermost_first)
+                .or_else(|| {
+                    lists
+                        .iter()
+                        .filter(|(list, _)| list.covers(item.start, item.end))
+                        .min_by_key(innermost_first)
+                });
             let marker = match list {
                 Some((list, ListKind::Numbered)) => {
                     let count = counts.entry(list.order).or_default();
@@ -1281,6 +1314,35 @@ mod tests {
         );
     }
 
+    /// `<ol><li><ul><li>y</li></ul></li><li>z</li></ol>`: the first item and the list inside it
+    /// cover the same text. Each item belongs to the list its parents name, so "z" is the
+    /// numbered list's second item.
+    #[test]
+    fn test_an_item_belongs_to_the_list_it_is_in() {
+        let with_id = |id: &str, mark: TextMark| TextMark {
+            id: Some(id.to_string()),
+            ..mark
+        };
+        let with_parent = |parent: &str, mark: TextMark| TextMark {
+            parent: Some(parent.to_string()),
+            ..mark
+        };
+        let marks = [
+            with_id("1", block(0, 4, TextBlock::List(ListKind::Numbered))),
+            with_parent("1", with_id("2", block(0, 2, TextBlock::ListItem))),
+            with_parent(
+                "2",
+                with_id("3", block(0, 2, TextBlock::List(ListKind::Bulleted))),
+            ),
+            with_parent("3", block(0, 2, TextBlock::ListItem)),
+            with_parent("1", block(2, 4, TextBlock::ListItem)),
+        ];
+        assert_eq!(
+            summary("y\nz\n", &marks),
+            [item("y", 2, BULLET), item("z", 1, number(2))]
+        );
+    }
+
     #[test]
     fn test_only_the_first_paragraph_of_an_item_has_its_marker() {
         let text = "first\nmore\nnext\n";
@@ -1352,6 +1414,70 @@ mod tests {
                 ("quoted".to_string(), StyledParagraphKind::Body, 1, 0, None),
                 body("plain"),
             ]
+        );
+    }
+
+    /// A line break at the end of a paragraph, sent as `<p>a<br></p>` and then the `\n` that
+    /// ends the paragraph, stays in that paragraph.
+    #[test]
+    fn test_a_line_break_at_the_end_of_a_paragraph_stays_in_it() {
+        let paragraph = TextMark {
+            id: Some("1".to_string()),
+            ..block(0, 1, TextBlock::Paragraph)
+        };
+        let line_break = TextMark {
+            parent: Some("1".to_string()),
+            ..attachment(1, 1, TextRunAttachment::LineBreak)
+        };
+        assert_eq!(
+            summary(
+                "a\nb",
+                &[paragraph, line_break, block(2, 3, TextBlock::Paragraph)]
+            ),
+            [body("a⏎"), body("b")]
+        );
+    }
+
+    /// An image at the end of a list item stays in that item, though the next item starts at
+    /// the same position.
+    #[test]
+    fn test_an_image_at_the_end_of_a_list_item_stays_in_it() {
+        let first = TextMark {
+            id: Some("2".to_string()),
+            ..block(0, 3, TextBlock::ListItem)
+        };
+        let image = TextMark {
+            parent: Some("2".to_string()),
+            ..attachment(3, 3, icon("x"))
+        };
+        let marks = [
+            block(0, 6, TextBlock::List(ListKind::Bulleted)),
+            first,
+            image,
+            block(3, 6, TextBlock::ListItem),
+        ];
+        assert_eq!(
+            summary("onetwo", &marks),
+            [item("onex", 1, BULLET), item("two", 1, BULLET)]
+        );
+    }
+
+    /// A paragraph of only line breaks, sent as `<p><br></p>`, is left out like one of only
+    /// spaces.
+    #[test]
+    fn test_a_paragraph_of_only_line_breaks_is_left_out() {
+        let line_break = attachment(2, 2, TextRunAttachment::LineBreak);
+        assert_eq!(
+            summary(
+                "a\n\nb",
+                &[
+                    block(0, 1, TextBlock::Paragraph),
+                    block(2, 2, TextBlock::Paragraph),
+                    line_break,
+                    block(3, 4, TextBlock::Paragraph)
+                ]
+            ),
+            [body("a"), body("b")]
         );
     }
 
