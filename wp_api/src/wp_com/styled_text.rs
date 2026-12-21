@@ -137,7 +137,7 @@ pub enum TextRunAttachment {
         height: Option<u32>,
         /// An emoji drawn as an image: show it at the size of the text around it.
         is_emoji: bool,
-        /// An achievement's badge.
+        /// A badge, such as an achievement's.
         is_badge: bool,
     },
     /// An icon: a character in the Noticons font.

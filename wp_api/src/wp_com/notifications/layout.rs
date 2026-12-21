@@ -14,7 +14,8 @@ use crate::{
 use wp_localization::{MessageBundle, WpMessages, WpSupportsLocalization};
 use wp_localization_macro::WpDeriveLocalizable;
 
-/// The Noticons characters the web panel reads to tell a fediverse like from a repost.
+/// The Noticons characters the server sets on a fediverse interaction note: a star for a like,
+/// and a reblog icon for a repost.
 const STAR_NOTICON: &str = "\u{f408}";
 const REBLOG_NOTICON: &str = "\u{f805}";
 
@@ -95,10 +96,10 @@ pub fn notification_layout(note: &WpComNotification) -> NotificationLayout {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationLayout {
     /// The title above the note, such as "12 likes on your post". `None` when the note has no
-    /// title.
+    /// title and the library writes none for its type.
     pub title: Option<NotificationLayoutText>,
-    /// A line to show under the note in a list: the comment, the liked comment, or the post's
-    /// title. Text the API wrote.
+    /// A line to show under the note in a list: the second line of a `comment` or `automattcher`
+    /// note's subject, the liked comment, or the post's title. Text the API wrote.
     pub preview: Option<String>,
     pub content: NotificationLayoutContent,
     /// Why the note is shown as a notice rather than in a layout of its own. `None` for a note
@@ -196,7 +197,8 @@ pub struct NotificationOthers {
     pub count: u64,
     /// The line to show, such as "And 3 others liked your post.".
     pub label: NotificationLabel,
-    /// Where the line leads: the page that lists everyone.
+    /// Where the line leads: the first link in the note's first body block that isn't about a
+    /// person, or else the note's address.
     pub url: Option<String>,
 }
 
@@ -285,7 +287,8 @@ pub struct NotificationMetaLine {
     pub timestamp: WpGmtDateTime,
     /// Where the time leads.
     pub url: Option<String>,
-    /// Set when one person is behind the note and the note offers to follow their site.
+    /// Set when one person is behind a note that isn't a comment note, and the note offers to
+    /// follow their site.
     pub follow: Option<NotificationFollowOffer>,
 }
 
@@ -345,8 +348,7 @@ pub struct NotificationQuotedComment {
 /// How much of a quoted comment to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum NotificationQuoteStyle {
-    /// A small preview on one or two lines, with its author's name and time on one line. The
-    /// web panel leaves out the text the comment itself quotes, unless that's all it has.
+    /// A small preview on one or two lines, with its author's name and time on one line.
     Preview,
     /// The comment, to cut at a word after about 300 characters.
     Excerpt,
@@ -378,7 +380,7 @@ pub enum NotificationBlockRole {
     Other,
 }
 
-/// A label the library writes for a note, in the words of the web notifications panel.
+/// A label the library writes for a note.
 ///
 /// Show it with `localize_notification_label(value, locale)`, which returns it in the given
 /// language, or English when there's no translation yet.
