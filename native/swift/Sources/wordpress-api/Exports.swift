@@ -566,6 +566,12 @@ public typealias ReaderUserSuggestion = WordPressAPIInternal.ReaderUserSuggestio
 public typealias ReaderUserPrimarySite = WordPressAPIInternal.ReaderUserPrimarySite
 public typealias WpComUserLogin = WordPressAPIInternal.WpComUserLogin
 
+// MARK: Styled text
+public typealias StyledTextRun = WordPressAPIInternal.StyledTextRun
+public typealias TextRunAttachment = WordPressAPIInternal.TextRunAttachment
+public typealias TextRunLink = WordPressAPIInternal.TextRunLink
+public typealias TextRunStyle = WordPressAPIInternal.TextRunStyle
+
 // MARK: Subscribers
 public typealias SubscribersListParams = WordPressAPIInternal.SubscribersListParams
 public typealias SubscriberImportJobsListParams = WordPressAPIInternal.SubscriberImportJobsListParams

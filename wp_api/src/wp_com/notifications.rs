@@ -296,6 +296,8 @@ pub struct WpComNotification {
 }
 
 /// A line of text with its ranges and media: a note's subject or header, or a context summary.
+///
+/// [`notification_text_styled_runs`] turns it into runs to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationText {
     /// Plain text. It can be empty while its ranges and media still say something.
@@ -309,6 +311,8 @@ pub struct NotificationText {
 }
 
 /// A block of a note's body.
+///
+/// [`notification_block_styled_runs`] turns its text into runs to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct NotificationBlock {
     /// Plain text. It can be empty while its ranges and media still say something.
@@ -1203,6 +1207,9 @@ mod de {
         }
     }
 }
+
+mod styled_runs;
+pub use styled_runs::{notification_block_styled_runs, notification_text_styled_runs};
 
 mod writes;
 pub use writes::{
