@@ -14,8 +14,10 @@ use libtest_mimic::{Failed, Trial};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use wp_api::wp_com::notifications::{
-    NotificationId, NotificationParams, NotificationType, NotificationsParams, NotificationsQuery,
-    NotificationsResponse, UnparsableNotification, WpComNotification,
+    NotificationId, NotificationLayoutContent, NotificationLayoutFallback, NotificationParams,
+    NotificationType, NotificationsParams, NotificationsQuery, NotificationsResponse,
+    UnparsableNotification, WpComNotification, notification_block_styled_paragraphs,
+    notification_layout, notification_text_styled_paragraphs,
 };
 
 use crate::context::TestContext;
@@ -401,6 +403,53 @@ pub fn tests(ctx: Arc<TestContext>) -> Vec<Trial> {
                         page.notes.len(),
                         wanted.as_str(),
                         types(&page.notes)
+                    );
+                    Ok(())
+                })
+            }
+        }),
+        Trial::test("notifications::layouts_and_paragraphs", {
+            let ctx = Arc::clone(&ctx);
+            move || {
+                ctx.runtime.block_on(async {
+                    // Builds every note's layout and paragraphs from real notes. A panic fails
+                    // the trial. What each type got is printed, since which layout a note gets
+                    // depends on what the account holds.
+                    let page = list(&ctx, first_page(), true, true).await?;
+                    let mut layouts: BTreeMap<String, usize> = BTreeMap::new();
+                    let mut paragraphs = 0;
+                    for note in &page.notes {
+                        let layout = notification_layout(note);
+                        let content = match layout.content {
+                            NotificationLayoutContent::Comment { .. } => "comment",
+                            NotificationLayoutContent::Reactions { .. } => "reactions",
+                            NotificationLayoutContent::Follow { .. } => "follow",
+                            NotificationLayoutContent::NewPost { .. } => "new post",
+                            NotificationLayoutContent::Notice { .. } => "notice",
+                        };
+                        let fallback = match layout.fallback {
+                            Some(NotificationLayoutFallback::NoContext) => " (no context)",
+                            Some(NotificationLayoutFallback::NoLayoutForType) => " (no layout)",
+                            None => "",
+                        };
+                        *layouts
+                            .entry(format!("{}: {content}{fallback}", note_type(note)))
+                            .or_default() += 1;
+                        paragraphs += note
+                            .subject
+                            .iter()
+                            .chain(&note.header)
+                            .map(|text| notification_text_styled_paragraphs(text).len())
+                            .sum::<usize>()
+                            + note
+                                .body
+                                .iter()
+                                .map(|block| notification_block_styled_paragraphs(block).len())
+                                .sum::<usize>();
+                    }
+                    println!(
+                        "{} notes, {paragraphs} paragraphs, layouts {layouts:?}",
+                        page.notes.len()
                     );
                     Ok(())
                 })

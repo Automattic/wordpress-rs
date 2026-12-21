@@ -162,4 +162,4 @@ Text the API wrote comes through as it was sent, as styled paragraphs. A label t
 
 ## Testing against WordPress.com
 
-`wp_com_e2e/src/notifications_tests.rs` checks `list`, `list_hashes`, `list_ids` and `get` against the account of `WP_COM_API_KEY`. Every request is a GET, so nothing is marked read or seen. Run them with `cargo run -q -p wp_com_e2e --bin wp_com_e2e -- notifications`.
+`wp_com_e2e/src/notifications_tests.rs` checks `list`, `list_hashes`, `list_ids` and `get` against the account of `WP_COM_API_KEY`, and builds the layout and paragraphs of each note on the first page. Every request is a GET, so nothing is marked read or seen. Run them with `cargo run -q -p wp_com_e2e --bin wp_com_e2e -- notifications`.
