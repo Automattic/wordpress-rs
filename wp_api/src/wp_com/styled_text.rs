@@ -490,10 +490,16 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .iter()
         .filter(|placed| marks[placed.order].block == Some(TextBlock::Separator))
     {
+        // A separator covers no text, so a block that starts or ends at its position is around
+        // it only when it's the separator's parent, or a parent of its parent.
+        let at = separator.start;
         let covering: Vec<&Placed> = blocks
             .iter()
             .copied()
-            .filter(|block| block.covers(separator.start, separator.start))
+            .filter(|block| {
+                (block.start < at && at < block.end)
+                    || is_inside(&marks, &ids, separator.order, block.order)
+            })
             .collect();
         paragraphs.push((
             (separator.start, 0),
@@ -1345,6 +1351,43 @@ mod tests {
                 ),
                 ("quoted".to_string(), StyledParagraphKind::Body, 1, 0, None),
                 body("plain"),
+            ]
+        );
+    }
+
+    /// A separator right after a quote, at the position where the quote ends, isn't in it.
+    #[test]
+    fn test_a_separator_after_a_quote_is_outside_it() {
+        let marks = [
+            block(0, 2, TextBlock::Quote),
+            block(2, 2, TextBlock::Separator),
+        ];
+        assert_eq!(
+            summary("q\nafter", &marks),
+            [
+                ("q".to_string(), StyledParagraphKind::Body, 1, 0, None),
+                (String::new(), StyledParagraphKind::Separator, 0, 0, None),
+                body("after"),
+            ]
+        );
+    }
+
+    /// A separator at the start of a quote is in it when it names the quote as its parent.
+    #[test]
+    fn test_a_separator_names_the_block_it_is_in() {
+        let quote = TextMark {
+            id: Some("1".to_string()),
+            ..block(0, 5, TextBlock::Quote)
+        };
+        let separator = TextMark {
+            parent: Some("1".to_string()),
+            ..block(0, 0, TextBlock::Separator)
+        };
+        assert_eq!(
+            summary("quote", &[quote, separator]),
+            [
+                (String::new(), StyledParagraphKind::Separator, 1, 0, None),
+                ("quote".to_string(), StyledParagraphKind::Body, 1, 0, None),
             ]
         );
     }
