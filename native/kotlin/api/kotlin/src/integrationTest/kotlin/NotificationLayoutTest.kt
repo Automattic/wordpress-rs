@@ -62,8 +62,8 @@ class NotificationLayoutTest {
 
         val title = assertIs<NotificationLayoutText.Label>(layout.title).label
         assertEquals(NotificationLabel.LikesOnYourPost(count = 12uL), title)
-        assertEquals("⁨" + "12⁩ likes on your post", localizeNotificationLabel(title, "en-US"))
-        assertEquals("⁨" + "12⁩ likes on your post", title.localizedDescription(listOf(Locale.US)))
+        assertEquals("\u206812\u2069 likes on your post", localizeNotificationLabel(title, "en-US"))
+        assertEquals("\u206812\u2069 likes on your post", title.localizedDescription(listOf(Locale.US)))
     }
 
     @Test
@@ -79,6 +79,6 @@ class NotificationLayoutTest {
         val others = assertNotNull(reactions.others)
         assertEquals(10uL, others.count)
         assertEquals("https://garden.example.com/likes", others.url)
-        assertEquals("And ⁨" + "10⁩ others liked your post.", localizeNotificationLabel(others.label, "en-US"))
+        assertEquals("And \u206810\u2069 others liked your post.", localizeNotificationLabel(others.label, "en-US"))
     }
 }
