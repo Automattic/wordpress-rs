@@ -247,8 +247,8 @@ pub enum NotificationNewPostByline {
 /// A post's title, linking to the post.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationPostLink {
-    /// Text the API wrote. It can be empty.
-    pub title: String,
+    /// Text the API wrote. `None` when the post has no title.
+    pub title: Option<String>,
     pub url: String,
 }
 
@@ -310,8 +310,8 @@ pub struct NotificationFollowOffer {
 /// A card for the post a note is about, linking to it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationPostCard {
-    /// The post's title, or the "No title" label when it has none.
-    pub title: NotificationLayoutText,
+    /// Text the API wrote. `None` when the post has no title.
+    pub title: Option<String>,
     pub url: String,
     /// The post's site, shown with the title. When it's `None`, the card is only the title,
     /// and has no author or date.
@@ -416,8 +416,6 @@ pub enum NotificationLabel {
     OthersLikedYourPost { count: u64 },
     /// "In reply to Sam".
     InReplyTo { name: String },
-    /// "No title", for a post without one.
-    NoTitle,
     /// "Pending", for a comment waiting for approval.
     Pending,
 }
@@ -442,7 +440,6 @@ impl WpSupportsLocalization for NotificationLabel {
                 WpMessages::notification_others_liked_your_post(*count)
             }
             Self::InReplyTo { name } => WpMessages::notification_in_reply_to(name.as_str()),
-            Self::NoTitle => WpMessages::notification_no_title(),
             Self::Pending => WpMessages::notification_pending(),
         }
     }
@@ -614,7 +611,7 @@ fn new_post(note: &WpComNotification, meta: &NotificationMeta) -> NotificationNe
     NotificationNewPostLayout {
         byline,
         post: meta.post.as_ref().map(|post| NotificationPostLink {
-            title: post.title.clone(),
+            title: non_empty(&post.title),
             url: post.url.clone(),
         }),
         body: body(
@@ -699,8 +696,9 @@ fn header_site(header: &[NotificationText]) -> Option<NotificationSiteCard> {
             .ranges
             .iter()
             .find_map(|range| range.url.clone())?;
-        (!post_line.text.is_empty()).then(|| NotificationPostLink {
-            title: post_line.text.clone(),
+        let title = non_empty(&post_line.text)?;
+        Some(NotificationPostLink {
+            title: Some(title),
             url,
         })
     });
@@ -717,15 +715,10 @@ fn header_site(header: &[NotificationText]) -> Option<NotificationSiteCard> {
 
 fn post_card(meta: &NotificationMeta) -> Option<NotificationPostCard> {
     let post: &NotificationPostContext = meta.post.as_ref()?;
-    let title = if post.title.is_empty() {
-        NotificationLabel::NoTitle.into()
-    } else {
-        NotificationLayoutText::from(post.title.clone())
-    };
     let site = meta.site.clone();
     let has_site = site.is_some();
     Some(NotificationPostCard {
-        title,
+        title: non_empty(&post.title),
         url: post.url.clone(),
         site,
         author_name: non_empty(&post.author_name).filter(|_| has_site),
@@ -1047,12 +1040,7 @@ mod tests {
             panic!("Expected the comment layout");
         };
         let post = layout.post.expect("a card for the post");
-        assert_eq!(
-            post.title,
-            NotificationLayoutText::Text {
-                text: "Winter garden".to_string()
-            }
-        );
+        assert_eq!(post.title.as_deref(), Some("Winter garden"));
         assert_eq!(post.author_name.as_deref(), Some("Robin"));
         let replied_to = layout.replied_to.expect("the comment it replies to");
         assert_eq!(replied_to.style, NotificationQuoteStyle::Preview);
@@ -1366,7 +1354,7 @@ mod tests {
                 icon: Some("https://garden.example.com/icon.png".to_string()),
                 url: "https://garden.example.com".to_string(),
                 post: Some(NotificationPostLink {
-                    title: "Winter garden".to_string(),
+                    title: Some("Winter garden".to_string()),
                     url: "https://garden.example.com/winter".to_string(),
                 }),
             })
@@ -1483,7 +1471,7 @@ mod tests {
             })
         );
         assert_eq!(
-            layout.post.map(|post| post.title).as_deref(),
+            layout.post.and_then(|post| post.title).as_deref(),
             Some("Winter garden")
         );
         assert_eq!(
@@ -1619,15 +1607,22 @@ mod tests {
             panic!("Expected the comment layout");
         };
         let post = layout.post.expect("a card for the post");
-        assert_eq!(
-            post.title,
-            NotificationLayoutText::Label {
-                label: NotificationLabel::NoTitle
-            }
-        );
+        assert_eq!(post.title, None);
         assert_eq!(post.site, None);
         assert_eq!(post.author_name, None, "Without a site, only the title");
         assert_eq!(post.date, None);
+    }
+
+    #[test]
+    fn a_new_post_without_a_title_has_none_in_its_link() {
+        let mut note = new_post_note("new_post", None);
+        let meta = note.meta.as_mut().expect("the note has meta");
+        meta.post.as_mut().expect("the note has a post").title = String::new();
+        let NotificationLayoutContent::NewPost { layout } = notification_layout(&note).content
+        else {
+            panic!("Expected the new post layout");
+        };
+        assert_eq!(layout.post.expect("a link to the post").title, None);
     }
 
     #[test]
@@ -1678,7 +1673,6 @@ mod tests {
     #[case(NotificationLabel::OthersLikedYourPost { count: 1 }, "And \u{2068}1\u{2069} other liked your post.")]
     #[case(NotificationLabel::OthersLikedYourPost { count: 10 }, "And \u{2068}10\u{2069} others liked your post.")]
     #[case(NotificationLabel::InReplyTo { name: "Sam".to_string() }, "In reply to \u{2068}Sam\u{2069}")]
-    #[case(NotificationLabel::NoTitle, "No title")]
     #[case(NotificationLabel::Pending, "Pending")]
     fn labels_in_english(#[case] label: NotificationLabel, #[case] expected: &str) {
         assert_eq!(english(label), expected);

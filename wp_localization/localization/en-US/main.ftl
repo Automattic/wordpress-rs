@@ -124,5 +124,4 @@ notification_others_liked_your_post = { $count ->
    *[other] And { $count } others liked your post.
 }
 notification_in_reply_to = In reply to { $name }
-notification_no_title = No title
 notification_pending = Pending
