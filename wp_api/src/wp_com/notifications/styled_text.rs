@@ -101,6 +101,13 @@ fn range_mark(range: &NotificationRange) -> TextMark {
             mark.style = Some(TextRunStyle::Button);
             mark.link = web();
         }
+        // Some notes name a site with a person's range whose ID is the site's.
+        Kind::User if id(range).is_some() && id(range).map(WpComSiteId) == range.site_id => {
+            mark.link = Some(TextRunLink::Site {
+                site_id: range.site_id,
+                url: range.url.clone(),
+            });
+        }
         Kind::User => {
             let user_id = id(range).map(WpComUserId);
             if user_id.is_some() || range.url.is_some() {
@@ -318,7 +325,7 @@ mod tests {
 
     #[test]
     fn test_a_comment_with_nested_markup() {
-        // A paragraph holding bold text with a link inside it, then a quote, then a list.
+        // A paragraph with bold text and an italic link, then a quote, then a numbered list.
         let text = "Nice post! See this.\nQuoted\nfirst\nsecond\n";
         let paragraphs = paragraphs(json!({
             "text": text,
@@ -562,6 +569,21 @@ mod tests {
             })
         );
         assert_eq!(link(json!({ "type": "user" })), None);
+    }
+
+    /// A follow note's header names the followed site with a person's range whose ID is the
+    /// site's.
+    #[test]
+    fn test_a_person_range_with_the_site_id_as_its_id_links_the_site() {
+        assert_eq!(
+            link(json!({
+                "type": "user", "id": 801, "site_id": 801, "url": "https://garden.example.com"
+            })),
+            Some(TextRunLink::Site {
+                site_id: Some(WpComSiteId(801)),
+                url: Some("https://garden.example.com".to_string())
+            })
+        );
     }
 
     /// A range the server has no ID for, such as a fediverse follower's or a pingback's, comes
