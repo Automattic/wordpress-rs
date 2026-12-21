@@ -2,7 +2,7 @@
 
 Every WordPress.com notification endpoint the library has: what it's for, the parameters it sends, what comes back, and the traps a caller must know. `WPCOM_REST_API_CHECKLIST.md` lists the notification endpoints that aren't built yet.
 
-The most common task is fetching the newest page of notes, with who each is from:
+The most common task is fetching the newest page of notes with their note context, and showing each one:
 
 ```rust
 let page = client
@@ -18,12 +18,12 @@ let page = client
     .await?
     .data;
 for note in &page.notes {
-    // Who it's from, for the types that have someone.
-    let actor = note.meta.as_ref().and_then(|meta| meta.actor.as_ref());
+    let layout = notification_layout(note);
+    // Draw `layout`. Show a `NotificationLabel` with `localize_notification_label`.
 }
 ```
 
-In Swift the endpoints are `WPComApiClient.notifications`. In Kotlin they are `client.request { it.notifications().list(params) }`.
+In Swift the endpoints are `WPComApiClient.notifications`, a note's layout is `WpComNotification.layout`, and a label's text is `NotificationLabel.localizedText`. In Kotlin they are `client.request { it.notifications().list(params) }`, `notificationLayout(note)` and `label.localizedDescription()`.
 
 Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/notifications_endpoint.rs`, and the note model is in `wp_api/src/wp_com/notifications.rs`.
 
@@ -43,7 +43,8 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **A hash changes with how the note was built.** The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context can give it a new hash. So fetch notes the same way every time.
 - **Send one fixed language.** A request in a different language from the account's previous request, from any client, gives a new hash to every note it matches, up to 200. Without a `locale`, the API uses the client's language, or the account's when the client has none. So send the same language on every request.
 - **A note that doesn't exist is an empty success.** Fetching a note that doesn't exist, or that the user can't see, returns a page with no notes, not an error. A note that can't be parsed also leaves `notes` empty, and is listed in `unparsable_notes`.
-- **Positions count UTF-16 units.** A range's or medium's `indices` count UTF-16 units, as a Kotlin `String` and an `NSString` do. Ranges can nest, overlap and cover no text, and some end past their text.
+- **Positions count UTF-16 units.** A range's or medium's `indices` count UTF-16 units, as a Kotlin `String` and an `NSString` do. Ranges can nest, overlap and cover no text, and some end past their text. `notification_text_styled_runs` and `notification_block_styled_runs` turn them into runs that fit.
+- **Note context is asked for, not sent.** Without `include_context`, a note's `meta` has no actor, summary, post, site or parent comment, and every note's layout is a notice.
 - **A note that can't be parsed doesn't fail its page.** It's listed in the page's `unparsable_notes`, with its ID and type when those could be parsed.
 - **A write's parameters all go in the body.** The API reads `counts`, `time` and `source` from the body only, and `read/all` refuses a `time` in the address. The client's language, if it has one, still goes in the address.
 - **Marking every note read can't be narrowed to a type.** `mark_all_read` takes only a time and `source`, and the API refuses a time more than a day ahead. To mark only some notes, mark them by ID with `mark_read`.
@@ -144,6 +145,20 @@ Public documentation: [`POST /notifications/seen`](https://developer.wordpress.c
 ## `GET /rest/v1.1/me?fields=has_unseen_notes`
 
 Whether the account has a note newer than the seen time: whether the bell should be lit. Method `me().unseen_notes()`, response `WpComUnseenNotes`. A missing flag is an error, not a clear bell. The server answers from a cached record of the account's newest note and seen time, and answers `false` when that record is missing. So the flag can be `false` while a note newer than the seen time exists.
+
+## Showing a note
+
+`notification_layout` builds a `NotificationLayout` from a note: its title, a line to show in a list, and its content in one of five layouts, as WordPress.com's web notifications panel shows it. A note needs its note context to get one of the four special layouts:
+
+| Layout | Note types |
+|---|---|
+| Comment | `comment`, and `automattcher` for a mention in a comment |
+| Reactions | `like`, `comment_like`, `reblog` |
+| Follow | `follow`, `activitypub_followed_note`, `activitypub_interaction_note` |
+| New post | `new_post`, and `automattcher` for a mention in a post |
+| Notice | every other type, and every note without note context |
+
+Text the API wrote comes through as it was sent, as styled runs where it has ranges. A label the library writes, such as "12 likes on your post", is a `NotificationLabel`, in the web panel's words. `localize_notification_label` returns it in the user's language, or in English until it's translated.
 
 ## Testing against WordPress.com
 
