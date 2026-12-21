@@ -11,8 +11,8 @@ use crate::{
         WpComSiteId,
         me::WpComUserId,
         styled_text::{
-            ListKind, StyledText, StyledTextRun, TextMark, TextRunAttachment, TextRunLink,
-            TextRunStyle, styled_runs,
+            ListKind, StyledTextRun, TextMark, TextRunAttachment, TextRunLink, TextRunStyle,
+            styled_runs,
         },
     },
 };
@@ -25,7 +25,7 @@ use crate::{
 /// the end goes at the end.
 #[uniffi::export]
 pub fn notification_text_styled_runs(text: &NotificationText) -> Vec<StyledTextRun> {
-    notification_styled_text(&text.text, &text.ranges, &text.media).runs
+    notification_styled_text(&text.text, &text.ranges, &text.media)
 }
 
 /// Turns a body block's text into runs to show, in the order of its text.
@@ -35,35 +35,25 @@ pub fn notification_text_styled_runs(text: &NotificationText) -> Vec<StyledTextR
 /// placed past the end goes at the end.
 #[uniffi::export]
 pub fn notification_block_styled_runs(block: &NotificationBlock) -> Vec<StyledTextRun> {
-    notification_styled_text(&block.text, &block.ranges, &block.media).runs
+    notification_styled_text(&block.text, &block.ranges, &block.media)
 }
 
-pub(super) fn notification_styled_text(
+fn notification_styled_text(
     text: &str,
     ranges: &[NotificationRange],
     media: &[NotificationMedia],
-) -> StyledText {
-    let mut nothing_to_show = 0;
+) -> Vec<StyledTextRun> {
     // Ranges come before media, which matters where they tie.
-    let mut marks: Vec<TextMark> = ranges
-        .iter()
-        .map(|range| range_mark(range, &mut nothing_to_show))
-        .collect();
-    marks.extend(
-        media
-            .iter()
-            .map(|medium| media_mark(medium, &mut nothing_to_show)),
-    );
-    let mut styled = styled_runs(text, &marks);
-    styled.adjustments.nothing_to_show += nothing_to_show;
-    styled
+    let mut marks: Vec<TextMark> = ranges.iter().map(range_mark).collect();
+    marks.extend(media.iter().map(media_mark));
+    styled_runs(text, &marks)
 }
 
-fn range_mark(range: &NotificationRange, nothing_to_show: &mut u64) -> TextMark {
+fn range_mark(range: &NotificationRange) -> TextMark {
     use NotificationRangeKind as Kind;
 
     let mut mark = TextMark {
-        indices: Some((range.indices.start, range.indices.end)),
+        indices: (range.indices.start, range.indices.end),
         id: match &range.id {
             Some(NotificationRangeId::Local { value }) => Some(value.clone()),
             Some(NotificationRangeId::Id { .. }) | None => None,
@@ -93,14 +83,12 @@ fn range_mark(range: &NotificationRange, nothing_to_show: &mut u64) -> TextMark 
         Kind::ListItem => mark.is_list_item = true,
         Kind::LineBreak => mark.attachment = Some(TextRunAttachment::LineBreak),
         Kind::HorizontalRule => mark.attachment = Some(TextRunAttachment::Separator),
-        Kind::Noticon => match &range.value {
-            Some(character) => {
-                mark.attachment = Some(TextRunAttachment::Icon {
-                    character: character.clone(),
-                });
-            }
-            None => *nothing_to_show += 1,
-        },
+        Kind::Noticon => {
+            mark.attachment = range
+                .value
+                .clone()
+                .map(|character| TextRunAttachment::Icon { character });
+        }
         Kind::Match => {
             mark.style = Some(TextRunStyle::Highlight);
             mark.link = web();
@@ -163,26 +151,20 @@ fn range_mark(range: &NotificationRange, nothing_to_show: &mut u64) -> TextMark 
     mark
 }
 
-fn media_mark(medium: &NotificationMedia, nothing_to_show: &mut u64) -> TextMark {
-    let mut mark = TextMark {
-        indices: Some((medium.indices.start, medium.indices.end)),
+fn media_mark(medium: &NotificationMedia) -> TextMark {
+    TextMark {
+        indices: (medium.indices.start, medium.indices.end),
         id: medium.id.clone(),
         parent: medium.parent.clone(),
+        attachment: medium.url.clone().map(|url| TextRunAttachment::Image {
+            url,
+            width: pixels(medium.width.as_deref()),
+            height: pixels(medium.height.as_deref()),
+            is_emoji: medium.emoji == Some(true),
+            is_badge: medium.kind == NotificationMediaKind::Badge,
+        }),
         ..Default::default()
-    };
-    match &medium.url {
-        Some(url) => {
-            mark.attachment = Some(TextRunAttachment::Image {
-                url: url.clone(),
-                width: pixels(medium.width.as_deref()),
-                height: pixels(medium.height.as_deref()),
-                is_emoji: medium.emoji == Some(true),
-                is_badge: medium.kind == NotificationMediaKind::Badge,
-            });
-        }
-        None => *nothing_to_show += 1,
     }
-    mark
 }
 
 /// The ID a post or comment range names. A [`NotificationRangeId::Local`] names nothing.
@@ -288,14 +270,10 @@ mod tests {
 
     #[test]
     fn test_a_noticon_without_a_character_is_left_out() {
-        let text = notification_styled_text(
-            "abc",
-            &block(json!({ "text": "abc", "ranges": [{ "type": "noticon", "indices": [0, 0] }] }))
-                .ranges,
-            &[],
-        );
-        assert_eq!(text.runs.len(), 1);
-        assert_eq!(text.adjustments.nothing_to_show, 1);
+        let runs =
+            runs(json!({ "text": "abc", "ranges": [{ "type": "noticon", "indices": [0, 0] }] }));
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].attachment, None);
     }
 
     #[test]
@@ -443,9 +421,8 @@ mod tests {
             ],
             "media": [{ "type": "image", "indices": [9, 9], "url": "https://example.com/a.png" }]
         }));
-        let text = notification_styled_text(&block.text, &block.ranges, &block.media);
-        let summary: Vec<_> = text
-            .runs
+        let runs = notification_block_styled_runs(&block);
+        let summary: Vec<_> = runs
             .iter()
             .map(|run| {
                 (
@@ -463,9 +440,6 @@ mod tests {
                 ("", vec![], true),
             ]
         );
-        assert_eq!(text.adjustments.end_past_text, 1);
-        assert_eq!(text.adjustments.start_past_text, 2);
-        assert_eq!(text.adjustments.reversed, 1);
     }
 
     #[test]

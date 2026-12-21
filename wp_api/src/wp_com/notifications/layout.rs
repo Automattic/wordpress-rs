@@ -5,7 +5,7 @@ use super::{
     NotificationActor, NotificationBlock, NotificationBlockKind, NotificationIds, NotificationMeta,
     NotificationParentComment, NotificationPostContext, NotificationRangeId, NotificationRangeKind,
     NotificationSiteContext, NotificationText, NotificationType, WpComNotification,
-    styled_runs::notification_styled_text,
+    styled_runs::{notification_block_styled_runs, notification_text_styled_runs},
 };
 use crate::{
     date::WpGmtDateTime,
@@ -887,11 +887,11 @@ fn is_empty(ids: &NotificationIds) -> bool {
 }
 
 fn text_runs(text: &NotificationText) -> Vec<StyledTextRun> {
-    notification_styled_text(&text.text, &text.ranges, &text.media).runs
+    notification_text_styled_runs(text)
 }
 
 fn block_runs(block: &NotificationBlock) -> Vec<StyledTextRun> {
-    notification_styled_text(&block.text, &block.ranges, &block.media).runs
+    notification_block_styled_runs(block)
 }
 
 #[cfg(test)]

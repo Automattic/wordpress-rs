@@ -131,7 +131,7 @@ pub enum TextRunAttachment {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextMark {
     /// From the start up to, but not including, the end, in UTF-16 units, as sent.
-    pub indices: Option<(u32, u32)>,
+    pub indices: (u32, u32),
     pub style: Option<TextRunStyle>,
     pub link: Option<TextRunLink>,
     pub attachment: Option<TextRunAttachment>,
@@ -155,32 +155,6 @@ impl TextMark {
     fn styles_or_links(&self) -> bool {
         self.style.is_some() || self.link.is_some() || self.is_list_item
     }
-}
-
-/// How often each rule for a position that doesn't fit the text was used.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct StyledTextAdjustments {
-    /// Ranges with no position, which were left out.
-    pub no_position: u64,
-    /// Ranges that end before they start, which were made to cover no text at their start.
-    pub reversed: u64,
-    /// Ranges that start after the end of the text, which were moved to the end of the text.
-    pub start_past_text: u64,
-    /// Ranges that end after the end of the text, which were cut at the end of the text.
-    pub end_past_text: u64,
-    /// Ranges with a position between the two halves of a character that takes two UTF-16
-    /// units, which were widened to the whole character.
-    pub inside_character: u64,
-    /// Attachments covering text that another attachment covers, which were left out.
-    pub overlapping_attachment: u64,
-    /// Ranges of a kind that shows something, but without what to show, such as an image with
-    /// no address. Those were left out.
-    pub nothing_to_show: u64,
-}
-
-pub(crate) struct StyledText {
-    pub runs: Vec<StyledTextRun>,
-    pub adjustments: StyledTextAdjustments,
 }
 
 /// Where each character of a text starts, in UTF-16 units and in bytes.
@@ -254,47 +228,30 @@ impl Placed {
 
 /// Resolves `marks` over `text` into runs.
 ///
-/// Positions that don't fit the text never fail: a missing one leaves the mark out, a reversed
-/// one covers no text at its start, one past the end of the text is moved to the end, and one
-/// between the two halves of a character is widened to the whole character.
-pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> StyledText {
+/// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
+/// at its start. One past the end of the text is moved to the end. One between the two halves of
+/// a character is widened to the whole character.
+pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> {
     let index = Utf16Index::new(text);
     let length = index.len();
-    let mut adjustments = StyledTextAdjustments::default();
 
-    let mut placed = Vec::with_capacity(marks.len());
-    for (order, mark) in marks.iter().enumerate() {
-        let Some((mut start, mut end)) = mark.indices else {
-            adjustments.no_position += 1;
-            continue;
-        };
-        if start > end {
-            adjustments.reversed += 1;
-            end = start;
-        }
-        if start > length {
-            adjustments.start_past_text += 1;
-            start = length;
-            end = length;
-        } else if end > length {
-            adjustments.end_past_text += 1;
-            end = length;
-        }
-        let snapped_start = index.floor(start);
-        let snapped_end = if end == start {
-            snapped_start
-        } else {
-            index.ceil(end)
-        };
-        if (snapped_start, snapped_end) != (start, end) {
-            adjustments.inside_character += 1;
-        }
-        placed.push(Placed {
-            start: snapped_start,
-            end: snapped_end,
-            order,
-        });
-    }
+    let placed: Vec<Placed> = marks
+        .iter()
+        .enumerate()
+        .map(|(order, mark)| {
+            let (start, end) = mark.indices;
+            let end = end.max(start);
+            let (start, end) = if start > length {
+                (length, length)
+            } else {
+                (start, end.min(length))
+            };
+            let is_empty = start == end;
+            let start = index.floor(start);
+            let end = if is_empty { start } else { index.ceil(end) };
+            Placed { start, end, order }
+        })
+        .collect();
 
     let list_styles = list_item_styles(marks, &placed);
     let style_of = |placed: &Placed| -> Option<TextRunStyle> {
@@ -315,9 +272,11 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> StyledText {
         .sort_by_key(|placed| (placed.start, u32::MAX - placed.len(), placed.order));
     let mut attachment_spans: Vec<&Placed> = Vec::new();
     for attachment in covering_attachments {
-        match attachment_spans.last() {
-            Some(last) if attachment.start < last.end => adjustments.overlapping_attachment += 1,
-            _ => attachment_spans.push(attachment),
+        if attachment_spans
+            .last()
+            .is_none_or(|last| attachment.start >= last.end)
+        {
+            attachment_spans.push(attachment);
         }
     }
     let inside_attachment = |position: u32| {
@@ -427,7 +386,7 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> StyledText {
     }
     push_points_at(length, &mut runs);
 
-    StyledText { runs, adjustments }
+    runs
 }
 
 /// The styles of the marks over a run, outermost first, and the link of the innermost one with
@@ -513,7 +472,7 @@ mod tests {
 
     fn style(start: u32, end: u32, style: TextRunStyle) -> TextMark {
         TextMark {
-            indices: Some((start, end)),
+            indices: (start, end),
             style: Some(style),
             ..Default::default()
         }
@@ -521,7 +480,7 @@ mod tests {
 
     fn web(start: u32, end: u32, url: &str) -> TextMark {
         TextMark {
-            indices: Some((start, end)),
+            indices: (start, end),
             link: Some(TextRunLink::Web {
                 url: url.to_string(),
             }),
@@ -531,7 +490,7 @@ mod tests {
 
     fn attachment(start: u32, end: u32, attachment: TextRunAttachment) -> TextMark {
         TextMark {
-            indices: Some((start, end)),
+            indices: (start, end),
             attachment: Some(attachment),
             ..Default::default()
         }
@@ -545,13 +504,9 @@ mod tests {
 
     /// Each run as its text and styles.
     fn texts_and_styles(text: &str, marks: &[TextMark]) -> Vec<(String, Vec<TextRunStyle>)> {
-        let styled = styled_runs(text, marks);
-        check_runs(text, &styled.runs);
-        styled
-            .runs
-            .into_iter()
-            .map(|run| (run.text, run.styles))
-            .collect()
+        let runs = styled_runs(text, marks);
+        check_runs(text, &runs);
+        runs.into_iter().map(|run| (run.text, run.styles)).collect()
     }
 
     /// The runs follow one another, and their text is the whole text.
@@ -586,7 +541,7 @@ mod tests {
 
     #[test]
     fn test_empty_text_has_no_runs() {
-        assert!(styled_runs("", &[]).runs.is_empty());
+        assert!(styled_runs("", &[]).is_empty());
     }
 
     #[test]
@@ -635,37 +590,20 @@ mod tests {
     }
 
     #[test]
-    fn test_a_range_with_no_position_is_left_out() {
-        let marks = [TextMark {
-            style: Some(Bold),
-            ..Default::default()
-        }];
-        let styled = styled_runs("abcd", &marks);
-        assert_eq!(styled.runs.len(), 1);
-        assert!(styled.runs[0].styles.is_empty());
-        assert_eq!(styled.adjustments.no_position, 1);
-    }
-
-    #[test]
     fn test_a_range_past_the_end_is_cut_at_the_end() {
-        let styled = styled_runs("abcd", &[style(2, 9, Bold)]);
-        check_runs("abcd", &styled.runs);
-        assert_eq!(styled.runs[1].text, "cd");
-        assert_eq!(styled.runs[1].styles, [Bold]);
-        assert_eq!(styled.adjustments.end_past_text, 1);
+        let runs = styled_runs("abcd", &[style(2, 9, Bold)]);
+        check_runs("abcd", &runs);
+        assert_eq!(runs[1].text, "cd");
+        assert_eq!(runs[1].styles, [Bold]);
     }
 
     #[test]
     fn test_a_range_that_starts_past_the_end_covers_nothing() {
         let marks = [style(7, 9, Bold), attachment(6, 6, icon("\u{f300}"))];
-        let styled = styled_runs("abcd", &marks);
-        check_runs("abcd", &styled.runs);
-        assert_eq!(styled.adjustments.start_past_text, 2);
-        let [text, icon_run] = &styled.runs[..] else {
-            panic!(
-                "Expected the text, then the icon at its end: {:?}",
-                styled.runs
-            );
+        let runs = styled_runs("abcd", &marks);
+        check_runs("abcd", &runs);
+        let [text, icon_run] = &runs[..] else {
+            panic!("Expected the text, then the icon at its end: {:?}", runs);
         };
         assert!(text.styles.is_empty());
         assert_eq!(icon_run.utf16_offset, 4);
@@ -678,16 +616,12 @@ mod tests {
             style(3, 1, Bold),
             attachment(3, 1, TextRunAttachment::LineBreak),
         ];
-        let styled = styled_runs("abcd", &marks);
-        check_runs("abcd", &styled.runs);
-        assert_eq!(styled.adjustments.reversed, 2);
-        let texts: Vec<_> = styled.runs.iter().map(|run| run.text.as_str()).collect();
+        let runs = styled_runs("abcd", &marks);
+        check_runs("abcd", &runs);
+        let texts: Vec<_> = runs.iter().map(|run| run.text.as_str()).collect();
         assert_eq!(texts, ["abc", "", "d"]);
-        assert_eq!(
-            styled.runs[1].attachment,
-            Some(TextRunAttachment::LineBreak)
-        );
-        assert!(styled.runs.iter().all(|run| run.styles.is_empty()));
+        assert_eq!(runs[1].attachment, Some(TextRunAttachment::LineBreak));
+        assert!(runs.iter().all(|run| run.styles.is_empty()));
     }
 
     #[test]
@@ -695,10 +629,9 @@ mod tests {
         // "😀" and "𝄞" each take two UTF-16 units, "é" one.
         let text = "😀 café 𝄞 end";
         let marks = [style(3, 7, Bold), style(8, 10, Italic)];
-        let styled = styled_runs(text, &marks);
-        check_runs(text, &styled.runs);
-        let runs: Vec<_> = styled
-            .runs
+        let runs = styled_runs(text, &marks);
+        check_runs(text, &runs);
+        let runs: Vec<_> = runs
             .iter()
             .map(|run| (run.text.as_str(), run.utf16_offset, run.utf16_length))
             .collect();
@@ -712,32 +645,28 @@ mod tests {
                 (" end", 10, 4)
             ]
         );
-        assert_eq!(styled.adjustments, StyledTextAdjustments::default());
     }
 
     #[test]
     fn test_a_position_inside_a_character_widens_to_the_whole_character() {
         // Both ends of the range fall between the halves of an emoji.
         let text = "a😀b😀c";
-        let styled = styled_runs(text, &[style(2, 5, Bold)]);
-        check_runs(text, &styled.runs);
-        let runs: Vec<_> = styled
-            .runs
+        let runs = styled_runs(text, &[style(2, 5, Bold)]);
+        check_runs(text, &runs);
+        let runs: Vec<_> = runs
             .iter()
             .map(|run| (run.text.as_str(), run.styles.clone()))
             .collect();
         assert_eq!(runs, [("a", vec![]), ("😀b😀", vec![Bold]), ("c", vec![])]);
-        assert_eq!(styled.adjustments.inside_character, 1);
     }
 
     #[test]
     fn test_an_empty_range_inside_a_character_moves_to_its_start() {
         let text = "a😀b";
-        let styled = styled_runs(text, &[attachment(2, 2, TextRunAttachment::LineBreak)]);
-        check_runs(text, &styled.runs);
-        let texts: Vec<_> = styled.runs.iter().map(|run| run.text.as_str()).collect();
+        let runs = styled_runs(text, &[attachment(2, 2, TextRunAttachment::LineBreak)]);
+        check_runs(text, &runs);
+        let texts: Vec<_> = runs.iter().map(|run| run.text.as_str()).collect();
         assert_eq!(texts, ["a", "", "😀b"]);
-        assert_eq!(styled.adjustments.inside_character, 1);
     }
 
     #[test]
@@ -755,10 +684,9 @@ mod tests {
             attachment(2, 6, image.clone()),
             style(3, 4, Bold),
         ];
-        let styled = styled_runs("a [alt] b", &marks);
-        check_runs("a [alt] b", &styled.runs);
-        let runs: Vec<_> = styled
-            .runs
+        let runs = styled_runs("a [alt] b", &marks);
+        check_runs("a [alt] b", &runs);
+        let summary: Vec<_> = runs
             .iter()
             .map(|run| {
                 (
@@ -769,14 +697,14 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            runs,
+            summary,
             [
                 ("a ", vec![Code], false),
                 ("[alt", vec![Code], true),
                 ("] b", vec![Code], false),
             ]
         );
-        assert_eq!(styled.runs[1].attachment, Some(image));
+        assert_eq!(runs[1].attachment, Some(image));
     }
 
     #[test]
@@ -786,10 +714,9 @@ mod tests {
             attachment(2, 5, icon("2")),
             attachment(3, 4, icon("3")),
         ];
-        let styled = styled_runs("abcdef", &marks);
-        check_runs("abcdef", &styled.runs);
-        let attachments: Vec<_> = styled
-            .runs
+        let runs = styled_runs("abcdef", &marks);
+        check_runs("abcdef", &runs);
+        let attachments: Vec<_> = runs
             .iter()
             .map(|run| (run.text.as_str(), run.attachment.clone()))
             .collect();
@@ -801,7 +728,6 @@ mod tests {
                 ("ef", None)
             ]
         );
-        assert_eq!(styled.adjustments.overlapping_attachment, 1);
     }
 
     #[test]
@@ -813,10 +739,9 @@ mod tests {
             attachment(4, 4, icon("3")),
             attachment(2, 2, TextRunAttachment::Separator),
         ];
-        let styled = styled_runs("abcd", &marks);
-        check_runs("abcd", &styled.runs);
-        let runs: Vec<_> = styled
-            .runs
+        let runs = styled_runs("abcd", &marks);
+        check_runs("abcd", &runs);
+        let runs: Vec<_> = runs
             .iter()
             .map(|run| {
                 (
@@ -850,11 +775,11 @@ mod tests {
             parent: Some("1".to_string()),
             ..attachment(0, 0, icon("x"))
         };
-        let styled = styled_runs("abcd", &[link, image]);
-        check_runs("abcd", &styled.runs);
-        assert_eq!(styled.runs[0].attachment, Some(icon("x")));
+        let runs = styled_runs("abcd", &[link, image]);
+        check_runs("abcd", &runs);
+        assert_eq!(runs[0].attachment, Some(icon("x")));
         assert_eq!(
-            styled.runs[0].link,
+            runs[0].link,
             Some(TextRunLink::Web {
                 url: "https://example.com".to_string()
             })
@@ -873,24 +798,19 @@ mod tests {
             parent: Some("1".to_string()),
             ..attachment(0, 0, icon("b"))
         };
-        let styled = styled_runs("x", &[style(0, 1, Bold), a, b]);
-        check_runs("x", &styled.runs);
-        assert!(styled.runs[0].styles.is_empty());
+        let runs = styled_runs("x", &[style(0, 1, Bold), a, b]);
+        check_runs("x", &runs);
+        assert!(runs[0].styles.is_empty());
     }
 
     #[test]
     fn test_attachments_in_empty_text() {
-        let styled = styled_runs(
+        let runs = styled_runs(
             "",
             &[attachment(0, 0, icon("x")), attachment(0, 3, icon("y"))],
         );
-        let attachments: Vec<_> = styled
-            .runs
-            .iter()
-            .map(|run| run.attachment.clone())
-            .collect();
+        let attachments: Vec<_> = runs.iter().map(|run| run.attachment.clone()).collect();
         assert_eq!(attachments, [Some(icon("x")), Some(icon("y"))]);
-        assert_eq!(styled.adjustments.end_past_text, 1);
     }
 
     #[test]
@@ -899,10 +819,9 @@ mod tests {
             web(0, 6, "https://example.com/outer"),
             web(2, 4, "https://example.com/inner"),
         ];
-        let styled = styled_runs("abcdef", &marks);
-        check_runs("abcdef", &styled.runs);
-        let links: Vec<_> = styled
-            .runs
+        let runs = styled_runs("abcdef", &marks);
+        check_runs("abcdef", &runs);
+        let links: Vec<_> = runs
             .iter()
             .map(|run| match &run.link {
                 Some(TextRunLink::Web { url }) => url.trim_start_matches("https://example.com/"),
@@ -917,12 +836,12 @@ mod tests {
         // A numbered list of two items, the second holding a bulleted list of one.
         let text = "one\ntwo\nsub\n";
         let item = |start, end| TextMark {
-            indices: Some((start, end)),
+            indices: (start, end),
             is_list_item: true,
             ..Default::default()
         };
         let list = |start, end, kind| TextMark {
-            indices: Some((start, end)),
+            indices: (start, end),
             list: Some(kind),
             ..Default::default()
         };
@@ -952,7 +871,7 @@ mod tests {
     #[test]
     fn test_a_list_item_outside_a_list_has_a_bullet() {
         let marks = [TextMark {
-            indices: Some((0, 3)),
+            indices: (0, 3),
             is_list_item: true,
             ..Default::default()
         }];
