@@ -148,7 +148,7 @@ Whether the account has a note newer than the seen time: whether the bell should
 
 ## Showing a note
 
-`notification_layout` builds a `NotificationLayout` from a note: its title, a line to show in a list, and its content in one of five layouts, as WordPress.com's web notifications panel shows it. A note needs its note context to get one of the four special layouts:
+`notification_layout` builds a `NotificationLayout` from a note: its title, a line to show in a list, and its content in one of five layouts, modelled on WordPress.com's web notifications panel. A note needs its note context to get one of the four special layouts:
 
 | Layout | Note types |
 |---|---|

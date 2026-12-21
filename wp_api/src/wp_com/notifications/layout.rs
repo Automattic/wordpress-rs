@@ -1,5 +1,5 @@
-//! How to show a note: one of five layouts, built from the note context the way the web
-//! notifications panel builds them.
+//! How to show a note: one of five layouts, built from the note context and modelled on
+//! WordPress.com's web notifications panel.
 
 use super::{
     NotificationActor, NotificationBlock, NotificationBlockKind, NotificationIds, NotificationMeta,
@@ -18,10 +18,11 @@ use wp_localization_macro::WpDeriveLocalizable;
 const STAR_NOTICON: &str = "\u{f408}";
 const REBLOG_NOTICON: &str = "\u{f805}";
 
-/// Picks the layout for a note and builds it, as the web notifications panel does.
+/// Picks the layout for a note and builds it. The layouts are modelled on WordPress.com's web
+/// notifications panel.
 ///
 /// A note needs its note context (`include_context` when it was fetched) to get one of the
-/// four special layouts: without the person it's from, it's shown as a
+/// four special layouts. Without the person it's from, it's shown as a
 /// [`NotificationLayoutContent::Notice`] built from its header and body, and
 /// [`NotificationLayout::fallback`] says why. This never fails.
 #[uniffi::export]
@@ -108,7 +109,8 @@ pub struct NotificationLayout {
 /// The note's content, in one of five layouts.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NotificationLayoutContent {
-    /// A comment, under the comment it replies to. Comments, and mentions in a comment.
+    /// A comment, under the comment it replies to. For a comment note, and for a mention in a
+    /// comment.
     Comment { layout: NotificationCommentLayout },
     /// People who liked or reblogged a post or comment.
     Reactions { layout: NotificationReactionsLayout },
@@ -261,7 +263,8 @@ pub enum NotificationHeadline {
     Summary {
         /// The note's icon, usually the avatar of who it's from.
         icon: Option<String>,
-        /// Where the icon leads: the person's website.
+        /// Where the icon leads: the person's WordPress.com profile, or else the website they
+        /// gave.
         actor_url: Option<String>,
         /// The summary, which the API wrote, with its people and posts linked.
         summary: Vec<StyledParagraph>,
@@ -345,7 +348,7 @@ pub enum NotificationQuoteStyle {
     /// A small preview on one or two lines, with its author's name and time on one line. The
     /// web panel leaves out the text the comment itself quotes, unless that's all it has.
     Preview,
-    /// The comment, cut at a word after about 300 characters.
+    /// The comment, to cut at a word after about 300 characters.
     Excerpt,
 }
 
@@ -751,7 +754,7 @@ fn meta_line(note: &WpComNotification) -> NotificationMetaLine {
     }
 }
 
-/// A text the API sends empty when there's none, as `None` when it's empty.
+/// `None` for an empty text, which the API sends for a value it doesn't have.
 fn non_empty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
