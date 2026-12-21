@@ -379,8 +379,8 @@ pub struct NotificationRange {
     #[uniffi(default = None)]
     pub id: Option<NotificationRangeId>,
     /// The [`NotificationRangeId::Local`] of the range this one is inside, in the same block. It
-    /// can match no range there, because a range sent with a [`NotificationRangeId::Id`] has its
-    /// local value left out. It means nothing outside the response.
+    /// can match no range there, because a range whose element has an `id` in the HTML is sent
+    /// with that ID instead of its local value. It means nothing outside the response.
     #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub parent: Option<String>,

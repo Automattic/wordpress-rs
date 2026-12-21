@@ -44,7 +44,7 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **Send one fixed language.** A request in a different language from the account's previous request, from any client, gives a new hash to every note it matches, up to 200. Without a `locale`, the API uses the client's language, or the account's when the client has none. So send the same language on every request.
 - **A note that doesn't exist is an empty success.** Fetching a note that doesn't exist, or that the user can't see, returns a page with no notes, not an error. A note that can't be parsed also leaves `notes` empty, and is listed in `unparsable_notes`.
 - **Positions count UTF-16 units.** A range's or medium's `indices` count UTF-16 units, as a Kotlin `String` and an `NSString` do. Ranges can nest, overlap and cover no text, and some end past their text. `notification_text_styled_paragraphs` and `notification_block_styled_paragraphs` turn them into paragraphs to show.
-- **Note context is asked for, not sent.** Without `include_context`, a note's `meta` has no actor, summary, post, site or parent comment, and every note's layout is a notice.
+- **Without note context, every note is a notice.** `notification_layout` needs the note context's `actor` for any other layout, so list notes with `include_context`. Without it, a note's `meta` has no actor, summary, post, site or parent comment.
 - **A note that can't be parsed doesn't fail its page.** It's listed in the page's `unparsable_notes`, with its ID and type when those could be parsed.
 - **A write's parameters all go in the body.** The API reads `counts`, `time` and `source` from the body only, and `read/all` refuses a `time` in the address. The client's language, if it has one, still goes in the address.
 - **Marking every note read can't be narrowed to a type.** `mark_all_read` takes only a time and `source`, and the API refuses a time more than a day ahead. To mark only some notes, mark them by ID with `mark_read`.
@@ -148,17 +148,17 @@ Whether the account has a note newer than the seen time: whether the bell should
 
 ## Showing a note
 
-`notification_layout` builds a `NotificationLayout` from a note: its title, a line to show in a list, and its content in one of five layouts, modelled on WordPress.com's web notifications panel. A note needs its note context to get one of the four special layouts:
+`notification_layout` builds a `NotificationLayout` from a note: its title, a line to show in a list, and its content in one of five layouts, modelled on WordPress.com's web notifications panel. A note needs its note context to get any layout but the notice:
 
 | Layout | Note types |
 |---|---|
-| Comment | `comment`, and `automattcher` for a mention in a comment |
+| Comment | `comment`, and `automattcher` for any mention that isn't a post mention |
 | Reactions | `like`, `comment_like`, `reblog` |
 | Follow | `follow`, `activitypub_followed_note`, `activitypub_interaction_note` |
-| New post | `new_post`, and `automattcher` for a mention in a post |
+| New post | `new_post`, and `automattcher` for a mention in a post, when the note context has the post and its site |
 | Notice | every other type, and every note without note context |
 
-The note's summary, body blocks and quoted comment come as styled paragraphs, and so does its header unless it's shown as a site card. A label the library writes, such as "12 likes on your post", is a `NotificationLabel`. `localize_notification_label` returns it in the user's language, or in English until it's translated.
+Where a layout shows the note's summary, header lines, body blocks or quoted comment, it gives them as `StyledParagraph`s. A label the library writes, such as "12 likes on your post", is a `NotificationLabel`. `localize_notification_label` returns it in the user's language, or in English until it's translated.
 
 ## Testing against WordPress.com
 
