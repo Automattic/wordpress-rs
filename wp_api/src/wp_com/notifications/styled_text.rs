@@ -101,8 +101,7 @@ fn range_mark(range: &NotificationRange) -> TextMark {
             mark.style = Some(TextRunStyle::Button);
             mark.link = web();
         }
-        // Some notes name a site with a person's range whose ID is the site's.
-        Kind::User if id(range).is_some() && id(range).map(WpComSiteId) == range.site_id => {
+        Kind::User if names_its_site(range) => {
             mark.link = Some(TextRunLink::Site {
                 site_id: range.site_id,
                 url: range.url.clone(),
@@ -189,6 +188,12 @@ fn signed_id(range: &NotificationRange) -> Option<i64> {
 /// The ID a person or site range names.
 fn id(range: &NotificationRange) -> Option<u64> {
     signed_id(range).and_then(|id| u64::try_from(id).ok())
+}
+
+/// Whether a person's range names a site, not a person. A follow note's header names the followed
+/// site this way, with the site's ID as the range's ID.
+pub(super) fn names_its_site(range: &NotificationRange) -> bool {
+    range.site_id.is_some() && id(range).map(WpComSiteId) == range.site_id
 }
 
 /// A number of pixels, such as `"256"`. Anything else, such as `"100%"`, is `None`.

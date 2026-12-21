@@ -6,7 +6,9 @@ use super::{
     NotificationIds, NotificationMeta, NotificationParentComment, NotificationPostContext,
     NotificationRangeId, NotificationRangeKind, NotificationSiteContext, NotificationText,
     NotificationType, WpComNotification,
-    styled_text::{notification_block_styled_paragraphs, notification_text_styled_paragraphs},
+    styled_text::{
+        names_its_site, notification_block_styled_paragraphs, notification_text_styled_paragraphs,
+    },
 };
 use crate::{
     date::WpGmtDateTime,
@@ -27,6 +29,8 @@ const REBLOG_NOTICON: &str = "\u{f805}";
 /// the notice. Without the person it's from, it's shown as a
 /// [`NotificationLayoutContent::Notice`] built from its header and body, and
 /// [`NotificationLayout::fallback`] says why. This never fails.
+///
+/// The content also needs the note's header and body (`include_body`). The title and preview don't.
 #[uniffi::export]
 pub fn notification_layout(note: &WpComNotification) -> NotificationLayout {
     let preview = preview(note);
@@ -189,7 +193,8 @@ pub struct NotificationReactionsLayout {
     /// The people, and what the API wrote about them. Without the post's block when there's a
     /// card for it, and without the text blocks when [`Self::others`] is set.
     pub body: Vec<NotificationLayoutBlock>,
-    /// A line for the people the body doesn't list: the API lists ten at most.
+    /// A line for the people the body doesn't list: the API lists ten at most. `None` when the
+    /// body lists no one, such as in a note fetched without its body.
     pub others: Option<NotificationOthers>,
 }
 
@@ -475,17 +480,18 @@ fn context_title(note: &WpComNotification) -> Option<NotificationLayoutText> {
 
 fn preview(note: &WpComNotification) -> Option<String> {
     let meta = note.meta.as_ref();
-    match &note.note_type {
+    let text = match &note.note_type {
         NotificationType::Comment | NotificationType::Automattcher => {
-            note.subject.get(1).map(|line| line.text.clone())
+            note.subject.get(1).map(|line| &line.text)
         }
         NotificationType::CommentLike => meta
             .and_then(|meta| meta.parent_comment.as_ref())
-            .map(|comment| comment.text.clone()),
+            .map(|comment| &comment.text),
         _ => meta
             .and_then(|meta| meta.post.as_ref())
-            .map(|post| post.title.clone()),
-    }
+            .map(|post| &post.title),
+    };
+    text.and_then(|text| non_empty(text))
 }
 
 fn comment(
@@ -565,7 +571,8 @@ fn reactions(
         .filter(|block| block.kind == Some(NotificationBlockKind::User))
         .count() as u64;
     let others = meta.actor_count.unwrap_or(0).saturating_sub(people);
-    let others = (others > 0).then(|| NotificationOthers {
+    // Without anyone listed, such as in a note fetched without its body, there are no "others".
+    let others = (people > 0 && others > 0).then(|| NotificationOthers {
         count: others,
         label: others_label(others),
         url: note
@@ -681,13 +688,7 @@ fn header_site(header: &[NotificationText]) -> Option<NotificationSiteCard> {
     let url = range.url.clone()?;
     let is_site = match &range.kind {
         NotificationRangeKind::Site => true,
-        // Some notes name a site with a person's range whose ID is the site's.
-        NotificationRangeKind::User => match (&range.id, range.site_id) {
-            (Some(NotificationRangeId::Id { id }), Some(site_id)) => {
-                u64::try_from(*id) == Ok(site_id.0)
-            }
-            _ => false,
-        },
+        NotificationRangeKind::User => names_its_site(range),
         _ => false,
     };
     if site_line.text.is_empty() || !is_site {
@@ -798,10 +799,16 @@ fn is_pending_approval(note: &WpComNotification) -> bool {
     else {
         return false;
     };
-    actions
-        .iter()
-        .find(|action| action.kind == NotificationActionKind::ApproveComment)
-        .is_some_and(|approve| !approve.is_on)
+    let is_on = |kind: NotificationActionKind| {
+        actions
+            .iter()
+            .find(|action| action.kind == kind)
+            .map(|action| action.is_on)
+    };
+    // A comment in spam or in the trash isn't approved either, but it doesn't wait for approval.
+    is_on(NotificationActionKind::ApproveComment) == Some(false)
+        && is_on(NotificationActionKind::SpamComment) != Some(true)
+        && is_on(NotificationActionKind::TrashComment) != Some(true)
 }
 
 /// Which body blocks to leave out.
@@ -901,7 +908,10 @@ mod tests {
     use super::*;
     use crate::{
         comments::CommentId,
-        wp_com::{notifications::NotificationActionKind, styled_text::TextRunStyle},
+        wp_com::{
+            notifications::{NotificationAction, NotificationActionKind},
+            styled_text::TextRunStyle,
+        },
     };
     use rstest::rstest;
     use serde_json::{Value, json};
@@ -1063,6 +1073,22 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case("spam-comment")]
+    #[case("trash-comment")]
+    fn comment_in_spam_or_the_trash_is_not_pending(#[case] action: &str) {
+        let mut note = comment_note(json!(null), false);
+        note.body[1].actions.push(NotificationAction {
+            kind: action.into(),
+            is_on: true,
+        });
+        let NotificationLayoutContent::Comment { layout } = notification_layout(&note).content
+        else {
+            panic!("Expected the comment layout");
+        };
+        assert_eq!(layout.status, None);
+    }
+
     #[test]
     fn comment_quotes_a_parent_whose_author_has_no_name() {
         let parent = json!({
@@ -1212,6 +1238,21 @@ mod tests {
             roles(&layout.body),
             [NotificationBlockRole::User, NotificationBlockRole::Text]
         );
+    }
+
+    #[test]
+    fn likes_without_a_body_count_no_others() {
+        let mut note = likes_note("like", Some(12), 2);
+        note.body.clear();
+        let layout = notification_layout(&note);
+        assert_eq!(
+            label(&layout.title),
+            &NotificationLabel::LikesOnYourPost { count: 12 }
+        );
+        let NotificationLayoutContent::Reactions { layout } = layout.content else {
+            panic!("Expected the reactions layout");
+        };
+        assert_eq!(layout.others, None);
     }
 
     #[rstest]
@@ -1587,6 +1628,14 @@ mod tests {
         assert_eq!(post.site, None);
         assert_eq!(post.author_name, None, "Without a site, only the title");
         assert_eq!(post.date, None);
+    }
+
+    #[test]
+    fn a_post_without_a_title_has_no_preview() {
+        let mut note = likes_note("like", Some(1), 1);
+        let meta = note.meta.as_mut().expect("the note has meta");
+        meta.post.as_mut().expect("the note has a post").title = String::new();
+        assert_eq!(notification_layout(&note).preview, None);
     }
 
     #[test]
