@@ -330,7 +330,8 @@ pub struct NotificationQuotedComment {
     /// When the comment was written.
     pub date: Option<WpGmtDateTime>,
     pub url: String,
-    /// The comment, which its author wrote, whole.
+    /// The start of the comment, as its author wrote it. The API cuts a long comment at the end
+    /// of a block, after about 400 characters.
     pub content: Vec<StyledTextRun>,
     /// How much of the comment to show.
     pub style: NotificationQuoteStyle,
