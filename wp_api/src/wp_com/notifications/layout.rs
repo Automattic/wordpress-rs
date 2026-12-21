@@ -2,9 +2,10 @@
 //! WordPress.com's web notifications panel.
 
 use super::{
-    NotificationActor, NotificationBlock, NotificationBlockKind, NotificationIds, NotificationMeta,
-    NotificationParentComment, NotificationPostContext, NotificationRangeId, NotificationRangeKind,
-    NotificationSiteContext, NotificationText, NotificationType, WpComNotification,
+    NotificationActionKind, NotificationActor, NotificationBlock, NotificationBlockKind,
+    NotificationIds, NotificationMeta, NotificationParentComment, NotificationPostContext,
+    NotificationRangeId, NotificationRangeKind, NotificationSiteContext, NotificationText,
+    NotificationType, WpComNotification,
     styled_text::{notification_block_styled_paragraphs, notification_text_styled_paragraphs},
 };
 use crate::{
@@ -14,23 +15,26 @@ use crate::{
 use wp_localization::{MessageBundle, WpMessages, WpSupportsLocalization};
 use wp_localization_macro::WpDeriveLocalizable;
 
-/// The Noticons characters the server sets on a fediverse interaction note: a star for a like,
-/// and a reblog icon for a repost.
+// The Noticons characters the server sets on a fediverse interaction note: a star for a like,
+// and a reblog icon for a repost.
 const STAR_NOTICON: &str = "\u{f408}";
 const REBLOG_NOTICON: &str = "\u{f805}";
 
 /// Picks the layout for a note and builds it. The layouts are modelled on WordPress.com's web
 /// notifications panel.
 ///
-/// A note needs its note context (`include_context` when it was fetched) to get one of the
-/// four special layouts. Without the person it's from, it's shown as a
+/// A note needs its note context (`include_context` when it was fetched) to get any layout but
+/// the notice. Without the person it's from, it's shown as a
 /// [`NotificationLayoutContent::Notice`] built from its header and body, and
 /// [`NotificationLayout::fallback`] says why. This never fails.
 #[uniffi::export]
 pub fn notification_layout(note: &WpComNotification) -> NotificationLayout {
     let preview = preview(note);
-    let meta = note.meta.as_ref();
-    let Some(actor) = meta.and_then(|meta| meta.actor.as_ref()) else {
+    let Some((meta, actor)) = note
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.actor.as_ref().map(|actor| (meta, actor)))
+    else {
         return NotificationLayout {
             title: note.title.clone().map(NotificationLayoutText::from),
             preview,
@@ -40,7 +44,6 @@ pub fn notification_layout(note: &WpComNotification) -> NotificationLayout {
             fallback: Some(NotificationLayoutFallback::NoContext),
         };
     };
-    let meta = meta.expect("a note with an actor has meta");
     let title = context_title(note);
     let mut fallback = None;
     let content = match &note.note_type {
@@ -63,7 +66,7 @@ pub fn notification_layout(note: &WpComNotification) -> NotificationLayout {
         }
         NotificationType::Like | NotificationType::CommentLike | NotificationType::Reblog => {
             NotificationLayoutContent::Reactions {
-                layout: reactions(note, meta, &title),
+                layout: reactions(note, meta, title.as_ref()),
             }
         }
         NotificationType::Follow
@@ -71,7 +74,7 @@ pub fn notification_layout(note: &WpComNotification) -> NotificationLayout {
         | NotificationType::ActivityPubInteraction => NotificationLayoutContent::Follow {
             layout: NotificationFollowLayout {
                 site: header_site(&note.header),
-                reactions: reactions(note, meta, &title),
+                reactions: reactions(note, meta, title.as_ref()),
             },
         },
         NotificationType::NewPost => NotificationLayoutContent::NewPost {
@@ -165,7 +168,7 @@ pub struct NotificationCommentLayout {
     pub commenter: NotificationActor,
     /// The time and follow offer beside the commenter's name.
     pub meta_line: NotificationMetaLine,
-    /// A badge beside the commenter, such as "Pending" for a comment waiting for approval.
+    /// A badge beside the commenter: `Pending` when the comment waits for approval.
     pub status: Option<NotificationLabel>,
     /// The comment itself, without the blocks about people.
     pub body: Vec<NotificationLayoutBlock>,
@@ -244,7 +247,7 @@ pub struct NotificationPostLink {
     pub url: String,
 }
 
-/// A headline over a note's body, the post or comment it's about, and the body.
+/// A headline, the post or comment the note is about, and the note's body.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationNoticeLayout {
     pub headline: Option<NotificationHeadline>,
@@ -271,8 +274,6 @@ pub enum NotificationHeadline {
         /// The summary, which the API wrote, with its people and posts linked.
         summary: Vec<StyledParagraph>,
         meta_line: NotificationMetaLine,
-        /// A badge beside it, such as "Pending".
-        status: Option<NotificationLabel>,
     },
     /// A card for the site the note's header names.
     Site { card: NotificationSiteCard },
@@ -384,7 +385,8 @@ pub enum NotificationBlockRole {
 /// A label the library writes for a note.
 ///
 /// Show it with `localize_notification_label(value, locale)`, which returns it in the given
-/// language, or English when there's no translation yet.
+/// language, or English when there's no translation yet. Swift has `localizedText`, and Kotlin
+/// `localizedDescription()`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum, WpDeriveLocalizable)]
 pub enum NotificationLabel {
     /// "Likes".
@@ -512,7 +514,7 @@ fn comment(
 fn reactions(
     note: &WpComNotification,
     meta: &NotificationMeta,
-    title: &Option<NotificationLayoutText>,
+    title: Option<&NotificationLayoutText>,
 ) -> NotificationReactionsLayout {
     let has_post_card = meta.post.is_some();
     // Likes and new subscribers list the people.
@@ -657,7 +659,6 @@ fn headline(note: &WpComNotification) -> Option<NotificationHeadline> {
             actor_url: actor.url.clone(),
             summary: notification_text_styled_paragraphs(summary),
             meta_line: meta_line(note),
-            status: is_pending_approval(note).then_some(NotificationLabel::Pending),
         });
     }
     header_site(&note.header)
@@ -776,7 +777,7 @@ fn follow_offer(note: &WpComNotification) -> Option<NotificationFollowOffer> {
     let follow = person
         .actions
         .iter()
-        .find(|action| action.kind == super::NotificationActionKind::Follow)?;
+        .find(|action| action.kind == NotificationActionKind::Follow)?;
     Some(NotificationFollowOffer {
         site_id,
         is_following: follow.is_on,
@@ -799,7 +800,7 @@ fn is_pending_approval(note: &WpComNotification) -> bool {
     };
     actions
         .iter()
-        .find(|action| action.kind == super::NotificationActionKind::ApproveComment)
+        .find(|action| action.kind == NotificationActionKind::ApproveComment)
         .is_some_and(|approve| !approve.is_on)
 }
 
@@ -869,7 +870,7 @@ fn role(note: &WpComNotification, block: &NotificationBlock) -> NotificationBloc
     let Some(ids) = block.meta.as_ref().and_then(|meta| meta.ids.as_ref()) else {
         return role;
     };
-    if is_empty(ids) {
+    if has_no_ids(ids) {
         role
     } else if ids.prompt.is_some() {
         NotificationBlockRole::Prompt
@@ -884,7 +885,7 @@ fn role(note: &WpComNotification, block: &NotificationBlock) -> NotificationBloc
     }
 }
 
-fn is_empty(ids: &NotificationIds) -> bool {
+fn has_no_ids(ids: &NotificationIds) -> bool {
     ids.site.is_none()
         && ids.post.is_none()
         && ids.comment.is_none()
