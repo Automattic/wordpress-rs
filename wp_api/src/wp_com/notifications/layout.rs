@@ -1078,7 +1078,7 @@ mod tests {
     #[test]
     fn comment_without_a_parent_post_or_site() {
         let mut note = comment_note(json!(null), true);
-        let meta = note.meta.as_mut().unwrap();
+        let meta = note.meta.as_mut().expect("the note has meta");
         meta.post = None;
         meta.site = None;
         let NotificationLayoutContent::Comment { layout } = notification_layout(&note).content
@@ -1094,10 +1094,10 @@ mod tests {
         let mut note = comment_note(json!(null), true);
         note.meta
             .as_mut()
-            .unwrap()
+            .expect("the note has meta")
             .ids
             .as_mut()
-            .unwrap()
+            .expect("the note has IDs")
             .reply_comment = Some(CommentId(4));
         note.body.push(
             serde_json::from_value(json!({
@@ -1107,7 +1107,7 @@ mod tests {
                     { "type": "comment", "indices": [4, 11], "id": 4 }
                 ]
             }))
-            .unwrap(),
+            .expect("the block parses"),
         );
         let NotificationLayoutContent::Comment { layout } = notification_layout(&note).content
         else {
@@ -1217,7 +1217,7 @@ mod tests {
     #[test]
     fn comment_likes_quote_the_comment() {
         let mut note = likes_note("comment_like", Some(3), 1);
-        let meta = note.meta.as_mut().unwrap();
+        let meta = note.meta.as_mut().expect("the note has meta");
         meta.post = None;
         meta.parent_comment = Some(
             serde_json::from_value(json!({
@@ -1227,7 +1227,7 @@ mod tests {
                 "date": null,
                 "url": "https://garden.example.com/winter#comment-2"
             }))
-            .unwrap(),
+            .expect("the comment parses"),
         );
         let layout = notification_layout(&note);
         assert_eq!(
@@ -1274,7 +1274,7 @@ mod tests {
             [NotificationBlockRole::User, NotificationBlockRole::Text]
         );
 
-        note.meta.as_mut().unwrap().heading = None;
+        note.meta.as_mut().expect("the note has meta").heading = None;
         let NotificationLayoutContent::Reactions { layout } = notification_layout(&note).content
         else {
             panic!("Expected the reactions layout");
@@ -1443,7 +1443,7 @@ mod tests {
     #[test]
     fn new_posts_without_a_site_show_the_headline() {
         let mut note = new_post_note("new_post", None);
-        note.meta.as_mut().unwrap().site = None;
+        note.meta.as_mut().expect("the note has meta").site = None;
         let NotificationLayoutContent::NewPost { layout } = notification_layout(&note).content
         else {
             panic!("Expected the new post layout");
@@ -1554,8 +1554,8 @@ mod tests {
     #[test]
     fn a_post_without_a_title_or_site() {
         let mut note = comment_note(json!(null), true);
-        let meta = note.meta.as_mut().unwrap();
-        meta.post.as_mut().unwrap().title = String::new();
+        let meta = note.meta.as_mut().expect("the note has meta");
+        meta.post.as_mut().expect("the note has a post").title = String::new();
         meta.site = None;
         let NotificationLayoutContent::Comment { layout } = notification_layout(&note).content
         else {
@@ -1577,7 +1577,8 @@ mod tests {
     fn a_header_that_names_a_person_is_not_a_site() {
         let mut header = site_header();
         header[0]["ranges"][0]["id"] = json!(701);
-        let header: Vec<NotificationText> = serde_json::from_value(header).unwrap();
+        let header: Vec<NotificationText> =
+            serde_json::from_value(header).expect("the header parses");
         assert_eq!(header_site(&header), None);
     }
 
