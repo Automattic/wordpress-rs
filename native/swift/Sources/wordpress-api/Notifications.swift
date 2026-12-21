@@ -16,7 +16,8 @@ extension NotificationBlock {
 }
 
 extension WpComNotification {
-    /// How to show the note, in one of five layouts, as the web notifications panel does.
+    /// How to show the note, in one of five layouts modelled on WordPress.com's web
+    /// notifications panel.
     /// A note fetched without its note context is always a notice.
     public var layout: NotificationLayout {
         notificationLayout(note: self)

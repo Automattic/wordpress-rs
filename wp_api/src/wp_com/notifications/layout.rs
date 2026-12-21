@@ -126,8 +126,8 @@ pub enum NotificationLayoutContent {
 /// Why a note is shown as a [`NotificationLayoutContent::Notice`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum NotificationLayoutFallback {
-    /// The note has no note context: it wasn't asked for, or the note has nobody it's from.
-    /// The notice is the note's header and its whole body.
+    /// The note's note context names no person it's from, such as when the note context wasn't
+    /// asked for. The notice is the note's header and its whole body.
     NoContext,
     /// The note's type has no layout of its own.
     NoLayoutForType,
@@ -178,8 +178,8 @@ pub struct NotificationReactionsLayout {
     pub post: Option<NotificationPostCard>,
     /// The comment they reacted to.
     pub comment: Option<NotificationQuotedComment>,
-    /// Whether the body is a list of people, to space evenly. For likes and subscribers, whose
-    /// count is in the title.
+    /// Whether the body is a list of people, to space evenly. True for likes, comment likes and
+    /// subscribers.
     pub is_people_list: bool,
     /// A heading over the body. Text the API wrote. Never set for a list of people.
     pub heading: Option<String>,
@@ -276,7 +276,8 @@ pub enum NotificationHeadline {
     },
     /// A card for the site the note's header names.
     Site { card: NotificationSiteCard },
-    /// The note's header, as the API wrote it: each of its lines as one or more paragraphs.
+    /// The note's header, as the API wrote it: the paragraphs of its lines, in order. An empty
+    /// line has none, and a header with no paragraphs gives no headline.
     Header { paragraphs: Vec<StyledParagraph> },
 }
 
@@ -665,12 +666,11 @@ fn headline(note: &WpComNotification) -> Option<NotificationHeadline> {
 }
 
 fn header_lines(header: &[NotificationText]) -> Option<NotificationHeadline> {
-    (!header.is_empty()).then(|| NotificationHeadline::Header {
-        paragraphs: header
-            .iter()
-            .flat_map(notification_text_styled_paragraphs)
-            .collect(),
-    })
+    let paragraphs: Vec<StyledParagraph> = header
+        .iter()
+        .flat_map(notification_text_styled_paragraphs)
+        .collect();
+    (!paragraphs.is_empty()).then_some(NotificationHeadline::Header { paragraphs })
 }
 
 /// The site a note's header names in its first line, with the post its second line links to.
