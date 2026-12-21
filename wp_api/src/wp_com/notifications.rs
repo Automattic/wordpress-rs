@@ -373,16 +373,14 @@ pub struct NotificationRange {
     #[serde(default)]
     #[uniffi(default = None)]
     pub url: Option<String>,
-    /// What the API calls the range's ID, as text. For a person, site, post or comment range
-    /// that names one, it's that thing's ID, and a link can carry an ID from its HTML. Otherwise
-    /// it's a number the server counts up while it builds the response, which means nothing
-    /// outside the response. Don't keep it, and don't compare notes by it.
-    #[serde(default, deserialize_with = "de::number_or_text")]
+    /// The ID of the person, post, comment or site the range names, or a value that means
+    /// something only inside the response. See [`NotificationRangeId`].
+    #[serde(default)]
     #[uniffi(default = None)]
-    pub id: Option<String>,
-    /// The number the server gave the element this range is inside, in the same block. It can
-    /// match no range there: a range that names a person, post, comment or site, or a link with
-    /// an ID of its own, is sent with that ID instead. It means nothing outside the response.
+    pub id: Option<NotificationRangeId>,
+    /// The [`NotificationRangeId::Local`] of the range this one is inside, in the same block. It
+    /// can match no range there, because a range sent with a [`NotificationRangeId::Id`] has its
+    /// local value left out. It means nothing outside the response.
     #[serde(default, deserialize_with = "de::number_or_text")]
     #[uniffi(default = None)]
     pub parent: Option<String>,
@@ -412,6 +410,44 @@ pub struct NotificationRange {
     #[serde(default)]
     #[uniffi(default = None)]
     pub context: Option<String>,
+}
+
+/// The `id` of a [`NotificationRange`]: the ID of what the range names, or a value that means
+/// something only inside the response. The API sends the first as a number and the second as
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum NotificationRangeId {
+    /// An ID sent as a number. For a person, post, comment or site range, it's that thing's ID.
+    /// A link range can have one too, from the link's HTML.
+    Id { id: i64 },
+    /// A value sent as text. It's usually a number the server counts up while it builds the
+    /// response. It can also be an ID from the note's HTML that isn't a number. A range's
+    /// `parent` can name it. Don't keep it, and don't compare notes by it.
+    Local { value: String },
+}
+
+impl Serialize for NotificationRangeId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Id { id } => serializer.serialize_i64(*id),
+            Self::Local { value } => serializer.serialize_str(value),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NotificationRangeId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum NumberOrText {
+            Number(i64),
+            Text(String),
+        }
+        Ok(match NumberOrText::deserialize(deserializer)? {
+            NumberOrText::Number(id) => Self::Id { id },
+            NumberOrText::Text(value) => Self::Local { value },
+        })
+    }
 }
 
 /// Where a range or medium is in its block's text, in UTF-16 units: from `start` up to, but not
@@ -1287,7 +1323,11 @@ mod tests {
             user_range.indices,
             NotificationIndices { start: 0, end: 11 }
         );
-        assert_eq!(user_range.id.as_deref(), Some("701"), "Sent as a number");
+        assert_eq!(
+            user_range.id,
+            Some(NotificationRangeId::Id { id: 701 }),
+            "Sent as a number"
+        );
         assert_eq!(user_range.parent, None, "Sent as `null`");
         assert_eq!(user_range.site_id, Some(WpComSiteId(802)), "Their own site");
         let comment_range = &comment.subject[1].ranges[0];
@@ -1353,6 +1393,13 @@ mod tests {
             NotificationRangeKind::Other("p".to_string())
         );
         assert_eq!(bold.kind, NotificationRangeKind::Bold);
+        assert_eq!(
+            paragraph.id,
+            Some(NotificationRangeId::Local {
+                value: "10".to_string()
+            }),
+            "Sent as text"
+        );
         assert_eq!(bold.parent.as_deref(), Some("10"));
 
         let meta = comment.meta.as_ref().expect("meta");

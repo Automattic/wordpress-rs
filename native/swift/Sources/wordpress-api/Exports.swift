@@ -423,6 +423,7 @@ public typealias NotificationPostLink = WordPressAPIInternal.NotificationPostLin
 public typealias NotificationQuoteStyle = WordPressAPIInternal.NotificationQuoteStyle
 public typealias NotificationQuotedComment = WordPressAPIInternal.NotificationQuotedComment
 public typealias NotificationRange = WordPressAPIInternal.NotificationRange
+public typealias NotificationRangeId = WordPressAPIInternal.NotificationRangeId
 public typealias NotificationRangeKind = WordPressAPIInternal.NotificationRangeKind
 public typealias NotificationReactionsLayout = WordPressAPIInternal.NotificationReactionsLayout
 public typealias NotificationReadChange = WordPressAPIInternal.NotificationReadChange

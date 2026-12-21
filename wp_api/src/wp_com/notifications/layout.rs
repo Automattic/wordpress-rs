@@ -3,7 +3,7 @@
 
 use super::{
     NotificationActor, NotificationBlock, NotificationBlockKind, NotificationIds, NotificationMeta,
-    NotificationParentComment, NotificationPostContext, NotificationRangeKind,
+    NotificationParentComment, NotificationPostContext, NotificationRangeId, NotificationRangeKind,
     NotificationSiteContext, NotificationText, NotificationType, WpComNotification,
     styled_runs::notification_styled_text,
 };
@@ -672,12 +672,12 @@ fn header_site(header: &[NotificationText]) -> Option<NotificationSiteCard> {
     let is_site = match &range.kind {
         NotificationRangeKind::Site => true,
         // Some notes name a site with a person's range whose ID is the site's.
-        NotificationRangeKind::User => range
-            .id
-            .as_deref()
-            .and_then(|id| id.parse::<u64>().ok())
-            .zip(range.site_id)
-            .is_some_and(|(id, site_id)| id == site_id.0),
+        NotificationRangeKind::User => match (&range.id, range.site_id) {
+            (Some(NotificationRangeId::Id { id }), Some(site_id)) => {
+                u64::try_from(*id) == Ok(site_id.0)
+            }
+            _ => false,
+        },
         _ => false,
     };
     if site_line.text.is_empty() || !is_site {
@@ -850,7 +850,10 @@ fn role(note: &WpComNotification, block: &NotificationBlock) -> NotificationBloc
         .and_then(|ids| ids.reply_comment);
     if let Some(reply_comment) = reply_comment
         && block.ranges.len() > 1
-        && block.ranges[1].id.as_deref() == Some(reply_comment.0.to_string().as_str())
+        && block.ranges[1].id
+            == Some(NotificationRangeId::Id {
+                id: reply_comment.0,
+            })
     {
         role = NotificationBlockRole::Reply;
     }

@@ -2,7 +2,7 @@
 
 use super::{
     NotificationBlock, NotificationMedia, NotificationMediaKind, NotificationRange,
-    NotificationRangeKind, NotificationText,
+    NotificationRangeId, NotificationRangeKind, NotificationText,
 };
 use crate::{
     comments::CommentId,
@@ -64,7 +64,10 @@ fn range_mark(range: &NotificationRange, nothing_to_show: &mut u64) -> TextMark 
 
     let mut mark = TextMark {
         indices: Some((range.indices.start, range.indices.end)),
-        id: range.id.clone(),
+        id: match &range.id {
+            Some(NotificationRangeId::Local { value }) => Some(value.clone()),
+            Some(NotificationRangeId::Id { .. }) | None => None,
+        },
         parent: range.parent.clone(),
         ..Default::default()
     };
@@ -182,18 +185,17 @@ fn media_mark(medium: &NotificationMedia, nothing_to_show: &mut u64) -> TextMark
     mark
 }
 
-/// The ID in a person, site, post or comment range's `id`.
-fn id(range: &NotificationRange) -> Option<u64> {
-    range
-        .id
-        .as_deref()
-        .and_then(|id| id.trim().parse::<u64>().ok())
-        .filter(|id| *id != 0)
+/// The ID a post or comment range names. A [`NotificationRangeId::Local`] names nothing.
+fn signed_id(range: &NotificationRange) -> Option<i64> {
+    match range.id {
+        Some(NotificationRangeId::Id { id }) => Some(id).filter(|id| *id > 0),
+        _ => None,
+    }
 }
 
-/// The ID in a post or comment range's `id`, whose IDs are signed.
-fn signed_id(range: &NotificationRange) -> Option<i64> {
-    id(range).and_then(|id| i64::try_from(id).ok())
+/// The ID a person or site range names.
+fn id(range: &NotificationRange) -> Option<u64> {
+    signed_id(range).and_then(|id| u64::try_from(id).ok())
 }
 
 /// A number of pixels, such as `"256"`. Anything else, such as `"100%"`, is `None`.
@@ -236,7 +238,7 @@ mod tests {
                     "type": "user", "indices": [0, 11], "id": 701, "site_id": 801,
                     "url": "https://sam.example.org"
                 },
-                { "type": "post", "indices": [23, 27], "id": "601", "site_id": 802 }
+                { "type": "post", "indices": [23, 27], "id": 601, "site_id": 802 }
             ]
         }))
         .expect("the subject parses");
@@ -469,7 +471,7 @@ mod tests {
     #[test]
     fn test_person_links() {
         assert_eq!(
-            link(json!({ "type": "user", "id": "701" })),
+            link(json!({ "type": "user", "id": 701 })),
             Some(TextRunLink::User {
                 user_id: Some(WpComUserId(701)),
                 site_id: None,
@@ -485,6 +487,37 @@ mod tests {
             })
         );
         assert_eq!(link(json!({ "type": "user" })), None);
+    }
+
+    /// A range the server has no ID for, such as a fediverse follower's or a pingback's, comes
+    /// with a number the server counted up, sent as text. That number isn't a user, post or site
+    /// ID.
+    #[test]
+    fn test_an_id_sent_as_text_names_nothing() {
+        let url = "https://mastodon.example/@sam";
+        assert_eq!(
+            link(json!({ "type": "user", "id": "1804", "url": url })),
+            Some(TextRunLink::User {
+                user_id: None,
+                site_id: None,
+                url: Some(url.to_string())
+            })
+        );
+        assert_eq!(
+            link(json!({ "type": "post", "id": "2305", "url": url })),
+            Some(TextRunLink::Post {
+                site_id: None,
+                post_id: None,
+                url: Some(url.to_string())
+            })
+        );
+        assert_eq!(
+            link(json!({ "type": "site", "id": "2294", "url": url })),
+            Some(TextRunLink::Site {
+                site_id: None,
+                url: Some(url.to_string())
+            })
+        );
     }
 
     #[test]

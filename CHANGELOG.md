@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** A WordPress.com notification range's `id` is now a `NotificationRangeId`, not a `String`. The API sends the ID of the person, post, comment or site a range names as a number. It sends a value that means something only inside the response as text. As a `String`, the two couldn't be told apart. `NotificationRangeId::Id` is an ID sent as a number, and `NotificationRangeId::Local` is the text.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added

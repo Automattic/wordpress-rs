@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test
 import uniffi.wp_api.NotificationBlock
 import uniffi.wp_api.NotificationIndices
 import uniffi.wp_api.NotificationRange
+import uniffi.wp_api.NotificationRangeId
 import uniffi.wp_api.NotificationRangeKind
 import uniffi.wp_api.TextRunLink
 import uniffi.wp_api.TextRunStyle
@@ -21,12 +22,12 @@ class NotificationStyledRunsTest {
                 kind = NotificationRangeKind.User,
                 indices = NotificationIndices(0u, 3u),
                 url = "https://sam.example.org",
-                id = "701"
+                id = NotificationRangeId.Id(701L)
             ),
             NotificationRange(
                 kind = NotificationRangeKind.Post,
                 indices = NotificationIndices(18u, 22u),
-                id = "601",
+                id = NotificationRangeId.Id(601L),
                 siteId = 801uL
             ),
             NotificationRange(kind = NotificationRangeKind.Bold, indices = NotificationIndices(18u, 22u)),

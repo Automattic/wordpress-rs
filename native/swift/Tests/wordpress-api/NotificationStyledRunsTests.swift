@@ -12,12 +12,12 @@ struct NotificationStyledRunsTests {
                 kind: .user,
                 indices: NotificationIndices(start: 0, end: 3),
                 url: "https://sam.example.org",
-                id: "701"
+                id: .id(id: 701)
             ),
             NotificationRange(
                 kind: .post,
                 indices: NotificationIndices(start: 18, end: 22),
-                id: "601",
+                id: .id(id: 601),
                 siteId: 801
             ),
             NotificationRange(kind: .bold, indices: NotificationIndices(start: 18, end: 22))
