@@ -17,7 +17,8 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// A paragraph of text: a line of text, a heading, a list item or a separator.
+/// A paragraph to show: body text, a heading, preformatted text or a separator, maybe inside
+/// quotes or list items.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StyledParagraph {
     pub kind: StyledParagraphKind,
@@ -270,16 +271,17 @@ impl Placed {
 /// Resolves `marks` over `text` into paragraphs.
 ///
 /// A `\n` that a line break mark stands for is that line break. One inside preformatted text
-/// becomes a line break. Either is left out of the runs, unless it's inside the text an
-/// attachment covers. Any other `\n` ends a paragraph, and is left out. Block marks also start
-/// and end paragraphs. A paragraph with only spaces and line breaks in it, such as the
-/// indentation between two blocks, is left out. A list item with nothing to show, including one
-/// that covers no text, still gets one paragraph, with no runs, for its marker.
+/// becomes a line break. Any other `\n` ends a paragraph. Each is left out of the runs, except
+/// inside the text an attachment covers, where it stays and ends no paragraph. Block marks also
+/// start and end paragraphs, except inside an attachment. A paragraph with only spaces and line
+/// breaks in it, such as the indentation between two blocks, is left out. A list item with
+/// nothing to show, including one that covers no text, still gets one paragraph, with no runs,
+/// for its marker.
 ///
-/// An attachment that covers no text goes before the text at its position. Where one block ends
-/// and the next starts, it goes at the end of the last paragraph with text of the block it names
-/// as its parent, or a parent of its parent, when that block has one. In a list item with no text,
-/// it goes in the item's paragraph.
+/// An attachment that covers no text goes before the text at its position. One at the end of a
+/// block that it names as its parent, or as a parent of its parent, goes at the end of that
+/// block's last paragraph with text, even when the next block starts at the same position.
+/// One inside a list item with no text goes in the item's paragraph.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. A mark with a position between
@@ -357,29 +359,8 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .chain(preformatted_newlines)
         .collect();
 
-    let mut splits = vec![0, length];
-    for placed in &placed {
-        match marks[placed.order].block {
-            Some(TextBlock::Separator) => splits.push(placed.start),
-            Some(_) => splits.extend([placed.start, placed.end]),
-            None => {}
-        }
-    }
-    splits.extend(
-        paragraph_breaks
-            .iter()
-            .flat_map(|newline| [*newline, newline + 1]),
-    );
-    splits.sort_unstable();
-    splits.dedup();
-    let paragraph_breaks: HashSet<u32> = paragraph_breaks.into_iter().collect();
-    let mut spans: Vec<(u32, u32)> = splits
-        .windows(2)
-        .map(|window| (window[0], window[1]))
-        .filter(|(start, end)| !(end - start == 1 && paragraph_breaks.contains(start)))
-        .collect();
-
-    // Attachments over text can't be split, so the first of any that overlap wins.
+    // Attachments over text can't be split. Where they overlap, the one that starts first wins,
+    // and the longer one where they start together.
     let mut covering_attachments: Vec<&Placed> = placed
         .iter()
         .filter(|placed| marks[placed.order].attachment.is_some() && placed.len() > 0)
@@ -401,6 +382,34 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             .find(|span| span.start < position && position < span.end)
     };
 
+    let mut splits = vec![0, length];
+    for placed in &placed {
+        match marks[placed.order].block {
+            Some(TextBlock::Separator) => splits.push(placed.start),
+            Some(_) => splits.extend([placed.start, placed.end]),
+            None => {}
+        }
+    }
+    splits.extend(
+        paragraph_breaks
+            .iter()
+            .flat_map(|newline| [*newline, newline + 1]),
+    );
+    // A paragraph doesn't end inside an attachment, which can't be split.
+    splits.retain(|position| inside_attachment(*position).is_none());
+    splits.sort_unstable();
+    splits.dedup();
+    let paragraph_breaks: HashSet<u32> = paragraph_breaks.into_iter().collect();
+    let mut spans: Vec<Span> = splits
+        .windows(2)
+        .filter(|window| !(window[1] - window[0] == 1 && paragraph_breaks.contains(&window[0])))
+        .map(|window| Span {
+            start: window[0],
+            end: window[1],
+            empty_item: None,
+        })
+        .collect();
+
     let styling: Vec<&Placed> = placed
         .iter()
         .filter(|placed| {
@@ -409,7 +418,8 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
 
-    // Attachments that cover no text go before the text at their position.
+    // Points: attachments that cover no text, such as an icon or a line break. Each goes before
+    // the text at its position.
     let mut points: Vec<(u32, &Placed)> = placed
         .iter()
         .filter(|placed| marks[placed.order].attachment.is_some() && placed.len() == 0)
@@ -420,29 +430,34 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .collect();
     points.sort_by_key(|(position, placed)| (*position, placed.order));
     // A list item with no span of text in it, such as one that covers no text, gets an empty
-    // span at its start, so its marker has a paragraph.
+    // span of its own at its start, so its marker has a paragraph.
     let empty_items: Vec<&Placed> = placed
         .iter()
         .filter(|item| {
             marks[item.order].block == Some(TextBlock::ListItem)
-                && !spans
-                    .iter()
-                    .any(|&(start, end)| item.start <= start && start < end && end <= item.end)
+                && !spans.iter().any(|span| {
+                    item.start <= span.start && span.start < span.end && span.end <= item.end
+                })
         })
         .collect();
-    for item in &empty_items {
-        if !spans.contains(&(item.start, item.start)) {
-            spans.push((item.start, item.start));
-            spans.sort_unstable();
-        }
-    }
+    spans.extend(empty_items.iter().map(|item| Span {
+        start: item.start,
+        end: item.start,
+        empty_item: Some(item.order),
+    }));
     // A point outside every span, such as one in empty text, gets a span of its own.
-    for (position, _) in &points {
-        if span_of(&spans, *position).is_none() {
-            spans.push((*position, *position));
-            spans.sort_unstable();
-        }
-    }
+    let orphans: Vec<u32> = points
+        .iter()
+        .map(|(position, _)| *position)
+        .filter(|position| span_of(&spans, *position).is_none())
+        .collect();
+    spans.extend(orphans.into_iter().map(|position| Span {
+        start: position,
+        end: position,
+        empty_item: None,
+    }));
+    spans.sort_unstable();
+    spans.dedup();
 
     let ids: HashMap<&str, usize> = marks
         .iter()
@@ -461,8 +476,8 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     let markers = list_item_markers(&marks, &ids, &blocks);
 
     // Each point's span. A point inside a block that ends at its position goes in that block's
-    // last span with text, though the next paragraph starts there too. In a list item that
-    // covers no text, it goes in the item's empty span.
+    // last span with text, though the next paragraph starts there too. A point inside a list item
+    // with no text goes in the item's empty span.
     let mut points_by_span: Vec<Vec<(u32, &Placed)>> = vec![Vec::new(); spans.len()];
     for &(position, point) in &points {
         let its_block = blocks
@@ -471,32 +486,47 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                 block.end == position && is_inside(&marks, &ids, point.order, block.order)
             })
             .min_by_key(|block| (block.len(), usize::MAX - block.order));
+        let its_empty_item = empty_items
+            .iter()
+            .filter(|item| {
+                item.start <= position
+                    && position <= item.end
+                    && is_inside(&marks, &ids, point.order, item.order)
+            })
+            .min_by_key(|item| (item.len(), usize::MAX - item.order));
         let span = its_block
             .and_then(|block| {
-                spans
-                    .iter()
-                    .rposition(|&(start, end)| {
-                        block.start <= start && start < end && end <= position
-                    })
-                    .or_else(|| {
-                        spans
-                            .iter()
-                            .position(|&span| span == (block.start, block.start))
-                            .filter(|_| empty_items.iter().any(|item| item.order == block.order))
-                    })
+                spans.iter().rposition(|span| {
+                    block.start <= span.start && span.start < span.end && span.end <= position
+                })
+            })
+            .or_else(|| {
+                its_empty_item.and_then(|item| {
+                    spans
+                        .iter()
+                        .position(|span| span.empty_item == Some(item.order))
+                })
             })
             .or_else(|| span_of(&spans, position));
         if let Some(span) = span {
             // A block's last span can end before the block does, at a `\n` that ends a
-            // paragraph: the point goes at the span's end.
-            let (start, end) = spans[span];
+            // paragraph. The point then goes at the span's end.
+            let Span { start, end, .. } = spans[span];
             points_by_span[span].push((position.clamp(start, end), point));
         }
     }
 
     // Each paragraph with where it goes, and the list item it's the start of, if any.
     let mut paragraphs: Vec<((u32, u8), StyledParagraph, Option<usize>)> = Vec::new();
-    for (span, &(start, end)) in spans.iter().enumerate() {
+    for (
+        span,
+        &Span {
+            start,
+            end,
+            empty_item,
+        },
+    ) in spans.iter().enumerate()
+    {
         let span_points = &points_by_span[span];
         let runs = span_runs(SpanRuns {
             text,
@@ -517,27 +547,25 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                 .filter(|block| block.covers(start, end))
                 .collect()
         } else {
-            // An empty span, such as an empty list item's, is around the blocks it's strictly
-            // inside. A block there that covers no text, or a list item with no text whose span
-            // this is, counts, with the blocks it names as its parents. A block that only starts
-            // or ends there doesn't.
-            let empty_here: Vec<&Placed> = blocks
-                .iter()
-                .copied()
-                .filter(|block| {
-                    block.start == start
-                        && (block.len() == 0
-                            || empty_items.iter().any(|item| item.order == block.order))
-                })
-                .collect();
+            // An empty span is inside the blocks strictly around its position. An empty list
+            // item's span is also inside the item, and the blocks the item names as its parents.
+            // Any other empty span is also inside the blocks there that cover no text, and their
+            // parents. A block that only starts or ends at the position doesn't count.
+            let empty_here: Vec<usize> = match empty_item {
+                Some(item) => vec![item],
+                None => blocks
+                    .iter()
+                    .filter(|block| block.len() == 0 && block.start == start)
+                    .map(|block| block.order)
+                    .collect(),
+            };
             blocks
                 .iter()
                 .copied()
                 .filter(|block| {
                     (block.start < start && start < block.end)
                         || empty_here.iter().any(|empty| {
-                            empty.order == block.order
-                                || is_inside(&marks, &ids, empty.order, block.order)
+                            *empty == block.order || is_inside(&marks, &ids, *empty, block.order)
                         })
                 })
                 .collect()
@@ -647,23 +675,37 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .collect()
 }
 
+/// A stretch of the text that's one paragraph, or an empty one that's a paragraph of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Span {
+    start: u32,
+    end: u32,
+    /// The list item with no text this empty span is for, by its place in the list of marks.
+    empty_item: Option<usize>,
+}
+
 /// The span a point at `position` goes in: the span with text that starts there, else the one
 /// around it, else the one with text that ends there, else an empty span there.
-fn span_of(spans: &[(u32, u32)], position: u32) -> Option<usize> {
+fn span_of(spans: &[Span], position: u32) -> Option<usize> {
+    let has_text = |span: &Span| span.start < span.end;
     spans
         .iter()
-        .position(|(start, end)| *start == position && start < end)
+        .position(|span| span.start == position && has_text(span))
         .or_else(|| {
             spans
                 .iter()
-                .position(|(start, end)| *start < position && position < *end)
+                .position(|span| span.start < position && position < span.end)
         })
         .or_else(|| {
             spans
                 .iter()
-                .position(|(start, end)| *end == position && start < end)
+                .position(|span| span.end == position && has_text(span))
         })
-        .or_else(|| spans.iter().position(|span| *span == (position, position)))
+        .or_else(|| {
+            spans
+                .iter()
+                .position(|span| span.start == position && span.end == position)
+        })
 }
 
 fn count(covering: &[&Placed], marks: &[TextMark], block: TextBlock) -> u32 {
@@ -1640,6 +1682,72 @@ mod tests {
         ];
         assert_eq!(
             summary("ab", &marks),
+            [
+                item("a", 1, number(1)),
+                item("x", 1, number(2)),
+                item("b", 1, number(3)),
+            ]
+        );
+    }
+
+    /// An attachment over text with a `\n` in it isn't split into two paragraphs.
+    #[test]
+    fn test_a_paragraph_doesnt_end_inside_an_attachment() {
+        assert_eq!(
+            summary("ab\ncd", &[attachment(1, 4, icon("x"))]),
+            [body("axd")]
+        );
+    }
+
+    /// `<li></li><li></li>` between two items: two items cover no text at the same position.
+    /// Each gets a paragraph of its own.
+    #[test]
+    fn test_two_empty_list_items_in_a_row_each_keep_their_marker() {
+        let marks = [
+            block(0, 2, TextBlock::List(ListKind::Numbered)),
+            block(0, 1, TextBlock::ListItem),
+            block(1, 1, TextBlock::ListItem),
+            block(1, 1, TextBlock::ListItem),
+            block(1, 2, TextBlock::ListItem),
+        ];
+        assert_eq!(
+            summary("ab", &marks),
+            [
+                item("a", 1, number(1)),
+                item("", 1, number(2)),
+                item("", 1, number(3)),
+                item("b", 1, number(4)),
+            ]
+        );
+    }
+
+    /// `<li><p><img alt=""></p></li>`: the image names the paragraph as its parent, and the item
+    /// covers only the `\n` the server adds after `</p>`. The image goes in the item's paragraph.
+    #[test]
+    fn test_an_image_in_a_paragraph_of_an_empty_list_item_is_in_its_paragraph() {
+        let item_mark = TextMark {
+            id: Some("2".to_string()),
+            ..block(1, 2, TextBlock::ListItem)
+        };
+        let paragraph = TextMark {
+            id: Some("3".to_string()),
+            parent: Some("2".to_string()),
+            ..block(1, 1, TextBlock::Paragraph)
+        };
+        let image = TextMark {
+            parent: Some("3".to_string()),
+            ..attachment(1, 1, icon("x"))
+        };
+        let marks = [
+            block(0, 3, TextBlock::List(ListKind::Numbered)),
+            block(0, 1, TextBlock::ListItem),
+            item_mark,
+            paragraph,
+            image,
+            block(2, 3, TextBlock::ListItem),
+        ];
+        assert_eq!(
+            summary("a\nb", &marks),
             [
                 item("a", 1, number(1)),
                 item("x", 1, number(2)),
