@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Showing a WordPress.com notification's text: `notification_text_styled_paragraphs` and `notification_block_styled_paragraphs` (`NotificationText.styledParagraphs` and `NotificationBlock.styledParagraphs` in Swift) turn a note's text, ranges and media into `StyledParagraph`s. A paragraph says whether it's a heading, preformatted text or a separator, how many quotes and list items it's inside, and the bullet or number to show before a list item. Its `StyledTextRun`s hold the text with its inline styles, a link to a web address, person, site, post or comment, and the images, icons and line breaks to show. A range or image whose position doesn't fit the text is cut to fit instead of failing.
+- Showing a WordPress.com notification: `notification_layout` (`WpComNotification.layout` in Swift) picks one of five layouts modelled on WordPress.com's web notifications panel (comment, reactions, follow, new post or notice) and returns it as a `NotificationLayout`. A note needs its note context to get any layout but the notice, and its header and body to fill the layout. Where a layout shows the note's summary, header lines, body blocks or quoted comment, it gives them as `StyledParagraph`s. A label the library writes, such as "12 likes on your post", is a `NotificationLabel`, and `localize_notification_label` (`NotificationLabel.localizedText` in Swift) returns it in the user's language, or in English until it's translated.
+- **Internal:** `wp_com_e2e` has a trial that builds the layout and paragraphs of every note on the account's first page.
+
+### Changed
+
+- **BREAKING:** A WordPress.com notification range's `id` is now a `NotificationRangeId`, not a `String`. The API uses the field for two things: the ID of the person, post, comment or site the range names, sent as a number, and a value that means something only inside the response, sent as text. As a `String`, the two couldn't be told apart. The first is now `NotificationRangeId::Id`, and the second `NotificationRangeId::Local`.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added
