@@ -43,14 +43,14 @@ class NotificationStyledTextTest {
         var start = 0
         for (run in runs) {
             val end = start + run.text.length
-            if (TextRunStyle.Bold in run.styles) {
+            if (TextRunStyle.BOLD in run.styles) {
                 text.addAttribute(TextAttribute.WEIGHT, TextAttribute.WEIGHT_BOLD, start, end)
             }
             start = end
         }
 
         val iterator = text.iterator
-        iterator.index = block.text.indexOf("post")
+        iterator.setIndex(block.text.indexOf("post"))
         assertEquals(TextAttribute.WEIGHT_BOLD, iterator.getAttribute(TextAttribute.WEIGHT))
         assertEquals("post".length, iterator.runLimit - iterator.index)
     }
@@ -62,7 +62,7 @@ class NotificationStyledTextTest {
         val runs = paragraph.runs
 
         assertEquals(listOf("Sam", " 😀 liked your ", "post"), runs.map { it.text })
-        assertEquals(listOf<TextRunStyle>(TextRunStyle.Bold), runs.last().styles)
+        assertEquals(listOf<TextRunStyle>(TextRunStyle.BOLD), runs.last().styles)
         assertEquals(TextRunLink.Post(siteId = 801uL, postId = 601L, url = null), runs.last().link)
         assertEquals(
             TextRunLink.User(userId = 701uL, siteId = null, url = "https://sam.example.org"),
