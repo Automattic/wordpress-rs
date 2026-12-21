@@ -156,9 +156,9 @@ pub(crate) struct TextMark {
     pub indices: (u32, u32),
     pub style: Option<TextRunStyle>,
     pub link: Option<TextRunLink>,
-    /// Something to show instead of the text the mark covers. A
-    /// [`TextRunAttachment::LineBreak`] that covers no text stands for the `\n` of the text at
-    /// its position, or just before it, when there is one.
+    /// Something to show instead of the text the mark covers. A `\n` right before or after a
+    /// [`TextRunAttachment::LineBreak`] that covers no text shows nothing of its own, except in
+    /// preformatted text.
     pub attachment: Option<TextRunAttachment>,
     pub block: Option<TextBlock>,
     /// The range's ID, which only means something inside the same text.
@@ -270,13 +270,13 @@ impl Placed {
 
 /// Resolves `marks` over `text` into paragraphs.
 ///
-/// A `\n` that a line break mark stands for is that line break. One inside preformatted text
-/// becomes a line break. Any other `\n` ends a paragraph. Each is left out of the runs, except
-/// inside the text an attachment covers, where it stays and ends no paragraph. Block marks also
-/// start and end paragraphs, except inside an attachment. A paragraph with only spaces and line
-/// breaks in it, such as the indentation between two blocks, is left out. A list item with
-/// nothing to show, including one that covers no text, still gets one paragraph, with no runs,
-/// for its marker.
+/// A `\n` inside preformatted text becomes a line break. Elsewhere, a `\n` right before or after a
+/// line break mark shows nothing, as in HTML, and any other `\n` ends a paragraph. Each is left out
+/// of the runs, except inside the text an attachment covers, where it stays and ends no paragraph.
+/// Block marks also start and end paragraphs, except inside an attachment. A paragraph with only
+/// spaces and line breaks in it, such as the indentation between two blocks, is left out. A list
+/// item with nothing to show, including one that covers no text, still gets one paragraph, with no
+/// runs, for its marker.
 ///
 /// An attachment that covers no text goes before the text at its position. One at the end of a
 /// block that it names as its parent, or as a parent of its parent, goes at the end of that
@@ -309,38 +309,28 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
 
-    let newlines: HashSet<u32> = index.newlines.iter().copied().collect();
-    let mut line_breaks: Vec<&Placed> = placed
+    let line_breaks: HashSet<u32> = placed
         .iter()
         .filter(|placed| {
             placed.len() == 0
                 && marks[placed.order].attachment == Some(TextRunAttachment::LineBreak)
         })
+        .map(|placed| placed.start)
         .collect();
-    line_breaks.sort_by_key(|placed| (placed.start, placed.order));
-    let mut line_break_newlines: HashSet<u32> = HashSet::new();
-    for line_break in line_breaks {
-        let at = line_break.start;
-        if let Some(newline) = [Some(at), at.checked_sub(1)]
-            .into_iter()
-            .flatten()
-            .find(|newline| newlines.contains(newline) && !line_break_newlines.contains(newline))
-        {
-            line_break_newlines.insert(newline);
-        }
-    }
     let is_preformatted = |position: u32| {
         placed.iter().any(|placed| {
             marks[placed.order].block == Some(TextBlock::Preformatted)
                 && placed.covers(position, position + 1)
         })
     };
-    let (preformatted_newlines, paragraph_breaks): (Vec<u32>, Vec<u32>) = index
+    let (preformatted_newlines, other_newlines): (Vec<u32>, Vec<u32>) = index
         .newlines
         .iter()
         .copied()
-        .filter(|newline| !line_break_newlines.contains(newline))
         .partition(|newline| is_preformatted(*newline));
+    let (line_break_newlines, paragraph_breaks): (Vec<u32>, Vec<u32>) = other_newlines
+        .into_iter()
+        .partition(|newline| line_breaks.contains(newline) || line_breaks.contains(&(newline + 1)));
     for newline in &preformatted_newlines {
         placed.push(Placed {
             start: *newline,
@@ -1554,17 +1544,43 @@ mod tests {
         assert_eq!(summary("one.two", &[line_break(4)]), [body("one.⏎two")]);
     }
 
+    /// `one\n<br>\ntwo` and `one\n<br>\n<br>two`: in HTML, a `\n` on either side of a `<br>` shows
+    /// nothing, so each `<br>` is one line break and neither `\n` adds another.
+    #[test]
+    fn test_newlines_on_both_sides_of_a_line_break_end_no_paragraph() {
+        let line_break = |at| attachment(at, at, TextRunAttachment::LineBreak);
+        assert_eq!(summary("one\n\ntwo", &[line_break(4)]), [body("one⏎two")]);
+        assert_eq!(
+            summary("one\n\ntwo", &[line_break(4), line_break(5)]),
+            [body("one⏎⏎two")]
+        );
+    }
+
     #[test]
     fn test_preformatted_text_keeps_its_line_breaks() {
-        assert_eq!(
-            summary("a\n  b\nc", &[block(0, 7, TextBlock::Preformatted)]),
+        let preformatted = |text: &str| {
             [(
-                "a⏎  b⏎c".to_string(),
+                text.to_string(),
                 StyledParagraphKind::Preformatted,
                 0,
                 0,
-                None
+                None,
             )]
+        };
+        assert_eq!(
+            summary("a\n  b\nc", &[block(0, 7, TextBlock::Preformatted)]),
+            preformatted("a⏎  b⏎c")
+        );
+        // `<pre>a<br>\nb</pre>`: the `\n` is a line break of its own.
+        assert_eq!(
+            summary(
+                "a\nb",
+                &[
+                    block(0, 3, TextBlock::Preformatted),
+                    attachment(1, 1, TextRunAttachment::LineBreak),
+                ]
+            ),
+            preformatted("a⏎⏎b")
         );
     }
 
