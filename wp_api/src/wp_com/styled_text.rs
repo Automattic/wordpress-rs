@@ -29,7 +29,8 @@ pub struct StyledParagraph {
     /// The bullet or number to show before the paragraph. Only an item's first paragraph has
     /// one. A later paragraph of the same item is indented without one.
     pub marker: Option<StyledListMarker>,
-    /// The paragraph's text, in order. A separator has none.
+    /// The paragraph's text, in order. A separator has none, and neither does the paragraph of a
+    /// list item with nothing to show, which is there for its marker.
     pub runs: Vec<StyledTextRun>,
 }
 
@@ -272,11 +273,13 @@ impl Placed {
 /// becomes a line break. Either is left out of the runs, unless it's inside the text an
 /// attachment covers. Any other `\n` ends a paragraph, and is left out. Block marks also start
 /// and end paragraphs. A paragraph with only spaces and line breaks in it, such as the
-/// indentation between two blocks, is left out.
+/// indentation between two blocks, is left out. A list item with nothing to show, including one
+/// that covers no text, still gets one paragraph, with no runs, for its marker.
 ///
 /// An attachment that covers no text goes before the text at its position. Where one block ends
 /// and the next starts, it goes at the end of the last paragraph with text of the block it names
-/// as its parent, or a parent of its parent, when that block has one.
+/// as its parent, or a parent of its parent, when that block has one. In a list item with no text,
+/// it goes in the item's paragraph.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. A mark with a position between
@@ -416,6 +419,23 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
     points.sort_by_key(|(position, placed)| (*position, placed.order));
+    // A list item with no span of text in it, such as one that covers no text, gets an empty
+    // span at its start, so its marker has a paragraph.
+    let empty_items: Vec<&Placed> = placed
+        .iter()
+        .filter(|item| {
+            marks[item.order].block == Some(TextBlock::ListItem)
+                && !spans
+                    .iter()
+                    .any(|&(start, end)| item.start <= start && start < end && end <= item.end)
+        })
+        .collect();
+    for item in &empty_items {
+        if !spans.contains(&(item.start, item.start)) {
+            spans.push((item.start, item.start));
+            spans.sort_unstable();
+        }
+    }
     // A point outside every span, such as one in empty text, gets a span of its own.
     for (position, _) in &points {
         if span_of(&spans, *position).is_none() {
@@ -441,7 +461,8 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     let markers = list_item_markers(&marks, &ids, &blocks);
 
     // Each point's span. A point inside a block that ends at its position goes in that block's
-    // last span with text, though the next paragraph starts there too.
+    // last span with text, though the next paragraph starts there too. In a list item that
+    // covers no text, it goes in the item's empty span.
     let mut points_by_span: Vec<Vec<(u32, &Placed)>> = vec![Vec::new(); spans.len()];
     for &(position, point) in &points {
         let its_block = blocks
@@ -452,9 +473,17 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             .min_by_key(|block| (block.len(), usize::MAX - block.order));
         let span = its_block
             .and_then(|block| {
-                spans.iter().rposition(|&(start, end)| {
-                    block.start <= start && start < end && end <= position
-                })
+                spans
+                    .iter()
+                    .rposition(|&(start, end)| {
+                        block.start <= start && start < end && end <= position
+                    })
+                    .or_else(|| {
+                        spans
+                            .iter()
+                            .position(|&span| span == (block.start, block.start))
+                            .filter(|_| empty_items.iter().any(|item| item.order == block.order))
+                    })
             })
             .or_else(|| span_of(&spans, position));
         if let Some(span) = span {
@@ -481,11 +510,38 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             start,
             end,
         });
-        let covering: Vec<&Placed> = blocks
-            .iter()
-            .copied()
-            .filter(|block| block.covers(start, end))
-            .collect();
+        let covering: Vec<&Placed> = if start < end {
+            blocks
+                .iter()
+                .copied()
+                .filter(|block| block.covers(start, end))
+                .collect()
+        } else {
+            // An empty span, such as an empty list item's, is around the blocks it's strictly
+            // inside. A block there that covers no text, or a list item with no text whose span
+            // this is, counts, with the blocks it names as its parents. A block that only starts
+            // or ends there doesn't.
+            let empty_here: Vec<&Placed> = blocks
+                .iter()
+                .copied()
+                .filter(|block| {
+                    block.start == start
+                        && (block.len() == 0
+                            || empty_items.iter().any(|item| item.order == block.order))
+                })
+                .collect();
+            blocks
+                .iter()
+                .copied()
+                .filter(|block| {
+                    (block.start < start && start < block.end)
+                        || empty_here.iter().any(|empty| {
+                            empty.order == block.order
+                                || is_inside(&marks, &ids, empty.order, block.order)
+                        })
+                })
+                .collect()
+        };
         let innermost = |wanted: fn(TextBlock) -> bool| {
             covering
                 .iter()
@@ -558,40 +614,56 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     }
     paragraphs.sort_by_key(|(at, _, _)| *at);
 
+    let shows_something = |paragraph: &StyledParagraph| {
+        paragraph.kind == StyledParagraphKind::Separator
+            || paragraph.runs.iter().any(|run| match &run.attachment {
+                Some(TextRunAttachment::LineBreak) => false,
+                Some(_) => true,
+                None => !run.text.trim().is_empty(),
+            })
+    };
+    let items_shown: HashSet<usize> = paragraphs
+        .iter()
+        .filter(|(_, paragraph, _)| shows_something(paragraph))
+        .filter_map(|(_, _, item)| *item)
+        .collect();
     let mut marked_items: HashSet<usize> = HashSet::new();
     paragraphs
         .into_iter()
-        .filter(|(_, paragraph, _)| {
-            paragraph.kind == StyledParagraphKind::Separator
-                || paragraph.runs.iter().any(|run| match &run.attachment {
-                    Some(TextRunAttachment::LineBreak) => false,
-                    Some(_) => true,
-                    None => !run.text.trim().is_empty(),
-                })
-        })
-        .map(|(_, mut paragraph, item)| {
+        .filter_map(|(_, mut paragraph, item)| {
+            if !shows_something(&paragraph) {
+                // A list item with nothing to show keeps its first paragraph, empty, for its
+                // marker.
+                item.filter(|item| !items_shown.contains(item) && !marked_items.contains(item))?;
+                paragraph.runs.clear();
+            }
             if let Some(item) = item
                 && marked_items.insert(item)
             {
                 paragraph.marker = markers.get(&item).copied();
             }
-            paragraph
+            Some(paragraph)
         })
         .collect()
 }
 
-/// The span a point at `position` goes in: the one that starts there, else the one around it,
-/// else the one that ends there.
+/// The span a point at `position` goes in: the span with text that starts there, else the one
+/// around it, else the one with text that ends there, else an empty span there.
 fn span_of(spans: &[(u32, u32)], position: u32) -> Option<usize> {
     spans
         .iter()
-        .position(|(start, _)| *start == position)
+        .position(|(start, end)| *start == position && start < end)
         .or_else(|| {
             spans
                 .iter()
                 .position(|(start, end)| *start < position && position < *end)
         })
-        .or_else(|| spans.iter().position(|(_, end)| *end == position))
+        .or_else(|| {
+            spans
+                .iter()
+                .position(|(start, end)| *end == position && start < end)
+        })
+        .or_else(|| spans.iter().position(|span| *span == (position, position)))
 }
 
 fn count(covering: &[&Placed], marks: &[TextMark], block: TextBlock) -> u32 {
@@ -1547,10 +1619,10 @@ mod tests {
         );
     }
 
-    /// An image in an empty list item covers no text, at the position where the item before it
-    /// ends. It doesn't go in that item.
+    /// `<li><img alt=""></li>` between two items: the item and its image cover no text, at the
+    /// position where the item before it ends. The image goes in the item's own paragraph.
     #[test]
-    fn test_an_image_in_an_empty_list_item_is_not_in_the_item_before_it() {
+    fn test_an_image_in_an_empty_list_item_is_in_its_paragraph() {
         let empty = TextMark {
             id: Some("2".to_string()),
             ..block(1, 1, TextBlock::ListItem)
@@ -1566,8 +1638,70 @@ mod tests {
             image,
             block(1, 2, TextBlock::ListItem),
         ];
-        let paragraphs = summary("ab", &marks);
-        assert_eq!(paragraphs[0], item("a", 1, number(1)));
+        assert_eq!(
+            summary("ab", &marks),
+            [
+                item("a", 1, number(1)),
+                item("x", 1, number(2)),
+                item("b", 1, number(3)),
+            ]
+        );
+    }
+
+    /// A list item with nothing to show keeps an empty paragraph with its marker, as a browser
+    /// shows its number on an empty line: one of only spaces, one with only a line break, and
+    /// one that covers no text.
+    #[test]
+    fn test_a_list_item_with_nothing_to_show_keeps_its_marker() {
+        let list = block(0, 3, TextBlock::List(ListKind::Numbered));
+        let only_spaces = [
+            list.clone(),
+            block(0, 1, TextBlock::ListItem),
+            block(1, 2, TextBlock::ListItem),
+            block(2, 3, TextBlock::ListItem),
+        ];
+        let expected = [
+            item("a", 1, number(1)),
+            item("", 1, number(2)),
+            item("b", 1, number(3)),
+        ];
+        assert_eq!(summary("a b", &only_spaces), expected);
+
+        let empty = TextMark {
+            id: Some("2".to_string()),
+            ..block(1, 1, TextBlock::ListItem)
+        };
+        let line_break = TextMark {
+            parent: Some("2".to_string()),
+            ..attachment(1, 1, TextRunAttachment::LineBreak)
+        };
+        let list = block(0, 2, TextBlock::List(ListKind::Numbered));
+        let with_line_break = [
+            list.clone(),
+            block(0, 1, TextBlock::ListItem),
+            empty.clone(),
+            line_break,
+            block(1, 2, TextBlock::ListItem),
+        ];
+        assert_eq!(summary("ab", &with_line_break), expected);
+
+        let covering_no_text = [
+            list,
+            block(0, 1, TextBlock::ListItem),
+            empty,
+            block(1, 2, TextBlock::ListItem),
+        ];
+        assert_eq!(summary("ab", &covering_no_text), expected);
+
+        // `<li><p></p></li>`: the item covers only the `\n` the server adds after `</p>`.
+        let only_a_paragraph_break = [
+            block(0, 3, TextBlock::List(ListKind::Numbered)),
+            block(0, 1, TextBlock::ListItem),
+            block(1, 2, TextBlock::ListItem),
+            block(1, 1, TextBlock::Paragraph),
+            block(2, 3, TextBlock::ListItem),
+        ];
+        assert_eq!(summary("a\nb", &only_a_paragraph_break), expected);
     }
 
     /// A paragraph of only line breaks, sent as `<p><br></p>`, is left out like one of only
