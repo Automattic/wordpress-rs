@@ -5,11 +5,11 @@ use super::{
     NotificationActor, NotificationBlock, NotificationBlockKind, NotificationIds, NotificationMeta,
     NotificationParentComment, NotificationPostContext, NotificationRangeId, NotificationRangeKind,
     NotificationSiteContext, NotificationText, NotificationType, WpComNotification,
-    styled_runs::{notification_block_styled_runs, notification_text_styled_runs},
+    styled_text::{notification_block_styled_paragraphs, notification_text_styled_paragraphs},
 };
 use crate::{
     date::WpGmtDateTime,
-    wp_com::{WpComSiteId, styled_text::StyledTextRun},
+    wp_com::{WpComSiteId, styled_text::StyledParagraph},
 };
 use wp_localization::{MessageBundle, WpMessages, WpSupportsLocalization};
 use wp_localization_macro::WpDeriveLocalizable;
@@ -264,15 +264,15 @@ pub enum NotificationHeadline {
         /// Where the icon leads: the person's website.
         actor_url: Option<String>,
         /// The summary, which the API wrote, with its people and posts linked.
-        summary: Vec<StyledTextRun>,
+        summary: Vec<StyledParagraph>,
         meta_line: NotificationMetaLine,
         /// A badge beside it, such as "Pending".
         status: Option<NotificationLabel>,
     },
     /// A card for the site the note's header names.
     Site { card: NotificationSiteCard },
-    /// The note's header lines, as the API wrote them.
-    Header { lines: Vec<Vec<StyledTextRun>> },
+    /// The note's header, as the API wrote it: each of its lines as one or more paragraphs.
+    Header { paragraphs: Vec<StyledParagraph> },
 }
 
 /// The time a note happened, and an offer to follow the one person behind it.
@@ -332,7 +332,7 @@ pub struct NotificationQuotedComment {
     pub url: String,
     /// The start of the comment, as its author wrote it. The API cuts a long comment at the end
     /// of a block, after about 400 characters.
-    pub content: Vec<StyledTextRun>,
+    pub content: Vec<StyledParagraph>,
     /// How much of the comment to show.
     pub style: NotificationQuoteStyle,
     /// A label for screen readers, such as "In reply to Sam".
@@ -349,13 +349,13 @@ pub enum NotificationQuoteStyle {
     Excerpt,
 }
 
-/// A block of a note's body, with what it is and its text as runs.
+/// A block of a note's body, with what it is and its text as paragraphs.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NotificationLayoutBlock {
     pub role: NotificationBlockRole,
     pub block: NotificationBlock,
-    /// The block's text as runs to show.
-    pub runs: Vec<StyledTextRun>,
+    /// The block's text as paragraphs to show.
+    pub paragraphs: Vec<StyledParagraph>,
 }
 
 /// What a body block is, by what it refers to.
@@ -649,7 +649,7 @@ fn headline(note: &WpComNotification) -> Option<NotificationHeadline> {
         return Some(NotificationHeadline::Summary {
             icon: non_empty(&note.icon),
             actor_url: actor.url.clone(),
-            summary: text_runs(summary),
+            summary: notification_text_styled_paragraphs(summary),
             meta_line: meta_line(note),
             status: is_pending_approval(note).then_some(NotificationLabel::Pending),
         });
@@ -661,7 +661,10 @@ fn headline(note: &WpComNotification) -> Option<NotificationHeadline> {
 
 fn header_lines(header: &[NotificationText]) -> Option<NotificationHeadline> {
     (!header.is_empty()).then(|| NotificationHeadline::Header {
-        lines: header.iter().map(text_runs).collect(),
+        paragraphs: header
+            .iter()
+            .flat_map(notification_text_styled_paragraphs)
+            .collect(),
     })
 }
 
@@ -734,7 +737,7 @@ fn quoted_comment(
         author_url: comment.author_url.clone(),
         date: comment.date,
         url: comment.url.clone(),
-        content: block_runs(&comment.content),
+        content: notification_block_styled_paragraphs(&comment.content),
         style,
         accessibility_label: None,
     }
@@ -829,7 +832,7 @@ fn body(note: &WpComNotification, hide: Hide) -> Vec<NotificationLayoutBlock> {
             (!hidden).then(|| NotificationLayoutBlock {
                 role,
                 block: block.clone(),
-                runs: block_runs(block),
+                paragraphs: notification_block_styled_paragraphs(block),
             })
         })
         .collect()
@@ -885,14 +888,6 @@ fn is_empty(ids: &NotificationIds) -> bool {
         && ids.reply_comment.is_none()
         && ids.prompt.is_none()
         && ids.other.is_empty()
-}
-
-fn text_runs(text: &NotificationText) -> Vec<StyledTextRun> {
-    notification_text_styled_runs(text)
-}
-
-fn block_runs(block: &NotificationBlock) -> Vec<StyledTextRun> {
-    notification_block_styled_runs(block)
 }
 
 #[cfg(test)]
@@ -970,8 +965,19 @@ mod tests {
         body.iter().map(|block| block.role).collect()
     }
 
-    fn text(runs: &[StyledTextRun]) -> String {
-        runs.iter().map(|run| run.text.as_str()).collect()
+    /// The paragraphs' text, one paragraph per line.
+    fn text(paragraphs: &[StyledParagraph]) -> String {
+        paragraphs
+            .iter()
+            .map(|paragraph| {
+                paragraph
+                    .runs
+                    .iter()
+                    .map(|run| run.text.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn comment_note(parent: Value, approved: bool) -> WpComNotification {
@@ -1041,7 +1047,7 @@ mod tests {
             })
         );
         assert_eq!(text(&replied_to.content), "First!");
-        assert_eq!(replied_to.content[0].styles, [TextRunStyle::Bold]);
+        assert_eq!(replied_to.content[0].runs[0].styles, [TextRunStyle::Bold]);
         assert_eq!(layout.commenter.name, "Sam");
         assert_eq!(layout.status, Some(NotificationLabel::Pending));
         assert_eq!(roles(&layout.body), [NotificationBlockRole::Comment]);
@@ -1522,10 +1528,14 @@ mod tests {
         let NotificationLayoutContent::Notice { layout } = layout.content else {
             panic!("Expected the notice layout");
         };
-        let Some(NotificationHeadline::Header { lines }) = layout.headline else {
-            panic!("Expected the header lines");
+        let Some(NotificationHeadline::Header { paragraphs }) = layout.headline else {
+            panic!("Expected the header");
         };
-        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            text(&paragraphs),
+            "Robin",
+            "The empty line has no paragraph"
+        );
         assert_eq!(
             roles(&layout.body),
             [NotificationBlockRole::User, NotificationBlockRole::Post]

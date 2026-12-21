@@ -1,33 +1,68 @@
-//! Plain text with ranges that style it, link it or put something in it, turned into flat runs.
+//! Plain text with ranges that style it, link it, put something in it or give it structure,
+//! turned into paragraphs of runs.
 //!
 //! WordPress.com sends some text, such as a notification's, as plain text plus ranges over it.
 //! Ranges can nest, overlap and cover no text, and they count positions in UTF-16 units. This
-//! module resolves them into [`StyledTextRun`]s that follow one another with no gaps or overlap,
-//! so an app builds its attributed text by appending each run's text with the run's styles.
+//! module resolves them into [`StyledParagraph`]s. A paragraph says what makes it a heading, a
+//! quote or a list item. Its text comes as [`StyledTextRun`]s, each with its own styles.
+//!
+//! To build attributed text, start each paragraph on a new line, styled and indented by what the
+//! paragraph says, and append each of its runs' text with the run's styles and link.
 
 use crate::{
     comments::CommentId,
     posts::PostId,
     wp_com::{WpComSiteId, me::WpComUserId},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// A piece of text with one set of styles, at most one link, and maybe something to show in its
-/// place.
+/// A paragraph of text: a line of text, a heading, a list item or a separator.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct StyledParagraph {
+    pub kind: StyledParagraphKind,
+    /// How many quotes the paragraph is inside. 0 when it isn't quoted.
+    pub quote_depth: u32,
+    /// How many list items the paragraph is inside: 1 in an item of a list, 2 in an item of a
+    /// list inside an item, and 0 outside any list. Indent it by this many levels.
+    pub list_depth: u32,
+    /// The bullet or number to show before the paragraph. Only an item's first paragraph has
+    /// one. A later paragraph of the same item is indented without one.
+    pub marker: Option<StyledListMarker>,
+    /// The paragraph's text, in order. A separator has none.
+    pub runs: Vec<StyledTextRun>,
+}
+
+/// What a paragraph is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum StyledParagraphKind {
+    /// A paragraph of text.
+    Body,
+    /// A heading, from 1 (the largest) to 6.
+    Heading { level: u8 },
+    /// Text whose spaces and line breaks are kept, usually in a fixed-width font.
+    Preformatted,
+    /// A line across the text, between two parts of it. It has no runs.
+    Separator,
+}
+
+/// What to show before a list item's first paragraph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum StyledListMarker {
+    /// A bullet, for an item of a bulleted list or an item outside any list.
+    Bullet,
+    /// The item's place in a numbered list, from 1.
+    Number { number: u32 },
+}
+
+/// A piece of a paragraph's text with one set of styles, at most one link, and maybe something to
+/// show in its place.
 ///
-/// Runs come in the order of the text, and their `text` put together is the whole text. To build
-/// attributed text, append each run's `text` with its styles and link. A run with an
-/// `attachment` shows the attachment instead of its `text`, which is then a description of it,
-/// such as an image's alternative text, and is often empty.
+/// A run with an `attachment` shows the attachment instead of its `text`, which is then a
+/// description of it, such as an image's alternative text, and is often empty.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StyledTextRun {
     /// The run's part of the text.
     pub text: String,
-    /// Where the run starts in the whole text, in UTF-16 units. That's how a Kotlin `String` and
-    /// an `NSString` count, so it can be used as an index in either.
-    pub utf16_offset: u32,
-    /// How long the run's text is, in UTF-16 units.
-    pub utf16_length: u32,
     /// The run's styles, outermost first, each at most once.
     pub styles: Vec<TextRunStyle>,
     /// Where the run leads, when it's a link. A run inside two links leads where the inner one
@@ -47,22 +82,8 @@ pub enum TextRunStyle {
     Subscript,
     /// Code, in a fixed-width font.
     Code,
-    /// A block of text whose spaces and line breaks are kept, usually in a fixed-width font.
-    Preformatted,
-    /// Quoted text, such as the comment a reply is to.
-    Quote,
     /// The title of a work, usually in italics.
     Citation,
-    /// A heading, from 1 (the largest) to 6.
-    Heading {
-        level: u8,
-    },
-    /// An item in a list. `number` is its place in a numbered list, and `None` in a bulleted
-    /// one. The runs of one item share the style: show the number or bullet before the first.
-    /// A run in a list inside a list has one of these for each list, outermost first.
-    ListItem {
-        number: Option<u32>,
-    },
     /// Text to highlight, such as the words that matched a search.
     Highlight,
     /// Text to show as a button. Its run usually has a link.
@@ -121,10 +142,8 @@ pub enum TextRunAttachment {
     },
     /// An icon: a character in the Noticons font.
     Icon { character: String },
-    /// A line break.
+    /// A line break inside the paragraph.
     LineBreak,
-    /// A line across the text, between two parts of it.
-    Separator,
 }
 
 /// What a range does to the text it covers.
@@ -134,15 +153,31 @@ pub(crate) struct TextMark {
     pub indices: (u32, u32),
     pub style: Option<TextRunStyle>,
     pub link: Option<TextRunLink>,
+    /// Something to show instead of the text the mark covers. A
+    /// [`TextRunAttachment::LineBreak`] that covers no text stands for the `\n` of the text at
+    /// its position, or just before it, when there is one.
     pub attachment: Option<TextRunAttachment>,
-    /// A list whose items are the [`Self::is_list_item`] marks inside it.
-    pub list: Option<ListKind>,
-    /// An item of the smallest list around it. Its style is [`TextRunStyle::ListItem`].
-    pub is_list_item: bool,
+    pub block: Option<TextBlock>,
     /// The range's ID, which only means something inside the same text.
     pub id: Option<String>,
     /// The [`Self::id`] of the range this one is inside.
     pub parent: Option<String>,
+}
+
+/// What a mark makes of the paragraphs it covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextBlock {
+    /// Text of its own paragraphs, with nothing else to it.
+    Paragraph,
+    Heading(u8),
+    Preformatted,
+    Quote,
+    /// A list whose items are the [`Self::ListItem`] marks inside it.
+    List(ListKind),
+    /// An item of the smallest list around it.
+    ListItem,
+    /// A separator at the mark's position. It covers no text.
+    Separator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,28 +186,28 @@ pub(crate) enum ListKind {
     Bulleted,
 }
 
-impl TextMark {
-    fn styles_or_links(&self) -> bool {
-        self.style.is_some() || self.link.is_some() || self.is_list_item
-    }
-}
-
 /// Where each character of a text starts, in UTF-16 units and in bytes.
 struct Utf16Index {
     /// One entry per character, then one for the end of the text.
     starts: Vec<(u32, usize)>,
+    /// Where each `\n` is, in UTF-16 units.
+    newlines: Vec<u32>,
 }
 
 impl Utf16Index {
     fn new(text: &str) -> Self {
         let mut starts = Vec::with_capacity(text.len() + 1);
+        let mut newlines = Vec::new();
         let mut utf16 = 0u32;
         for (byte, character) in text.char_indices() {
             starts.push((utf16, byte));
+            if character == '\n' {
+                newlines.push(utf16);
+            }
             utf16 += character.len_utf16() as u32;
         }
         starts.push((utf16, text.len()));
-        Self { starts }
+        Self { starts, newlines }
     }
 
     fn len(&self) -> u32 {
@@ -224,18 +259,27 @@ impl Placed {
     fn len(&self) -> u32 {
         self.end - self.start
     }
+
+    fn covers(&self, start: u32, end: u32) -> bool {
+        self.start <= start && end <= self.end
+    }
 }
 
-/// Resolves `marks` over `text` into runs.
+/// Resolves `marks` over `text` into paragraphs.
+///
+/// Every `\n` of the text is left out of the runs. One that a line break mark stands for is that
+/// line break. One inside preformatted text becomes a line break. Any other ends a paragraph.
+/// Block marks also start and end paragraphs. A paragraph with only spaces in it, such as the
+/// indentation between two blocks, is left out.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. One between the two halves of
 /// a character is widened to the whole character.
-pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> {
+pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledParagraph> {
     let index = Utf16Index::new(text);
     let length = index.len();
-
-    let placed: Vec<Placed> = marks
+    let mut marks = marks.to_vec();
+    let mut placed: Vec<Placed> = marks
         .iter()
         .enumerate()
         .map(|(order, mark)| {
@@ -253,15 +297,77 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
         })
         .collect();
 
-    let list_styles = list_item_styles(marks, &placed);
-    let style_of = |placed: &Placed| -> Option<TextRunStyle> {
-        let mark = &marks[placed.order];
-        if mark.is_list_item {
-            list_styles.get(&placed.order).cloned()
-        } else {
-            mark.style.clone()
+    let newlines: HashSet<u32> = index.newlines.iter().copied().collect();
+    let mut line_breaks: Vec<&Placed> = placed
+        .iter()
+        .filter(|placed| {
+            placed.len() == 0
+                && marks[placed.order].attachment == Some(TextRunAttachment::LineBreak)
+        })
+        .collect();
+    line_breaks.sort_by_key(|placed| (placed.start, placed.order));
+    let mut line_break_newlines: HashSet<u32> = HashSet::new();
+    for line_break in line_breaks {
+        let at = line_break.start;
+        if let Some(newline) = [Some(at), at.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find(|newline| newlines.contains(newline) && !line_break_newlines.contains(newline))
+        {
+            line_break_newlines.insert(newline);
         }
+    }
+    let is_preformatted = |position: u32| {
+        placed.iter().any(|placed| {
+            marks[placed.order].block == Some(TextBlock::Preformatted)
+                && placed.covers(position, position + 1)
+        })
     };
+    let (preformatted_newlines, paragraph_breaks): (Vec<u32>, Vec<u32>) = index
+        .newlines
+        .iter()
+        .copied()
+        .filter(|newline| !line_break_newlines.contains(newline))
+        .partition(|newline| is_preformatted(*newline));
+    for newline in &preformatted_newlines {
+        placed.push(Placed {
+            start: *newline,
+            end: *newline,
+            order: marks.len(),
+        });
+        marks.push(TextMark {
+            indices: (*newline, *newline),
+            attachment: Some(TextRunAttachment::LineBreak),
+            ..Default::default()
+        });
+    }
+    // The `\n`s inside paragraphs, which runs leave out.
+    let left_out: HashSet<u32> = line_break_newlines
+        .into_iter()
+        .chain(preformatted_newlines)
+        .collect();
+
+    let mut splits = vec![0, length];
+    for placed in &placed {
+        match marks[placed.order].block {
+            Some(TextBlock::Separator) => splits.push(placed.start),
+            Some(_) => splits.extend([placed.start, placed.end]),
+            None => {}
+        }
+    }
+    splits.extend(
+        paragraph_breaks
+            .iter()
+            .flat_map(|newline| [*newline, newline + 1]),
+    );
+    splits.sort_unstable();
+    splits.dedup();
+    let paragraph_breaks: HashSet<u32> = paragraph_breaks.into_iter().collect();
+    let mut spans: Vec<(u32, u32)> = splits
+        .windows(2)
+        .map(|window| (window[0], window[1]))
+        .filter(|(start, end)| !(end - start == 1 && paragraph_breaks.contains(start)))
+        .collect();
 
     // Attachments over text can't be split, so the first of any that overlap wins.
     let mut covering_attachments: Vec<&Placed> = placed
@@ -287,7 +393,10 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
 
     let styling: Vec<&Placed> = placed
         .iter()
-        .filter(|placed| placed.len() > 0 && marks[placed.order].styles_or_links())
+        .filter(|placed| {
+            let mark = &marks[placed.order];
+            placed.len() > 0 && (mark.style.is_some() || mark.link.is_some())
+        })
         .collect();
 
     // Attachments that cover no text go before the text at their position.
@@ -300,20 +409,13 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
         })
         .collect();
     points.sort_by_key(|(position, placed)| (*position, placed.order));
-
-    let mut boundaries = vec![0, length];
-    for placed in styling
-        .iter()
-        .copied()
-        .chain(attachment_spans.iter().copied())
-    {
-        boundaries.push(placed.start);
-        boundaries.push(placed.end);
+    // A point outside every span, such as one in empty text, gets a span of its own.
+    for (position, _) in &points {
+        if span_of(&spans, *position).is_none() {
+            spans.push((*position, *position));
+            spans.sort_unstable();
+        }
     }
-    boundaries.retain(|position| inside_attachment(*position).is_none());
-    boundaries.extend(points.iter().map(|(position, _)| *position));
-    boundaries.sort_unstable();
-    boundaries.dedup();
 
     let ids: HashMap<&str, usize> = marks
         .iter()
@@ -321,9 +423,191 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
         .rev()
         .filter_map(|(order, mark)| mark.id.as_deref().map(|id| (id, order)))
         .collect();
+    let blocks: Vec<&Placed> = placed
+        .iter()
+        .filter(|placed| {
+            marks[placed.order]
+                .block
+                .is_some_and(|block| block != TextBlock::Separator)
+        })
+        .collect();
+    let markers = list_item_markers(&marks, &blocks);
 
+    // Each paragraph with where it goes, and the list item it's the start of, if any.
+    let mut paragraphs: Vec<((u32, u8), StyledParagraph, Option<usize>)> = Vec::new();
+    for (span, &(start, end)) in spans.iter().enumerate() {
+        let span_points: Vec<(u32, &Placed)> = points
+            .iter()
+            .filter(|(position, _)| span_of(&spans, *position) == Some(span))
+            .copied()
+            .collect();
+        let runs = span_runs(SpanRuns {
+            text,
+            index: &index,
+            marks: &marks,
+            ids: &ids,
+            styling: &styling,
+            attachment_spans: &attachment_spans,
+            left_out: &left_out,
+            points: &span_points,
+            start,
+            end,
+        });
+        let covering: Vec<&Placed> = blocks
+            .iter()
+            .copied()
+            .filter(|block| block.covers(start, end))
+            .collect();
+        let innermost = |wanted: fn(TextBlock) -> bool| {
+            covering
+                .iter()
+                .filter(|block| marks[block.order].block.is_some_and(wanted))
+                .min_by_key(|block| (block.len(), usize::MAX - block.order))
+        };
+        let kind = match innermost(|block| matches!(block, TextBlock::Heading(_)))
+            .and_then(|heading| marks[heading.order].block)
+        {
+            Some(TextBlock::Heading(level)) => StyledParagraphKind::Heading { level },
+            _ if innermost(|block| block == TextBlock::Preformatted).is_some() => {
+                StyledParagraphKind::Preformatted
+            }
+            _ => StyledParagraphKind::Body,
+        };
+        let item = innermost(|block| block == TextBlock::ListItem).map(|item| item.order);
+        paragraphs.push((
+            (start, 1),
+            StyledParagraph {
+                kind,
+                quote_depth: count(&covering, &marks, TextBlock::Quote),
+                list_depth: count(&covering, &marks, TextBlock::ListItem),
+                marker: None,
+                runs,
+            },
+            item,
+        ));
+    }
+    for separator in placed
+        .iter()
+        .filter(|placed| marks[placed.order].block == Some(TextBlock::Separator))
+    {
+        let covering: Vec<&Placed> = blocks
+            .iter()
+            .copied()
+            .filter(|block| block.covers(separator.start, separator.start))
+            .collect();
+        paragraphs.push((
+            (separator.start, 0),
+            StyledParagraph {
+                kind: StyledParagraphKind::Separator,
+                quote_depth: count(&covering, &marks, TextBlock::Quote),
+                list_depth: count(&covering, &marks, TextBlock::ListItem),
+                marker: None,
+                runs: Vec::new(),
+            },
+            None,
+        ));
+    }
+    paragraphs.sort_by_key(|(at, _, _)| *at);
+
+    let mut marked_items: HashSet<usize> = HashSet::new();
+    paragraphs
+        .into_iter()
+        .filter(|(_, paragraph, _)| {
+            paragraph.kind == StyledParagraphKind::Separator
+                || paragraph
+                    .runs
+                    .iter()
+                    .any(|run| run.attachment.is_some() || !run.text.trim().is_empty())
+        })
+        .map(|(_, mut paragraph, item)| {
+            if let Some(item) = item
+                && marked_items.insert(item)
+            {
+                paragraph.marker = markers.get(&item).copied();
+            }
+            paragraph
+        })
+        .collect()
+}
+
+/// The span a point at `position` goes in: the one that starts there, else the one around it,
+/// else the one that ends there.
+fn span_of(spans: &[(u32, u32)], position: u32) -> Option<usize> {
+    spans
+        .iter()
+        .position(|(start, _)| *start == position)
+        .or_else(|| {
+            spans
+                .iter()
+                .position(|(start, end)| *start < position && position < *end)
+        })
+        .or_else(|| spans.iter().position(|(_, end)| *end == position))
+}
+
+fn count(covering: &[&Placed], marks: &[TextMark], block: TextBlock) -> u32 {
+    covering
+        .iter()
+        .filter(|placed| marks[placed.order].block == Some(block))
+        .count() as u32
+}
+
+/// What [`span_runs`] needs to build the runs of one paragraph's span of the text.
+struct SpanRuns<'a> {
+    text: &'a str,
+    index: &'a Utf16Index,
+    marks: &'a [TextMark],
+    ids: &'a HashMap<&'a str, usize>,
+    styling: &'a [&'a Placed],
+    attachment_spans: &'a [&'a Placed],
+    /// The `\n`s inside paragraphs, which runs leave out.
+    left_out: &'a HashSet<u32>,
+    /// The attachments that cover no text in this span, with their positions, in order.
+    points: &'a [(u32, &'a Placed)],
+    start: u32,
+    end: u32,
+}
+
+fn span_runs(
+    SpanRuns {
+        text,
+        index,
+        marks,
+        ids,
+        styling,
+        attachment_spans,
+        left_out,
+        points,
+        start,
+        end,
+    }: SpanRuns,
+) -> Vec<StyledTextRun> {
+    let inside_attachment = |position: u32| {
+        attachment_spans
+            .iter()
+            .any(|span| span.start < position && position < span.end)
+    };
+    let mut boundaries = vec![start, end];
+    for placed in styling.iter().chain(attachment_spans.iter()) {
+        boundaries.extend(
+            [placed.start, placed.end]
+                .into_iter()
+                .filter(|position| start < *position && *position < end),
+        );
+    }
+    for newline in left_out
+        .iter()
+        .filter(|newline| start <= **newline && **newline < end)
+    {
+        boundaries.extend([*newline, newline + 1]);
+    }
+    boundaries
+        .retain(|position| *position == start || *position == end || !inside_attachment(*position));
+    boundaries.extend(points.iter().map(|(position, _)| *position));
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut points = points.iter().copied().peekable();
     let mut runs: Vec<StyledTextRun> = Vec::new();
-    let mut points = points.into_iter().peekable();
     let mut push_points_at = |position: u32, runs: &mut Vec<StyledTextRun>| {
         while let Some((_, point)) = points.next_if(|(at, _)| *at <= position) {
             let mark = &marks[point.order];
@@ -333,14 +617,12 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
                 .filter(|placed| {
                     (placed.start < position && position < placed.end)
                         || ((placed.start == position || placed.end == position)
-                            && is_inside(marks, &ids, point.order, placed.order))
+                            && is_inside(marks, ids, point.order, placed.order))
                 })
                 .collect();
-            let (styles, link) = styles_and_link(&covering, marks, &style_of);
+            let (styles, link) = styles_and_link(&covering, marks);
             runs.push(StyledTextRun {
                 text: String::new(),
-                utf16_offset: position,
-                utf16_length: 0,
                 styles,
                 link,
                 attachment: mark.attachment.clone(),
@@ -349,43 +631,40 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
     };
 
     for window in boundaries.windows(2) {
-        let (start, end) = (window[0], window[1]);
-        push_points_at(start, &mut runs);
+        let (from, to) = (window[0], window[1]);
+        push_points_at(from, &mut runs);
+        if to - from == 1 && left_out.contains(&from) {
+            continue;
+        }
         let attachment = attachment_spans
             .iter()
-            .find(|span| span.start == start && span.end == end)
+            .find(|span| span.start == from && span.end == to)
             .and_then(|span| marks[span.order].attachment.clone());
         let covering: Vec<&Placed> = styling
             .iter()
             .copied()
-            .filter(|placed| placed.start <= start && end <= placed.end)
+            .filter(|placed| placed.covers(from, to))
             .collect();
-        let (styles, link) = styles_and_link(&covering, marks, &style_of);
-        let text = &text[index.byte(start)..index.byte(end)];
+        let (styles, link) = styles_and_link(&covering, marks);
+        let text = &text[index.byte(from)..index.byte(to)];
         match runs.last_mut() {
             Some(last)
                 if attachment.is_none()
                     && last.attachment.is_none()
-                    && last.utf16_offset + last.utf16_length == start
-                    && last.utf16_length > 0
                     && last.styles == styles
                     && last.link == link =>
             {
                 last.text.push_str(text);
-                last.utf16_length += end - start;
             }
             _ => runs.push(StyledTextRun {
                 text: text.to_string(),
-                utf16_offset: start,
-                utf16_length: end - start,
                 styles,
                 link,
                 attachment,
             }),
         }
     }
-    push_points_at(length, &mut runs);
-
+    push_points_at(end, &mut runs);
     runs
 }
 
@@ -394,19 +673,19 @@ pub(crate) fn styled_runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> 
 fn styles_and_link(
     covering: &[&Placed],
     marks: &[TextMark],
-    style_of: &impl Fn(&Placed) -> Option<TextRunStyle>,
 ) -> (Vec<TextRunStyle>, Option<TextRunLink>) {
     let mut outermost_first = covering.to_vec();
     outermost_first.sort_by_key(|placed| (u32::MAX - placed.len(), placed.order));
     let mut styles: Vec<TextRunStyle> = Vec::new();
     let mut link = None;
     for placed in outermost_first {
-        if let Some(style) = style_of(placed)
-            && !styles.contains(&style)
+        let mark = &marks[placed.order];
+        if let Some(style) = &mark.style
+            && !styles.contains(style)
         {
-            styles.push(style);
+            styles.push(style.clone());
         }
-        if let Some(inner) = &marks[placed.order].link {
+        if let Some(inner) = &mark.link {
             link = Some(inner.clone());
         }
     }
@@ -430,45 +709,48 @@ fn is_inside(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize, outer
     false
 }
 
-/// The [`TextRunStyle::ListItem`] of each list item, by its place in the list of marks. An item
-/// belongs to the smallest list around it, and is numbered among that list's items when the list
-/// is numbered.
-fn list_item_styles(marks: &[TextMark], placed: &[Placed]) -> HashMap<usize, TextRunStyle> {
-    let lists: Vec<&Placed> = placed
+/// The marker of each list item, by its place in the list of marks. An item belongs to the
+/// smallest list around it, and is numbered among that list's items when the list is numbered.
+fn list_item_markers(marks: &[TextMark], blocks: &[&Placed]) -> HashMap<usize, StyledListMarker> {
+    let lists: Vec<(&Placed, ListKind)> = blocks
         .iter()
-        .filter(|placed| marks[placed.order].list.is_some())
+        .filter_map(|placed| match marks[placed.order].block {
+            Some(TextBlock::List(kind)) => Some((*placed, kind)),
+            _ => None,
+        })
         .collect();
-    let mut items: Vec<&Placed> = placed
+    let mut items: Vec<&Placed> = blocks
         .iter()
-        .filter(|placed| marks[placed.order].is_list_item)
+        .copied()
+        .filter(|placed| marks[placed.order].block == Some(TextBlock::ListItem))
         .collect();
     items.sort_by_key(|placed| (placed.start, placed.order));
 
     let mut counts: HashMap<usize, u32> = HashMap::new();
-    let mut styles = HashMap::new();
-    for item in items {
-        let list = lists
-            .iter()
-            .filter(|list| {
-                list.start <= item.start && item.end <= list.end && list.order != item.order
-            })
-            .min_by_key(|list| (list.len(), usize::MAX - list.order));
-        let number = match list.and_then(|list| marks[list.order].list.map(|kind| (list, kind))) {
-            Some((list, ListKind::Numbered)) => {
-                let count = counts.entry(list.order).or_default();
-                *count += 1;
-                Some(*count)
-            }
-            _ => None,
-        };
-        styles.insert(item.order, TextRunStyle::ListItem { number });
-    }
-    styles
+    items
+        .into_iter()
+        .map(|item| {
+            let list = lists
+                .iter()
+                .filter(|(list, _)| list.covers(item.start, item.end))
+                .min_by_key(|(list, _)| (list.len(), usize::MAX - list.order));
+            let marker = match list {
+                Some((list, ListKind::Numbered)) => {
+                    let count = counts.entry(list.order).or_default();
+                    *count += 1;
+                    StyledListMarker::Number { number: *count }
+                }
+                _ => StyledListMarker::Bullet,
+            };
+            (item.order, marker)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use TextRunStyle::{Bold, Code, Italic};
 
     fn style(start: u32, end: u32, style: TextRunStyle) -> TextMark {
         TextMark {
@@ -496,31 +778,39 @@ mod tests {
         }
     }
 
+    fn block(start: u32, end: u32, block: TextBlock) -> TextMark {
+        TextMark {
+            indices: (start, end),
+            block: Some(block),
+            ..Default::default()
+        }
+    }
+
     fn icon(character: &str) -> TextRunAttachment {
         TextRunAttachment::Icon {
             character: character.to_string(),
         }
     }
 
-    /// Each run as its text and styles.
-    fn texts_and_styles(text: &str, marks: &[TextMark]) -> Vec<(String, Vec<TextRunStyle>)> {
-        let runs = styled_runs(text, marks);
-        check_runs(text, &runs);
-        runs.into_iter().map(|run| (run.text, run.styles)).collect()
+    /// The runs of text with only inline marks, which is one paragraph.
+    fn runs(text: &str, marks: &[TextMark]) -> Vec<StyledTextRun> {
+        let mut paragraphs = styled_paragraphs(text, marks);
+        assert_eq!(
+            paragraphs.len(),
+            1,
+            "Expected one paragraph: {paragraphs:?}"
+        );
+        let paragraph = paragraphs.remove(0);
+        assert_eq!(paragraph.kind, StyledParagraphKind::Body);
+        paragraph.runs
     }
 
-    /// The runs follow one another, and their text is the whole text.
-    fn check_runs(text: &str, runs: &[StyledTextRun]) {
-        let mut offset = 0;
-        for run in runs {
-            assert_eq!(run.utf16_offset, offset, "Runs leave no gap: {runs:?}");
-            assert_eq!(run.utf16_length as usize, run.text.encode_utf16().count());
-            offset += run.utf16_length;
-        }
-        assert_eq!(
-            runs.iter().map(|run| run.text.as_str()).collect::<String>(),
-            text
-        );
+    /// Each run as its text and styles.
+    fn texts_and_styles(text: &str, marks: &[TextMark]) -> Vec<(String, Vec<TextRunStyle>)> {
+        runs(text, marks)
+            .into_iter()
+            .map(|run| (run.text, run.styles))
+            .collect()
     }
 
     fn owned(runs: &[(&str, &[TextRunStyle])]) -> Vec<(String, Vec<TextRunStyle>)> {
@@ -529,19 +819,106 @@ mod tests {
             .collect()
     }
 
-    use TextRunStyle::{Bold, Code, Italic};
+    /// A paragraph's text, with a line break as `⏎`, an icon as its character, and an image as
+    /// `[image]`.
+    fn shown(paragraph: &StyledParagraph) -> String {
+        paragraph
+            .runs
+            .iter()
+            .map(|run| match &run.attachment {
+                Some(TextRunAttachment::LineBreak) => "⏎".to_string(),
+                Some(TextRunAttachment::Icon { character }) => character.clone(),
+                Some(TextRunAttachment::Image { .. }) => "[image]".to_string(),
+                None => run.text.clone(),
+            })
+            .collect()
+    }
+
+    /// Each paragraph as its text, its kind, its quote and list depths, and its marker.
+    fn summary(
+        text: &str,
+        marks: &[TextMark],
+    ) -> Vec<(
+        String,
+        StyledParagraphKind,
+        u32,
+        u32,
+        Option<StyledListMarker>,
+    )> {
+        styled_paragraphs(text, marks)
+            .iter()
+            .map(|paragraph| {
+                (
+                    shown(paragraph),
+                    paragraph.kind,
+                    paragraph.quote_depth,
+                    paragraph.list_depth,
+                    paragraph.marker,
+                )
+            })
+            .collect()
+    }
+
+    fn body(
+        text: &str,
+    ) -> (
+        String,
+        StyledParagraphKind,
+        u32,
+        u32,
+        Option<StyledListMarker>,
+    ) {
+        (text.to_string(), StyledParagraphKind::Body, 0, 0, None)
+    }
+
+    fn item(
+        text: &str,
+        depth: u32,
+        marker: Option<StyledListMarker>,
+    ) -> (
+        String,
+        StyledParagraphKind,
+        u32,
+        u32,
+        Option<StyledListMarker>,
+    ) {
+        (
+            text.to_string(),
+            StyledParagraphKind::Body,
+            0,
+            depth,
+            marker,
+        )
+    }
+
+    const BULLET: Option<StyledListMarker> = Some(StyledListMarker::Bullet);
+
+    fn number(number: u32) -> Option<StyledListMarker> {
+        Some(StyledListMarker::Number { number })
+    }
 
     #[test]
-    fn test_text_without_ranges_is_one_run() {
+    fn test_text_without_ranges_is_one_paragraph_of_one_run() {
         assert_eq!(
-            texts_and_styles("Hello there", &[]),
-            owned(&[("Hello there", &[])])
+            styled_paragraphs("Hello there", &[]),
+            [StyledParagraph {
+                kind: StyledParagraphKind::Body,
+                quote_depth: 0,
+                list_depth: 0,
+                marker: None,
+                runs: vec![StyledTextRun {
+                    text: "Hello there".to_string(),
+                    styles: vec![],
+                    link: None,
+                    attachment: None,
+                }],
+            }]
         );
     }
 
     #[test]
-    fn test_empty_text_has_no_runs() {
-        assert!(styled_runs("", &[]).is_empty());
+    fn test_empty_text_has_no_paragraphs() {
+        assert!(styled_paragraphs("", &[]).is_empty());
     }
 
     #[test]
@@ -591,36 +968,31 @@ mod tests {
 
     #[test]
     fn test_a_range_past_the_end_is_cut_at_the_end() {
-        let runs = styled_runs("abcd", &[style(2, 9, Bold)]);
-        check_runs("abcd", &runs);
-        assert_eq!(runs[1].text, "cd");
-        assert_eq!(runs[1].styles, [Bold]);
+        assert_eq!(
+            texts_and_styles("abcd", &[style(2, 9, Bold)]),
+            owned(&[("ab", &[]), ("cd", &[Bold])])
+        );
     }
 
     #[test]
     fn test_a_range_that_starts_past_the_end_covers_nothing() {
-        let marks = [style(7, 9, Bold), attachment(6, 6, icon("\u{f300}"))];
-        let runs = styled_runs("abcd", &marks);
-        check_runs("abcd", &runs);
+        let marks = [style(7, 9, Bold), attachment(6, 6, icon("x"))];
+        let runs = runs("abcd", &marks);
         let [text, icon_run] = &runs[..] else {
-            panic!("Expected the text, then the icon at its end: {:?}", runs);
+            panic!("Expected the text, then the icon at its end: {runs:?}");
         };
+        assert_eq!(text.text, "abcd");
         assert!(text.styles.is_empty());
-        assert_eq!(icon_run.utf16_offset, 4);
-        assert_eq!(icon_run.attachment, Some(icon("\u{f300}")));
+        assert_eq!(icon_run.attachment, Some(icon("x")));
     }
 
     #[test]
     fn test_a_reversed_range_covers_nothing_at_its_start() {
-        let marks = [
-            style(3, 1, Bold),
-            attachment(3, 1, TextRunAttachment::LineBreak),
-        ];
-        let runs = styled_runs("abcd", &marks);
-        check_runs("abcd", &runs);
+        let marks = [style(3, 1, Bold), attachment(3, 1, icon("x"))];
+        let runs = runs("abcd", &marks);
         let texts: Vec<_> = runs.iter().map(|run| run.text.as_str()).collect();
         assert_eq!(texts, ["abc", "", "d"]);
-        assert_eq!(runs[1].attachment, Some(TextRunAttachment::LineBreak));
+        assert_eq!(runs[1].attachment, Some(icon("x")));
         assert!(runs.iter().all(|run| run.styles.is_empty()));
     }
 
@@ -629,42 +1001,30 @@ mod tests {
         // "😀" and "𝄞" each take two UTF-16 units, "é" one.
         let text = "😀 café 𝄞 end";
         let marks = [style(3, 7, Bold), style(8, 10, Italic)];
-        let runs = styled_runs(text, &marks);
-        check_runs(text, &runs);
-        let runs: Vec<_> = runs
-            .iter()
-            .map(|run| (run.text.as_str(), run.utf16_offset, run.utf16_length))
-            .collect();
         assert_eq!(
-            runs,
-            [
-                ("😀 ", 0, 3),
-                ("café", 3, 4),
-                (" ", 7, 1),
-                ("𝄞", 8, 2),
-                (" end", 10, 4)
-            ]
+            texts_and_styles(text, &marks),
+            owned(&[
+                ("😀 ", &[]),
+                ("café", &[Bold]),
+                (" ", &[]),
+                ("𝄞", &[Italic]),
+                (" end", &[]),
+            ])
         );
     }
 
     #[test]
     fn test_a_position_inside_a_character_widens_to_the_whole_character() {
         // Both ends of the range fall between the halves of an emoji.
-        let text = "a😀b😀c";
-        let runs = styled_runs(text, &[style(2, 5, Bold)]);
-        check_runs(text, &runs);
-        let runs: Vec<_> = runs
-            .iter()
-            .map(|run| (run.text.as_str(), run.styles.clone()))
-            .collect();
-        assert_eq!(runs, [("a", vec![]), ("😀b😀", vec![Bold]), ("c", vec![])]);
+        assert_eq!(
+            texts_and_styles("a😀b😀c", &[style(2, 5, Bold)]),
+            owned(&[("a", &[]), ("😀b😀", &[Bold]), ("c", &[])])
+        );
     }
 
     #[test]
     fn test_an_empty_range_inside_a_character_moves_to_its_start() {
-        let text = "a😀b";
-        let runs = styled_runs(text, &[attachment(2, 2, TextRunAttachment::LineBreak)]);
-        check_runs(text, &runs);
+        let runs = runs("a😀b", &[attachment(2, 2, icon("x"))]);
         let texts: Vec<_> = runs.iter().map(|run| run.text.as_str()).collect();
         assert_eq!(texts, ["a", "", "😀b"]);
     }
@@ -684,8 +1044,7 @@ mod tests {
             attachment(2, 6, image.clone()),
             style(3, 4, Bold),
         ];
-        let runs = styled_runs("a [alt] b", &marks);
-        check_runs("a [alt] b", &runs);
+        let runs = runs("a [alt] b", &marks);
         let summary: Vec<_> = runs
             .iter()
             .map(|run| {
@@ -714,18 +1073,16 @@ mod tests {
             attachment(2, 5, icon("2")),
             attachment(3, 4, icon("3")),
         ];
-        let runs = styled_runs("abcdef", &marks);
-        check_runs("abcdef", &runs);
-        let attachments: Vec<_> = runs
-            .iter()
-            .map(|run| (run.text.as_str(), run.attachment.clone()))
+        let attachments: Vec<_> = runs("abcdef", &marks)
+            .into_iter()
+            .map(|run| (run.text, run.attachment))
             .collect();
         assert_eq!(
             attachments,
             [
-                ("abc", Some(icon("1"))),
-                ("d", Some(icon("3"))),
-                ("ef", None)
+                ("abc".to_string(), Some(icon("1"))),
+                ("d".to_string(), Some(icon("3"))),
+                ("ef".to_string(), None)
             ]
         );
     }
@@ -737,29 +1094,21 @@ mod tests {
             attachment(0, 0, icon("1")),
             attachment(2, 2, icon("2")),
             attachment(4, 4, icon("3")),
-            attachment(2, 2, TextRunAttachment::Separator),
+            attachment(2, 2, icon("4")),
         ];
-        let runs = styled_runs("abcd", &marks);
-        check_runs("abcd", &runs);
-        let runs: Vec<_> = runs
-            .iter()
-            .map(|run| {
-                (
-                    run.text.as_str(),
-                    run.styles.clone(),
-                    run.attachment.clone(),
-                )
-            })
+        let summary: Vec<_> = runs("abcd", &marks)
+            .into_iter()
+            .map(|run| (run.text, run.styles, run.attachment))
             .collect();
         assert_eq!(
-            runs,
+            summary,
             [
-                ("", vec![], Some(icon("1"))),
-                ("ab", vec![Bold], None),
-                ("", vec![Bold], Some(icon("2"))),
-                ("", vec![Bold], Some(TextRunAttachment::Separator)),
-                ("cd", vec![Bold], None),
-                ("", vec![], Some(icon("3"))),
+                (String::new(), vec![], Some(icon("1"))),
+                ("ab".to_string(), vec![Bold], None),
+                (String::new(), vec![Bold], Some(icon("2"))),
+                (String::new(), vec![Bold], Some(icon("4"))),
+                ("cd".to_string(), vec![Bold], None),
+                (String::new(), vec![], Some(icon("3"))),
             ],
             "At the edge of a range, an empty attachment is outside it"
         );
@@ -775,8 +1124,7 @@ mod tests {
             parent: Some("1".to_string()),
             ..attachment(0, 0, icon("x"))
         };
-        let runs = styled_runs("abcd", &[link, image]);
-        check_runs("abcd", &runs);
+        let runs = runs("abcd", &[link, image]);
         assert_eq!(runs[0].attachment, Some(icon("x")));
         assert_eq!(
             runs[0].link,
@@ -798,18 +1146,19 @@ mod tests {
             parent: Some("1".to_string()),
             ..attachment(0, 0, icon("b"))
         };
-        let runs = styled_runs("x", &[style(0, 1, Bold), a, b]);
-        check_runs("x", &runs);
+        let runs = runs("x", &[style(0, 1, Bold), a, b]);
         assert!(runs[0].styles.is_empty());
     }
 
     #[test]
     fn test_attachments_in_empty_text() {
-        let runs = styled_runs(
+        let attachments: Vec<_> = runs(
             "",
             &[attachment(0, 0, icon("x")), attachment(0, 3, icon("y"))],
-        );
-        let attachments: Vec<_> = runs.iter().map(|run| run.attachment.clone()).collect();
+        )
+        .into_iter()
+        .map(|run| run.attachment)
+        .collect();
         assert_eq!(attachments, [Some(icon("x")), Some(icon("y"))]);
     }
 
@@ -819,65 +1168,196 @@ mod tests {
             web(0, 6, "https://example.com/outer"),
             web(2, 4, "https://example.com/inner"),
         ];
-        let runs = styled_runs("abcdef", &marks);
-        check_runs("abcdef", &runs);
-        let links: Vec<_> = runs
-            .iter()
-            .map(|run| match &run.link {
-                Some(TextRunLink::Web { url }) => url.trim_start_matches("https://example.com/"),
-                _ => "none",
+        let links: Vec<_> = runs("abcdef", &marks)
+            .into_iter()
+            .map(|run| match run.link {
+                Some(TextRunLink::Web { url }) => {
+                    url.trim_start_matches("https://example.com/").to_string()
+                }
+                _ => "none".to_string(),
             })
             .collect();
         assert_eq!(links, ["outer", "inner", "outer"]);
     }
 
     #[test]
-    fn test_list_items_are_numbered_in_numbered_lists() {
-        // A numbered list of two items, the second holding a bulleted list of one.
-        let text = "one\ntwo\nsub\n";
-        let item = |start, end| TextMark {
-            indices: (start, end),
-            is_list_item: true,
-            ..Default::default()
-        };
-        let list = |start, end, kind| TextMark {
-            indices: (start, end),
-            list: Some(kind),
-            ..Default::default()
-        };
+    fn test_a_newline_ends_a_paragraph_and_is_left_out() {
+        assert_eq!(
+            summary("one\ntwo\n\nthree", &[]),
+            [body("one"), body("two"), body("three")]
+        );
+    }
+
+    #[test]
+    fn test_a_style_across_a_paragraph_break_styles_both_sides() {
+        let paragraphs = styled_paragraphs("ab\ncd", &[style(1, 4, Bold)]);
+        let runs: Vec<Vec<(String, Vec<TextRunStyle>)>> = paragraphs
+            .into_iter()
+            .map(|paragraph| {
+                paragraph
+                    .runs
+                    .into_iter()
+                    .map(|run| (run.text, run.styles))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                owned(&[("a", &[]), ("b", &[Bold])]),
+                owned(&[("c", &[Bold]), ("d", &[])]),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_paragraphs_with_only_spaces_are_left_out() {
+        // The API's text can keep the indentation of the HTML it came from.
+        let text = "\n\t\t\tquoted";
+        assert_eq!(
+            summary(text, &[block(4, 10, TextBlock::Quote)]),
+            [("quoted".to_string(), StyledParagraphKind::Body, 1, 0, None)]
+        );
+    }
+
+    /// The API can send list items with no `\n` between them, so a block range ends a paragraph
+    /// on its own.
+    #[test]
+    fn test_list_items_without_newlines_are_paragraphs_of_their_own() {
+        let text = "Go.Join.Check.";
         let marks = [
-            list(0, 12, ListKind::Numbered),
-            item(0, 4),
-            item(4, 12),
-            list(8, 12, ListKind::Bulleted),
-            item(8, 12),
+            block(0, 14, TextBlock::List(ListKind::Numbered)),
+            block(0, 3, TextBlock::ListItem),
+            block(3, 8, TextBlock::ListItem),
+            block(8, 14, TextBlock::ListItem),
         ];
         assert_eq!(
-            texts_and_styles(text, &marks),
-            owned(&[
-                ("one\n", &[TextRunStyle::ListItem { number: Some(1) }]),
-                ("two\n", &[TextRunStyle::ListItem { number: Some(2) }]),
-                (
-                    "sub\n",
-                    &[
-                        TextRunStyle::ListItem { number: Some(2) },
-                        TextRunStyle::ListItem { number: None }
-                    ]
-                ),
-            ])
+            summary(text, &marks),
+            [
+                item("Go.", 1, number(1)),
+                item("Join.", 1, number(2)),
+                item("Check.", 1, number(3)),
+            ]
+        );
+    }
+
+    /// Each item of a bulleted list is a paragraph with its own bullet, though the items look
+    /// the same.
+    #[test]
+    fn test_each_item_of_a_bulleted_list_has_a_bullet() {
+        let marks = [
+            block(0, 8, TextBlock::List(ListKind::Bulleted)),
+            block(0, 4, TextBlock::ListItem),
+            block(4, 8, TextBlock::ListItem),
+        ];
+        assert_eq!(
+            summary("one\ntwo\n", &marks),
+            [item("one", 1, BULLET), item("two", 1, BULLET)]
+        );
+    }
+
+    #[test]
+    fn test_a_list_inside_a_list_item_is_one_level_deeper() {
+        let marks = [
+            block(0, 12, TextBlock::List(ListKind::Numbered)),
+            block(0, 4, TextBlock::ListItem),
+            block(4, 12, TextBlock::ListItem),
+            block(8, 12, TextBlock::List(ListKind::Bulleted)),
+            block(8, 12, TextBlock::ListItem),
+        ];
+        assert_eq!(
+            summary("one\ntwo\nsub\n", &marks),
+            [
+                item("one", 1, number(1)),
+                item("two", 1, number(2)),
+                item("sub", 2, BULLET),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_only_the_first_paragraph_of_an_item_has_its_marker() {
+        let text = "first\nmore\nnext\n";
+        let marks = [
+            block(0, 16, TextBlock::List(ListKind::Numbered)),
+            block(0, 11, TextBlock::ListItem),
+            block(0, 6, TextBlock::Paragraph),
+            block(6, 11, TextBlock::Paragraph),
+            block(11, 16, TextBlock::ListItem),
+        ];
+        assert_eq!(
+            summary(text, &marks),
+            [
+                item("first", 1, number(1)),
+                item("more", 1, None),
+                item("next", 1, number(2)),
+            ]
         );
     }
 
     #[test]
     fn test_a_list_item_outside_a_list_has_a_bullet() {
-        let marks = [TextMark {
-            indices: (0, 3),
-            is_list_item: true,
-            ..Default::default()
-        }];
         assert_eq!(
-            texts_and_styles("one", &marks),
-            owned(&[("one", &[TextRunStyle::ListItem { number: None }])])
+            summary("one", &[block(0, 3, TextBlock::ListItem)]),
+            [item("one", 1, BULLET)]
+        );
+    }
+
+    /// The API sends a `br` on the `\n` it stands for, just after it, or with no `\n` in the
+    /// text at all. Each is one line break inside the paragraph.
+    #[test]
+    fn test_a_line_break_stays_inside_its_paragraph() {
+        let line_break = |at| attachment(at, at, TextRunAttachment::LineBreak);
+        assert_eq!(summary("one\ntwo", &[line_break(3)]), [body("one⏎two")]);
+        assert_eq!(summary("one\ntwo", &[line_break(4)]), [body("one⏎two")]);
+        assert_eq!(summary("one.two", &[line_break(4)]), [body("one.⏎two")]);
+    }
+
+    #[test]
+    fn test_preformatted_text_keeps_its_line_breaks() {
+        assert_eq!(
+            summary("a\n  b\nc", &[block(0, 7, TextBlock::Preformatted)]),
+            [(
+                "a⏎  b⏎c".to_string(),
+                StyledParagraphKind::Preformatted,
+                0,
+                0,
+                None
+            )]
+        );
+    }
+
+    #[test]
+    fn test_headings_and_quotes() {
+        let marks = [
+            block(0, 5, TextBlock::Heading(2)),
+            block(6, 12, TextBlock::Quote),
+        ];
+        assert_eq!(
+            summary("Title\nquoted\nplain", &marks),
+            [
+                (
+                    "Title".to_string(),
+                    StyledParagraphKind::Heading { level: 2 },
+                    0,
+                    0,
+                    None
+                ),
+                ("quoted".to_string(), StyledParagraphKind::Body, 1, 0, None),
+                body("plain"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_a_separator_is_a_paragraph_between_the_text_around_it() {
+        assert_eq!(
+            summary("above\nbelow", &[block(6, 6, TextBlock::Separator)]),
+            [
+                body("above"),
+                (String::new(), StyledParagraphKind::Separator, 0, 0, None),
+                body("below"),
+            ]
         );
     }
 }

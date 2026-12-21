@@ -54,7 +54,7 @@ struct NotificationLayoutTests {
         }
         #expect(reactions.isPeopleList)
         #expect(reactions.body.map(\.role) == [.user, .user])
-        #expect(reactions.body.map { $0.runs.map(\.text).joined() } == ["Sam", "Robin"])
+        #expect(reactions.body.map { $0.paragraphs.flatMap(\.runs).map(\.text).joined() } == ["Sam", "Robin"])
 
         let others = try #require(reactions.others)
         #expect(others.count == 10)

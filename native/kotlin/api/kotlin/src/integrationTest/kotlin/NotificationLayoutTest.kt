@@ -71,7 +71,10 @@ class NotificationLayoutTest {
         val reactions = assertIs<NotificationLayoutContent.Reactions>(notificationLayout(note).content).layout
         assertTrue(reactions.isPeopleList)
         assertEquals(listOf(NotificationBlockRole.USER, NotificationBlockRole.USER), reactions.body.map { it.role })
-        assertEquals(listOf("Sam", "Robin"), reactions.body.map { block -> block.runs.joinToString("") { it.text } })
+        assertEquals(
+            listOf("Sam", "Robin"),
+            reactions.body.map { block -> block.paragraphs.flatMap { it.runs }.joinToString("") { it.text } }
+        )
 
         val others = assertNotNull(reactions.others)
         assertEquals(10uL, others.count)

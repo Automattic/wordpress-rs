@@ -1,4 +1,4 @@
-//! A note's text and ranges as [`StyledTextRun`]s.
+//! A note's text, ranges and media as [`StyledParagraph`]s.
 
 use super::{
     NotificationBlock, NotificationMedia, NotificationMediaKind, NotificationRange,
@@ -11,43 +11,43 @@ use crate::{
         WpComSiteId,
         me::WpComUserId,
         styled_text::{
-            ListKind, StyledTextRun, TextMark, TextRunAttachment, TextRunLink, TextRunStyle,
-            styled_runs,
+            ListKind, StyledParagraph, TextBlock, TextMark, TextRunAttachment, TextRunLink,
+            TextRunStyle, styled_paragraphs,
         },
     },
 };
 
-/// Turns a note's subject, header or context summary into runs to show, in the order of its
-/// text.
+/// Turns a note's subject, header or context summary into paragraphs to show, in order.
 ///
-/// The runs' text put together is the line's whole text. Ranges and media whose positions don't
-/// fit the text don't fail: they're cut at the end of the text, and an image or icon placed past
-/// the end goes at the end.
+/// Ranges and media whose positions don't fit the text don't fail: they're cut at the end of the
+/// text, and an image or icon placed past the end goes at the end.
 #[uniffi::export]
-pub fn notification_text_styled_runs(text: &NotificationText) -> Vec<StyledTextRun> {
-    notification_styled_text(&text.text, &text.ranges, &text.media)
+pub fn notification_text_styled_paragraphs(text: &NotificationText) -> Vec<StyledParagraph> {
+    notification_styled_paragraphs(&text.text, &text.ranges, &text.media)
 }
 
-/// Turns a body block's text into runs to show, in the order of its text.
+/// Turns a body block's text into paragraphs to show, in order.
 ///
-/// The runs' text put together is the block's whole text. Ranges and media whose positions
-/// don't fit the text don't fail: they're cut at the end of the text, and an image or icon
-/// placed past the end goes at the end.
+/// Ranges and media whose positions don't fit the text don't fail: they're cut at the end of the
+/// text, and an image or icon placed past the end goes at the end.
 #[uniffi::export]
-pub fn notification_block_styled_runs(block: &NotificationBlock) -> Vec<StyledTextRun> {
-    notification_styled_text(&block.text, &block.ranges, &block.media)
+pub fn notification_block_styled_paragraphs(block: &NotificationBlock) -> Vec<StyledParagraph> {
+    notification_styled_paragraphs(&block.text, &block.ranges, &block.media)
 }
 
-fn notification_styled_text(
+fn notification_styled_paragraphs(
     text: &str,
     ranges: &[NotificationRange],
     media: &[NotificationMedia],
-) -> Vec<StyledTextRun> {
+) -> Vec<StyledParagraph> {
     // Ranges come before media, which matters where they tie.
     let mut marks: Vec<TextMark> = ranges.iter().map(range_mark).collect();
     marks.extend(media.iter().map(media_mark));
-    styled_runs(text, &marks)
+    styled_paragraphs(text, &marks)
 }
+
+/// The HTML elements the API sends as ranges that each hold paragraphs of their own.
+const PARAGRAPH_ELEMENTS: [&str; 4] = ["p", "div", "figure", "figcaption"];
 
 fn range_mark(range: &NotificationRange) -> TextMark {
     use NotificationRangeKind as Kind;
@@ -69,20 +69,24 @@ fn range_mark(range: &NotificationRange) -> TextMark {
         Kind::Superscript => mark.style = Some(TextRunStyle::Superscript),
         Kind::Subscript => mark.style = Some(TextRunStyle::Subscript),
         Kind::Code => mark.style = Some(TextRunStyle::Code),
-        Kind::Preformatted => mark.style = Some(TextRunStyle::Preformatted),
-        Kind::Blockquote => mark.style = Some(TextRunStyle::Quote),
         Kind::Citation => mark.style = Some(TextRunStyle::Citation),
-        Kind::Heading1 => mark.style = Some(TextRunStyle::Heading { level: 1 }),
-        Kind::Heading2 => mark.style = Some(TextRunStyle::Heading { level: 2 }),
-        Kind::Heading3 => mark.style = Some(TextRunStyle::Heading { level: 3 }),
-        Kind::Heading4 => mark.style = Some(TextRunStyle::Heading { level: 4 }),
-        Kind::Heading5 => mark.style = Some(TextRunStyle::Heading { level: 5 }),
-        Kind::Heading6 => mark.style = Some(TextRunStyle::Heading { level: 6 }),
-        Kind::OrderedList => mark.list = Some(ListKind::Numbered),
-        Kind::UnorderedList => mark.list = Some(ListKind::Bulleted),
-        Kind::ListItem => mark.is_list_item = true,
+        Kind::Preformatted => mark.block = Some(TextBlock::Preformatted),
+        Kind::Blockquote => mark.block = Some(TextBlock::Quote),
+        Kind::Heading1 => mark.block = Some(TextBlock::Heading(1)),
+        Kind::Heading2 => mark.block = Some(TextBlock::Heading(2)),
+        Kind::Heading3 => mark.block = Some(TextBlock::Heading(3)),
+        Kind::Heading4 => mark.block = Some(TextBlock::Heading(4)),
+        Kind::Heading5 => mark.block = Some(TextBlock::Heading(5)),
+        Kind::Heading6 => mark.block = Some(TextBlock::Heading(6)),
+        Kind::OrderedList => mark.block = Some(TextBlock::List(ListKind::Numbered)),
+        Kind::UnorderedList => mark.block = Some(TextBlock::List(ListKind::Bulleted)),
+        Kind::ListItem => mark.block = Some(TextBlock::ListItem),
+        Kind::HorizontalRule => mark.block = Some(TextBlock::Separator),
+        // Elements that only group text into paragraphs, which the model has no case for.
+        Kind::Other(name) if PARAGRAPH_ELEMENTS.contains(&name.as_str()) => {
+            mark.block = Some(TextBlock::Paragraph);
+        }
         Kind::LineBreak => mark.attachment = Some(TextRunAttachment::LineBreak),
-        Kind::HorizontalRule => mark.attachment = Some(TextRunAttachment::Separator),
         Kind::Noticon => {
             mark.attachment = range
                 .value
@@ -188,15 +192,27 @@ fn pixels(size: Option<&str>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wp_com::styled_text::{StyledListMarker, StyledParagraphKind, StyledTextRun};
     use serde_json::json;
 
     fn block(value: serde_json::Value) -> NotificationBlock {
         serde_json::from_value(value).expect("the block parses")
     }
 
+    fn paragraphs(value: serde_json::Value) -> Vec<StyledParagraph> {
+        notification_block_styled_paragraphs(&block(value))
+    }
+
+    /// The runs of a block whose text is one paragraph.
     fn runs(value: serde_json::Value) -> Vec<StyledTextRun> {
         let block = block(value);
-        let runs = notification_block_styled_runs(&block);
+        let mut paragraphs = notification_block_styled_paragraphs(&block);
+        assert_eq!(
+            paragraphs.len(),
+            1,
+            "Expected one paragraph: {paragraphs:?}"
+        );
+        let runs = paragraphs.remove(0).runs;
         let text: String = runs.iter().map(|run| run.text.as_str()).collect();
         assert_eq!(text, block.text, "The runs' text is the block's text");
         runs
@@ -224,7 +240,9 @@ mod tests {
             ]
         }))
         .expect("the subject parses");
-        let runs = notification_text_styled_runs(&subject);
+        let mut paragraphs = notification_text_styled_paragraphs(&subject);
+        assert_eq!(paragraphs.len(), 1);
+        let runs = paragraphs.remove(0).runs;
         let summary: Vec<_> = runs
             .iter()
             .map(|run| {
@@ -280,7 +298,7 @@ mod tests {
     fn test_a_comment_with_nested_markup() {
         // A paragraph holding bold text with a link inside it, then a quote, then a list.
         let text = "Nice post! See this.\nQuoted\nfirst\nsecond\n";
-        let runs = runs(json!({
+        let paragraphs = paragraphs(json!({
             "text": text,
             "type": "comment",
             "ranges": [
@@ -294,30 +312,93 @@ mod tests {
                 { "type": "li", "indices": [34, 41], "id": 8, "parent": 6 }
             ]
         }));
-        let summary: Vec<_> = runs
+        let structure: Vec<_> = paragraphs
+            .iter()
+            .map(|paragraph| {
+                (
+                    paragraph
+                        .runs
+                        .iter()
+                        .map(|run| run.text.as_str())
+                        .collect::<String>(),
+                    paragraph.quote_depth,
+                    paragraph.list_depth,
+                    paragraph.marker,
+                )
+            })
+            .collect();
+        assert_eq!(
+            structure,
+            [
+                ("Nice post! See this.".to_string(), 0, 0, None),
+                ("Quoted".to_string(), 1, 0, None),
+                (
+                    "first".to_string(),
+                    0,
+                    1,
+                    Some(StyledListMarker::Number { number: 1 })
+                ),
+                (
+                    "second".to_string(),
+                    0,
+                    1,
+                    Some(StyledListMarker::Number { number: 2 })
+                ),
+            ]
+        );
+        let first: Vec<_> = paragraphs[0]
+            .runs
             .iter()
             .map(|run| (run.text.as_str(), run.styles.clone(), run.link.is_some()))
             .collect();
         assert_eq!(
-            summary,
+            first,
             [
                 ("Nice post!", vec![TextRunStyle::Bold], false),
                 (" See ", vec![], false),
                 ("this", vec![TextRunStyle::Italic], true),
-                (".\n", vec![], false),
-                ("Quoted\n", vec![TextRunStyle::Quote], false),
-                (
-                    "first\n",
-                    vec![TextRunStyle::ListItem { number: Some(1) }],
-                    false
-                ),
-                (
-                    "second\n",
-                    vec![TextRunStyle::ListItem { number: Some(2) }],
-                    false
-                ),
+                (".", vec![], false),
             ]
         );
+    }
+
+    #[test]
+    fn test_html_names_of_blocks() {
+        let paragraph = |kind: &str| {
+            let mut paragraphs = paragraphs(
+                json!({ "text": "ab", "ranges": [{ "type": kind, "indices": [0, 2] }] }),
+            );
+            assert_eq!(paragraphs.len(), 1, "{kind}");
+            let paragraph = paragraphs.remove(0);
+            assert_eq!(paragraph.runs[0].styles, [], "{kind} has no inline style");
+            (
+                paragraph.kind,
+                paragraph.quote_depth,
+                paragraph.list_depth,
+                paragraph.marker,
+            )
+        };
+        let body = StyledParagraphKind::Body;
+        assert_eq!(
+            paragraph("pre"),
+            (StyledParagraphKind::Preformatted, 0, 0, None)
+        );
+        assert_eq!(
+            paragraph("h1"),
+            (StyledParagraphKind::Heading { level: 1 }, 0, 0, None)
+        );
+        assert_eq!(
+            paragraph("h6"),
+            (StyledParagraphKind::Heading { level: 6 }, 0, 0, None)
+        );
+        assert_eq!(paragraph("blockquote"), (body, 1, 0, None));
+        assert_eq!(
+            paragraph("li"),
+            (body, 0, 1, Some(StyledListMarker::Bullet))
+        );
+        for structure in ["p", "div", "span", "figure", "figcaption", "ul", "ol"] {
+            assert_eq!(paragraph(structure), (body, 0, 0, None), "{structure}");
+        }
     }
 
     #[test]
@@ -335,39 +416,37 @@ mod tests {
         assert_eq!(style("sup"), [TextRunStyle::Superscript]);
         assert_eq!(style("sub"), [TextRunStyle::Subscript]);
         assert_eq!(style("code"), [TextRunStyle::Code]);
-        assert_eq!(style("pre"), [TextRunStyle::Preformatted]);
         assert_eq!(style("cite"), [TextRunStyle::Citation]);
-        assert_eq!(style("h1"), [TextRunStyle::Heading { level: 1 }]);
-        assert_eq!(style("h6"), [TextRunStyle::Heading { level: 6 }]);
-        assert_eq!(style("li"), [TextRunStyle::ListItem { number: None }]);
         assert_eq!(style("match"), [TextRunStyle::Highlight]);
-        for structure in ["p", "div", "span", "figure", "figcaption", "ul", "ol"] {
-            assert_eq!(style(structure), [], "{structure} only gives structure");
-        }
     }
 
     #[test]
-    fn test_line_breaks_and_separators_cover_no_text() {
-        let runs = runs(json!({
+    fn test_a_line_break_and_a_separator() {
+        let paragraphs = paragraphs(json!({
             "text": "onetwo",
             "ranges": [
                 { "type": "br", "indices": [3, 3] },
                 { "type": "hr", "indices": [6, 6] }
             ]
         }));
-        let summary: Vec<_> = runs
+        let [text, separator] = &paragraphs[..] else {
+            panic!("Expected the text, then a separator: {paragraphs:?}");
+        };
+        let runs: Vec<_> = text
+            .runs
             .iter()
             .map(|run| (run.text.as_str(), run.attachment.clone()))
             .collect();
         assert_eq!(
-            summary,
+            runs,
             [
                 ("one", None),
                 ("", Some(TextRunAttachment::LineBreak)),
                 ("two", None),
-                ("", Some(TextRunAttachment::Separator)),
             ]
         );
+        assert_eq!(separator.kind, StyledParagraphKind::Separator);
+        assert!(separator.runs.is_empty());
     }
 
     #[test]
@@ -421,7 +500,7 @@ mod tests {
             ],
             "media": [{ "type": "image", "indices": [9, 9], "url": "https://example.com/a.png" }]
         }));
-        let runs = notification_block_styled_runs(&block);
+        let runs = notification_block_styled_paragraphs(&block).remove(0).runs;
         let summary: Vec<_> = runs
             .iter()
             .map(|run| {

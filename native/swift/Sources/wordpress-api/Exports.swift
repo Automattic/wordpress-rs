@@ -590,6 +590,9 @@ public typealias ReaderUserPrimarySite = WordPressAPIInternal.ReaderUserPrimaryS
 public typealias WpComUserLogin = WordPressAPIInternal.WpComUserLogin
 
 // MARK: Styled text
+public typealias StyledListMarker = WordPressAPIInternal.StyledListMarker
+public typealias StyledParagraph = WordPressAPIInternal.StyledParagraph
+public typealias StyledParagraphKind = WordPressAPIInternal.StyledParagraphKind
 public typealias StyledTextRun = WordPressAPIInternal.StyledTextRun
 public typealias TextRunAttachment = WordPressAPIInternal.TextRunAttachment
 public typealias TextRunLink = WordPressAPIInternal.TextRunLink

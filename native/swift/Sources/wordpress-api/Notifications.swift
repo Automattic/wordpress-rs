@@ -2,16 +2,16 @@ import Foundation
 import WordPressAPIInternal
 
 extension NotificationText {
-    /// The line's text as runs to show, in order. Their `text` put together is the whole line.
-    public var styledRuns: [StyledTextRun] {
-        notificationTextStyledRuns(text: self)
+    /// The line's text as paragraphs to show, in order.
+    public var styledParagraphs: [StyledParagraph] {
+        notificationTextStyledParagraphs(text: self)
     }
 }
 
 extension NotificationBlock {
-    /// The block's text as runs to show, in order. Their `text` put together is the whole block.
-    public var styledRuns: [StyledTextRun] {
-        notificationBlockStyledRuns(block: self)
+    /// The block's text as paragraphs to show, in order.
+    public var styledParagraphs: [StyledParagraph] {
+        notificationBlockStyledParagraphs(block: self)
     }
 }
 
