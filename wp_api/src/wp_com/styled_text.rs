@@ -96,7 +96,7 @@ pub enum TextRunStyle {
 /// Where a run leads.
 ///
 /// The person, site, post and comment links have the thing's IDs, for an app to open it itself,
-/// and its web address when the API sent one.
+/// and its web address. Each is there only when the API sent it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TextRunLink {
     /// A web address.

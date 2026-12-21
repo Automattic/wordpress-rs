@@ -417,8 +417,9 @@ pub struct NotificationRange {
 /// text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum NotificationRangeId {
-    /// An ID sent as a number. For a person, post, comment or site range, it's that thing's ID.
-    /// A link range can have one too, from the link's HTML.
+    /// An ID sent as a number. For a person, post, comment or site range, it's the ID of what the
+    /// range names. That's a site for some person ranges, such as the one in a follow note's
+    /// header. A link range can have an ID too, from the link's HTML.
     Id { id: i64 },
     /// A value sent as text. It's usually a number the server counts up while it builds the
     /// response. It can also be an ID from the note's HTML that isn't a number. A range's
