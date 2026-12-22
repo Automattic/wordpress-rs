@@ -171,6 +171,23 @@ public final class WPComApiClient: Sendable {
         try ReaderSavedService(delegate: delegate, source: source, cache: cache.cache, userId: userID)
     }
 
+    /// Creates the service that keeps an account's notifications in `cache`, so an app can show them
+    /// offline. Prefer it over `notifications` for a list of notifications.
+    ///
+    /// The cache's migrations must have run. `language` is the one the notifications are written in:
+    /// pass the app's. Call `WordPressApiCache.removeWordpressComAccount(userId:)` on sign-out to delete
+    /// what it stores.
+    ///
+    /// Create one per account and share it: its requests take turns, and a second instance would send
+    /// alongside it.
+    public func makeNotificationService(
+        cache: WordPressApiCache,
+        userID: WpComUserId,
+        language: WPComLanguage
+    ) throws -> NotificationService {
+        try NotificationService(delegate: delegate, cache: cache.cache, userId: userID, language: language)
+    }
+
     public var supportBots: SupportBotsRequestExecutor {
         internalClient.supportBots()
     }

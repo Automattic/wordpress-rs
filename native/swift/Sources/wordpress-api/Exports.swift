@@ -519,6 +519,13 @@ public typealias UnparsableNotification = WordPressAPIInternal.UnparsableNotific
 public typealias WpComNotification = WordPressAPIInternal.WpComNotification
 public typealias WpComUnseenNotes = WordPressAPIInternal.WpComUnseenNotes
 
+// MARK: Notification Service
+public typealias NotificationRefreshResult = WordPressAPIInternal.NotificationRefreshResult
+public typealias NotificationService = WordPressAPIInternal.NotificationService
+public typealias NotificationServiceError = WordPressAPIInternal.NotificationServiceError
+public typealias NotificationsInfo = WordPressAPIInternal.NotificationsInfo
+public typealias NotificationSyncResult = WordPressAPIInternal.NotificationSyncResult
+
 // MARK: Reader Comments
 public typealias ReaderComment = WordPressAPIInternal.ReaderComment
 public typealias ReaderCommentAuthor = WordPressAPIInternal.ReaderCommentAuthor
