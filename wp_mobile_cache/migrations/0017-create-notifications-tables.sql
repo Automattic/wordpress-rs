@@ -51,7 +51,7 @@ CREATE TABLE `notification_tab_state` (
   `account_id` INTEGER NOT NULL,
   `tab` TEXT NOT NULL,                -- all, unread, comments, subscribers or likes
   `older_before` INTEGER,             -- the `before` of the tab's next older page, in seconds since 1970. NULL to start from the newest notes
-  `older_number` INTEGER,             -- the `number` of the tab's next older page, which grows when more notes share one second than fit on a page. NULL until the tab's first sync
+  `older_number` INTEGER,             -- the `number` of the tab's next older page, which grows when more notes share one second than fit on a page. NULL when the tab has no place yet
   `reached_end` INTEGER NOT NULL DEFAULT 0, -- 1 once the tab's oldest note has been reached
   `newest_time` INTEGER,              -- the time of the newest note the tab's last sync listed, in seconds since 1970. If the next sync's list doesn't reach back to it, there may be notes in between that neither had
 

@@ -170,7 +170,7 @@ pub struct DbNotificationTabState {
     /// [`NotificationRepository::times`].
     pub older_before: Option<i64>,
     /// The `number` of the next older page. It has to grow when more notes share one second than fit
-    /// on a page. `None` until the tab's first sync.
+    /// on a page. `None` when the tab has no place yet.
     pub older_number: Option<u32>,
     /// Whether the tab's oldest note has been reached.
     pub reached_end: bool,
@@ -546,7 +546,7 @@ impl NotificationRepository {
         Ok(())
     }
 
-    /// Where `tab` is up to. The default before its first sync.
+    /// Where `tab` is up to. The default when it has no place yet.
     pub fn tab_state(
         executor: &impl QueryExecutor,
         account: RowId,
