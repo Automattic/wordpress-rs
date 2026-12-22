@@ -735,6 +735,17 @@ async fn test_an_unclear_answer_deletes_nothing(#[case] notes: Value) {
     assert_eq!(world.shown(), [4, 3, 2, 1]);
 }
 
+/// Only the query for the list fails. Taking the empty list at its word would ask about every stored
+/// note and download them all.
+#[tokio::test]
+async fn test_a_failed_list_does_not_download_every_stored_note() {
+    let world = World::synced().await;
+    let newest = page(&[note(4, 4), note(3, 3)]);
+    world.sync(NotificationTab::All, &[list(&[]), newest]).await;
+    assert_eq!(world.asked(), []);
+    assert_eq!(world.shown(), [4, 3, 2, 1]);
+}
+
 /// Every query fails: the list, the newest notes, and what's asked by ID.
 #[tokio::test]
 async fn test_a_server_whose_queries_fail_deletes_nothing() {

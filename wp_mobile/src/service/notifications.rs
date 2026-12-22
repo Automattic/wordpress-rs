@@ -66,6 +66,9 @@ const DOWNLOAD_AT_A_TIME: usize = 100;
 /// The most notes the API lists in one request.
 const MAX_LIST_SIZE: usize = 200;
 
+/// The most notes [`NotificationService::existing`] asks about at once: it adds one more to them.
+const MAX_CHECKED: usize = MAX_LIST_SIZE - 1;
+
 const DAY: i64 = 86_400;
 
 /// How long a stored note that doesn't come is kept, in seconds.
@@ -393,6 +396,11 @@ impl NotificationService {
         // A downloaded note's time can show that another note's is out of date. This ends, because every
         // round but the last adds a listed note to `fresh`.
         let mut unlisted = loop {
+            // The list has no notes and the tab has some, so the query for the list failed on the server.
+            // It says nothing about the stored notes.
+            if listed.is_empty() && !on_page.is_empty() {
+                break Vec::new();
+            }
             let misplaced = self.misplaced(&listed, &fresh)?;
             if !misplaced.is_empty() {
                 self.download(&misplaced, &hashes, language, &mut progress)
@@ -612,7 +620,7 @@ impl NotificationService {
         language: WPComLanguage,
         progress: &mut Progress,
     ) -> Result<(), NotificationServiceError> {
-        for ids in ids.chunks(MAX_LIST_SIZE - 1) {
+        for ids in ids.chunks(MAX_CHECKED) {
             let Some(hashes) = self.existing(ids, language).await? else {
                 self.record_all_missing(ids, &HashMap::new())?;
                 progress.missing_count += ids.len() as u64;
@@ -634,7 +642,7 @@ impl NotificationService {
         progress: &mut Progress,
     ) -> Result<(), NotificationServiceError> {
         let did_not_come = std::mem::take(&mut progress.did_not_come);
-        for ids in did_not_come.chunks(MAX_LIST_SIZE - 1) {
+        for ids in did_not_come.chunks(MAX_CHECKED) {
             let Some(hashes) = self.existing(ids, language).await? else {
                 continue;
             };
