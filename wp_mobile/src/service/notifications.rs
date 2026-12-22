@@ -22,8 +22,9 @@
 //!
 //! **Notes that don't come.** The API leaves out a note it fails to build, and doesn't say so. It does
 //! the same for a note the user can't see any more. A stored note that doesn't come is kept for a day,
-//! and asked for at every sync that lists it. After that it's only remembered as listed, and asked for
-//! once a day, or sooner when its hash changes.
+//! and asked for at every sync that lists it. After that the cache only remembers that it's listed, as
+//! it does for a note that never came. Such a listed-only note is asked for once a day, or sooner when
+//! its hash changes.
 //!
 //! **Notes that aren't listed.** A note can leave a list and still exist, because its time moved or it
 //! was read. So a sync asks the server which of them exist, and deletes only the others.
@@ -73,7 +74,7 @@ const ASK_AGAIN_AFTER: i64 = DAY;
 
 /// How long to wait before asking again for a listed-only note whose hash changed, in seconds. A note
 /// the server has no hash for gets a new one in every list, so without a wait every sync would ask.
-const LEAST_WAIT: i64 = 5 * 60;
+const ASK_AGAIN_AFTER_CHANGE: i64 = 5 * 60;
 
 #[allow(clippy::large_enum_variant)] // Boxing doesn't cross the FFI boundary.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -152,7 +153,10 @@ type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 /// Nothing here marks a note read or seen.
 ///
 /// Create one per account and share it: its requests take turns, and a second instance would send
-/// alongside it. [`WpApiCache::remove_wordpress_com_account`] deletes everything it stores.
+/// alongside it.
+///
+/// When the user signs out, [`WpApiCache::remove_wordpress_com_account`] deletes everything it stores.
+/// The service can't store anything after that, so create a new one when they sign in again.
 #[derive(uniffi::Object)]
 pub struct NotificationService {
     client: WpComApiClient,
@@ -254,7 +258,8 @@ impl NotificationService {
     /// Brings the newest notes of `tab` up to date. It waits for a call that's already running.
     ///
     /// The newest 20 are then as the server has them. The next 80 are there, but a change to one can
-    /// show later: see the module's documentation. Notes older than those stay as they were.
+    /// show later: `Documentation/notification-sync.md` says when. Notes older than those stay as they
+    /// were.
     ///
     /// If it fails, what it had stored by then stays, and the next sync does the rest.
     pub async fn sync(
@@ -354,7 +359,7 @@ impl NotificationService {
 
         let hashes = hashes_of(&list);
         let mut result = self.store(&newest, &hashes, language)?;
-        let settled = ids_on(&newest);
+        let on_page = ids_on(&newest);
         let listed: Vec<NotificationId> = list.notes.iter().map(|note| note.id).collect();
 
         let mut wanted = self.outdated(tab, &listed, &hashes, &newest, language)?;
@@ -366,12 +371,12 @@ impl NotificationService {
         wanted.extend(
             unparsable
                 .iter()
-                .filter(|id| !settled.contains(id) && !wanted.contains(id))
+                .filter(|id| !on_page.contains(id) && !wanted.contains(id))
                 .copied()
                 .collect::<Vec<_>>(),
         );
         result += self.download(&wanted, &hashes, language).await?;
-        let mut fresh: HashSet<NotificationId> = settled.iter().chain(&wanted).copied().collect();
+        let mut fresh: HashSet<NotificationId> = on_page.iter().chain(&wanted).copied().collect();
         // A downloaded note's time can show that another note's is out of date. This ends, because every
         // round adds to `fresh`.
         loop {
@@ -387,7 +392,7 @@ impl NotificationService {
             .expect("unparsable lock poisoned")
             .retain(|id| !unparsable.contains(id));
 
-        let present: HashSet<NotificationId> = listed.iter().chain(&settled).copied().collect();
+        let present: HashSet<NotificationId> = listed.iter().chain(&on_page).copied().collect();
         let is_full = list.notes.len() + list.unparsable_notes.len() >= self.list_size as usize;
         let mut unlisted = self.unlisted(tab, &listed, is_full, &present)?;
         // The time of the list's oldest note says how far back the list goes. If it's out of date, notes
@@ -403,7 +408,7 @@ impl NotificationService {
         if tab == NotificationTab::All {
             unlisted.extend(self.listed_only_to_check(&present)?);
         }
-        result += self.check(&unlisted, language).await?;
+        result += self.check_with_server(&unlisted, language).await?;
 
         let now = self.now();
         self.cache.write(|transaction| {
@@ -433,9 +438,9 @@ impl NotificationService {
             ))
         })?;
         let now = self.now();
-        let settled = ids_on(newest);
+        let on_page = ids_on(newest);
         let should_have_come = self.reach_of(newest, listed);
-        let misplaced = self.misplaced(listed, &settled)?;
+        let misplaced = self.misplaced(listed, &on_page)?;
         let is_outdated = |index: usize, id: &NotificationId| match known.get(id) {
             None => true,
             Some(DbKnownNote::Stored {
@@ -453,13 +458,13 @@ impl NotificationService {
             Some(DbKnownNote::ListedOnly { hash, asked_at }) => {
                 let waited = now - asked_at;
                 let is_changed = hash.as_ref() != hashes.get(id);
-                is_due(waited) || (is_changed && waited >= LEAST_WAIT)
+                is_due(waited) || (is_changed && waited >= ASK_AGAIN_AFTER_CHANGE)
             }
         };
         Ok(listed
             .iter()
             .enumerate()
-            .filter(|(index, id)| !settled.contains(id) && is_outdated(*index, id))
+            .filter(|(index, id)| !on_page.contains(id) && is_outdated(*index, id))
             .map(|(_, id)| *id)
             .collect())
     }
@@ -501,6 +506,7 @@ impl NotificationService {
             .collect())
     }
 
+    /// The oldest of the `listed` notes, without the ones that didn't come the last time.
     fn oldest_that_came(
         &self,
         listed: &[NotificationId],
@@ -519,10 +525,10 @@ impl NotificationService {
             // The server ran out of notes.
             return listed.len();
         }
-        let settled = ids_on(newest);
+        let on_page = ids_on(newest);
         listed
             .iter()
-            .rposition(|id| settled.contains(id))
+            .rposition(|id| on_page.contains(id))
             .map_or(0, |index| index + 1)
     }
 
@@ -579,7 +585,7 @@ impl NotificationService {
     }
 
     /// Asks the server which of `ids` it still has. Downloads those, and deletes the others.
-    async fn check(
+    async fn check_with_server(
         &self,
         ids: &[NotificationId],
         language: WPComLanguage,
@@ -616,10 +622,10 @@ impl NotificationService {
         while let Some(asked) = waiting.pop() {
             let page = self.fetch(ids_query(&asked, language)).await?;
             result += self.store(&page, hashes, language)?;
-            let settled = ids_on(&page);
+            let on_page = ids_on(&page);
             let rest: Vec<NotificationId> = asked
                 .iter()
-                .filter(|id| !settled.contains(id))
+                .filter(|id| !on_page.contains(id))
                 .copied()
                 .collect();
             // The server stopped before the end, so it may not have got to these. It never stops before

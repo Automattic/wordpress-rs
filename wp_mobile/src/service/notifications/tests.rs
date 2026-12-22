@@ -504,8 +504,8 @@ async fn test_a_kept_note_that_comes_again_starts_a_new_day() {
 #[rstest]
 #[case::the_same_hash(DAY - 1, 22, false)]
 #[case::the_same_hash_a_day_later(DAY, 22, true)]
-#[case::a_new_hash_too_soon(LEAST_WAIT - 1, 23, false)]
-#[case::a_new_hash(LEAST_WAIT, 23, true)]
+#[case::a_new_hash_too_soon(ASK_AGAIN_AFTER_CHANGE - 1, 23, false)]
+#[case::a_new_hash(ASK_AGAIN_AFTER_CHANGE, 23, true)]
 #[case::a_clock_moved_back(-60, 22, true)]
 #[tokio::test]
 async fn test_when_a_listed_only_note_is_asked_for_again(

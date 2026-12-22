@@ -16,13 +16,13 @@ In Kotlin it's `client.makeNotificationService(cache, userId, language)`, and in
 ## What to call, and when
 
 - **`cached_notes(tab)`** returns the stored notes that a tab shows, newest first. It works offline.
-- **`is_relevant_update(hook)`** says whether a change to the cache can change that list. When it's true, call `cached_notes` again. A sync that finds nothing new causes no such change.
+- **`is_relevant_update(hook)`** says whether a change to the cache can change that list. When it's true, call `cached_notes` again. A sync that gets every note as it's already stored causes no such change.
 - **`sync(tab)`** brings the newest notes of a tab up to date. Call it when the user opens the tab, and when they ask for a refresh.
 - **`refresh_note(id)`** downloads one note, for an app that heard it's new or changed, such as from a push notification.
 - **`remove_note(id)`** deletes a note from the cache, for an app that heard it was deleted.
 - **`set_language(language)`** changes the language the notes are written in. Sync the tab that's showing after it.
 - **`info()`** says how many notes are stored, how many couldn't be, and when the All tab was last synced.
-- **`WpApiCache::remove_wordpress_com_account`** deletes everything stored for the account. Call it when the user signs out.
+- **`WpApiCache::remove_wordpress_com_account`** deletes everything stored for the account. Call it when the user signs out. The service can't store anything after that, so create a new one when they sign in again.
 
 ## How up to date a tab is after a sync
 
@@ -40,6 +40,6 @@ So a sync sends at least two requests, at the same time, and one of them has 20 
 
 The API leaves out a note that it fails to build, and doesn't say so. It does the same for a note that the user can't see any more, such as one on a site they left.
 
-- **A stored note that stops coming** stays for a day, and every sync that lists it asks for it again. So a passing failure on the server doesn't take a note out of the list. The other side of it is that a note the user can't see any more can stay for that day.
+- **A stored note that stops coming** stays for a day, and every sync that lists it asks for it again. So a passing failure on the server doesn't take a note out of the list. A note that the user can't see any more stays for that day too.
 - **A note that was never stored** isn't shown. The service asks for it again after a day, or sooner when its hash changes.
 - **A note deleted on the server** goes at the next sync whose list should have had it. The service asks the server whether the note exists before it deletes it.

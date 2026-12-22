@@ -8,7 +8,7 @@
 //! - A new event changes a note's time, and leaves its hash.
 //! - A note gets a new hash when it's built whole. In a list, a note without one gets a random one.
 //! - A request in a new language gives new hashes to the notes it matches.
-//! - A note that doesn't come is left out without a word, and a page can be cut short.
+//! - A page leaves out a note that doesn't come, and doesn't say so. A page can also be cut short.
 
 use super::*;
 use crate::testing::scripted::delegate;
