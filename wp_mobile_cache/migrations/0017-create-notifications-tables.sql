@@ -18,7 +18,8 @@ CREATE UNIQUE INDEX idx_notifications_note ON notifications(account_id, note_id)
 CREATE INDEX idx_notifications_timestamp ON notifications(account_id, timestamp);
 
 -- A note the server lists by ID that can't be stored: it didn't come when it was asked for, or it
--- came and couldn't be parsed. The hash and the time it was asked for say when to ask for it again.
+-- came and couldn't be parsed. A different hash can mean that it changed, but a note the server has no
+-- hash for gets a new one in every list. So the time it was asked for also says when to ask again.
 -- A note is in this table or in `notifications`, never in both.
 CREATE TABLE `notification_listed_only` (
   `rowid` INTEGER PRIMARY KEY AUTOINCREMENT,

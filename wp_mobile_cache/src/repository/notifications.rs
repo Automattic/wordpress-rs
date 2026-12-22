@@ -9,9 +9,11 @@
 //! These are the listed-only notes. The cache keeps two things for each, so that a sync doesn't ask
 //! for it every time:
 //!
-//! - The hash it was listed with. A different hash is a reason to ask again.
-//! - The time it was last asked for. The server leaves out a note it fails to build, and can keep
-//!   listing it with the same hash, so enough time is a reason to ask again too.
+//! - The hash it was listed with. A different hash can mean that the note changed. But a note the
+//!   server has no hash for gets a new one in every list.
+//! - The time it was last asked for. It keeps a sync from asking too often for a note whose hash is
+//!   always new. It's also a reason to ask again for one whose hash stays the same, because the server
+//!   leaves out a note it fails to build, and can keep listing it with the same hash.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
@@ -92,6 +94,9 @@ impl From<NotificationTab> for DbNotificationFilter {
 }
 
 /// The span of time in which a list from the server had every note. The default is all of time.
+///
+/// The list has to come from `list_hashes` or `list_ids`, with a `number` of 200 at most. The methods
+/// that return whole notes leave out the ones the server can't show.
 ///
 /// - A list shorter than asked for had every note from its start back, so it has no `after`.
 /// - A full list may have left out notes that share its oldest note's second, so `after` is that
@@ -180,8 +185,11 @@ impl NotificationRepository {
     }
 
     /// Records a note as listed-only: the server listed it with `hash`, and it didn't come when it
-    /// was asked for at `asked_at`, or came and couldn't be parsed (`parse_error`). Deletes the
-    /// stored note, if there is one.
+    /// was asked for at `asked_at`, or came and couldn't be parsed (`parse_error`).
+    ///
+    /// Deletes the stored note, if there is one, even when the server only failed to build the note
+    /// this time. Don't call it for a note missing from a page whose `incomplete` is `true`: the server
+    /// may not have got to that note.
     pub fn record_listed_only(
         transaction: &impl InTransaction,
         account: RowId,
@@ -238,7 +246,9 @@ impl NotificationRepository {
         Ok(stored.into_iter().chain(listed_only).collect())
     }
 
-    /// The time of each of `ids` that's stored.
+    /// The time of each of `ids` that's stored. The server's can be different even when the note's hash
+    /// is the same: a new event changes the time at once, and the hash only when the server builds the
+    /// note again.
     pub fn times(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -248,7 +258,8 @@ impl NotificationRepository {
         Self::select_by_ids(executor, account, ids, select, |row| row.get(1))
     }
 
-    /// Whether the user has read each of `ids` that's stored.
+    /// Whether the user has read each of `ids` that's stored. As with [`Self::times`], the server's
+    /// answer can be different even when the note's hash is the same.
     pub fn read_states(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -386,22 +397,16 @@ impl NotificationRepository {
         Ok(ids.into_iter().filter(|id| !listed.contains(id)).collect())
     }
 
-    /// Forgets the listed-only notes that aren't in `listed`. Call it with a list of all the
-    /// account's notes: these notes have no time or type, so there's no telling whether a narrower
-    /// list should have had them.
-    pub fn retain_listed_only(
-        transaction: &impl InTransaction,
+    /// The account's listed-only notes. A note deleted on the server stays among them until
+    /// [`Self::delete`], so ask the server which ones it still has, as for [`Self::unlisted`].
+    pub fn listed_only_ids(
+        executor: &impl QueryExecutor,
         account: RowId,
-        listed: &HashSet<NotificationId>,
-    ) -> Result<(), SqliteDbError> {
-        let listed_only = transaction
+    ) -> Result<HashSet<NotificationId>, SqliteDbError> {
+        Ok(executor
             .prepare("SELECT note_id FROM notification_listed_only WHERE account_id = ?1")?
             .query_map([account], |row| Ok(NotificationId(row.get(0)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for note_id in listed_only.iter().filter(|id| !listed.contains(id)) {
-            Self::delete_from(transaction, "notification_listed_only", account, *note_id)?;
-        }
-        Ok(())
+            .collect::<Result<_, _>>()?)
     }
 
     /// Deletes what the cache has of a note, stored or listed-only. Returns whether it had any.
@@ -709,9 +714,17 @@ mod tests {
         .store(&conn, account);
         Note {
             hash: 12,
+            note_type: "comment",
             ..Note::new(1, 300_000)
         }
         .store(&conn, account);
+        let comments = NotificationTab::Comments.into();
+        let notes =
+            NotificationRepository::select(&conn, account, &comments).expect("the notes are read");
+        let [note] = &notes[..] else {
+            panic!("Expected one comment, got {notes:?}");
+        };
+        assert!(note.json.contains(r#""note_hash":12"#), "{}", note.json);
         assert_eq!(everything(&conn, account), [1]);
         assert!(stored(&conn, account, &unread()).is_empty());
         assert_eq!(known_hash(&conn, account, 1), Some(DbKnownHash::Stored(12)));
@@ -911,19 +924,31 @@ mod tests {
         assert_eq!(unlisted, [id(1)]);
     }
 
+    /// Both the window and the filter take values in the query.
     #[test]
-    fn test_a_list_of_every_note_forgets_the_listed_only_notes_it_does_not_have() {
+    fn test_a_window_and_types_narrow_what_is_unlisted_together() {
         let conn = conn();
         let account = account(&conn, 1);
-        Note::new(1, 200_000).store(&conn, account);
-        store_listed_only(&conn, account, 2, Some(2), None);
-        store_listed_only(&conn, account, 3, Some(3), None);
-        commit(&conn, |transaction| {
-            NotificationRepository::retain_listed_only(transaction, account, &ids(&[2]))
-        });
-        assert_eq!(known_hash(&conn, account, 2), known_listed_only(Some(2)));
-        assert_eq!(known_hash(&conn, account, 3), None);
-        assert_eq!(everything(&conn, account), [1], "Stored notes stay");
+        Note::new(1, 100_000).store(&conn, account);
+        Note::new(2, 200_000).store(&conn, account);
+        Note {
+            note_type: "comment",
+            ..Note::new(3, 200_000)
+        }
+        .store(&conn, account);
+        Note::new(4, 300_000).store(&conn, account);
+        let unlisted = NotificationRepository::unlisted(
+            &conn,
+            account,
+            DbNotificationWindow {
+                after: Some(100_000),
+                before: Some(200_000),
+            },
+            &NotificationTab::Likes.into(),
+            &HashSet::new(),
+        )
+        .expect("the notes are read");
+        assert_eq!(unlisted, [id(2)]);
     }
 
     #[test]
@@ -1046,11 +1071,16 @@ mod tests {
         assert!(everything(&conn, second).is_empty());
         assert_eq!(known_hash(&conn, second, 1), None);
         assert_eq!(known_hash(&conn, second, 2), None);
+        let listed_only = |account| {
+            NotificationRepository::listed_only_ids(&conn, account).expect("the notes are read")
+        };
+        assert_eq!(listed_only(first), ids(&[2]));
+        assert!(listed_only(second).is_empty());
 
         fill(&conn, second);
         commit(&conn, |transaction| {
-            NotificationRepository::retain_listed_only(transaction, first, &HashSet::new())?;
-            NotificationRepository::delete(transaction, first, id(1))
+            NotificationRepository::delete(transaction, first, id(1))?;
+            NotificationRepository::delete(transaction, first, id(2))
         });
         assert_eq!(row_counts(&conn, first), [0, 0, 1, 1]);
         assert_eq!(row_counts(&conn, second), [1, 1, 1, 1]);
