@@ -11,6 +11,7 @@ CREATE TABLE `notifications` (
   `note_hash` INTEGER NOT NULL,       -- the hash the note came with. It depends on how the note was requested, so compare it only with hashes requested the same way
   `language` TEXT NOT NULL,           -- the language the note was requested in, as the slug the request sent, e.g. pt-br
   `json` TEXT NOT NULL,               -- the note's JSON object, as the API sent it
+  `missing_since` INTEGER,            -- when the note first didn't come when it was asked for again, or couldn't be parsed, in seconds since 1970. NULL when it came the last time
 
   FOREIGN KEY (account_id) REFERENCES wordpress_com_accounts(rowid) ON DELETE CASCADE
 ) STRICT;

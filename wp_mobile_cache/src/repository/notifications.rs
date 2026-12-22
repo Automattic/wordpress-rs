@@ -16,6 +16,11 @@
 //! of language, the server gives new hashes to 200 notes at most, so the stored language is what shows
 //! that a note is still in the old one.
 //!
+//! A stored note can stop coming when it's asked for: the server failed to build it this time, the user
+//! lost access to its site, or they turned its type off. The API's answer is the same for all three. So
+//! the cache can keep the note and since when it's been missing ([`NotificationRepository::mark_missing`]),
+//! and a sync decides how long to keep it.
+//!
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
 //! These are the listed-only notes. The cache keeps two things for each, so that a sync doesn't ask
 //! for it every time:
@@ -61,6 +66,8 @@ pub enum DbKnownNote {
         /// The language it was requested in. `None` when this version of the library doesn't have
         /// that language, so it isn't the one the app uses now.
         language: Option<WPComLanguage>,
+        /// When it first didn't come when it was asked for again. `None` when it came the last time.
+        missing_since: Option<i64>,
     },
     /// The note is listed-only.
     ListedOnly {
@@ -177,7 +184,8 @@ pub struct NotificationRepository;
 
 impl NotificationRepository {
     /// Stores a note, replacing what the cache has of it. `language` is the language the request asked
-    /// for.
+    /// for. When the note is already stored exactly like this, it writes nothing, so observers of the
+    /// table don't hear of a change.
     pub fn upsert(
         transaction: &impl InTransaction,
         account: RowId,
@@ -194,7 +202,12 @@ impl NotificationRepository {
                timestamp = excluded.timestamp,
                note_hash = excluded.note_hash,
                language = excluded.language,
-               json = excluded.json",
+               json = excluded.json,
+               missing_since = NULL
+             WHERE missing_since IS NOT NULL
+               OR (note_type, is_read, timestamp, note_hash, language, json)
+                 IS NOT (excluded.note_type, excluded.is_read, excluded.timestamp,
+                   excluded.note_hash, excluded.language, excluded.json)",
             params![
                 account,
                 note.id.0,
@@ -210,14 +223,39 @@ impl NotificationRepository {
         Ok(())
     }
 
+    /// Keeps a stored note that was asked for at `asked_at` and didn't come, or couldn't be parsed.
+    /// Returns since when it's been missing, or `None` when the note isn't stored.
+    ///
+    /// [`Self::upsert`] ends it when the note comes again. To stop keeping the note, call
+    /// [`Self::record_listed_only`]. A time after `asked_at` means the device's clock was changed, and
+    /// becomes `asked_at`.
+    pub fn mark_missing(
+        transaction: &impl InTransaction,
+        account: RowId,
+        note_id: NotificationId,
+        asked_at: i64,
+    ) -> Result<Option<i64>, SqliteDbError> {
+        transaction.execute(
+            "UPDATE notifications SET missing_since = ?3
+             WHERE account_id = ?1 AND note_id = ?2 AND IFNULL(missing_since > ?3, 1)",
+            params![account, note_id.0, asked_at],
+        )?;
+        let mut statement = transaction.prepare(
+            "SELECT missing_since FROM notifications WHERE account_id = ?1 AND note_id = ?2",
+        )?;
+        Ok(statement
+            .query_row(params![account, note_id.0], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Records a note as listed-only: it was asked for at `asked_at`, and it didn't come or couldn't be
     /// parsed.
     ///
     /// `hash` is the one the server listed it with, or `None` when it was asked for without listing it
     /// first. `parse_error` is why it couldn't be parsed, or `None` when it didn't come.
     ///
-    /// Deletes the stored note, if there is one, even when the server only failed to build the note
-    /// this time. Don't call it for a note missing from a page whose `incomplete` is `true`: the server
+    /// Deletes the stored note, if there is one. To keep it for a while, call [`Self::mark_missing`]
+    /// instead. Don't call it for a note missing from a page whose `incomplete` is `true`: the server
     /// may not have got to that note.
     pub fn record_listed_only(
         transaction: &impl InTransaction,
@@ -257,11 +295,12 @@ impl NotificationRepository {
             executor,
             account,
             ids,
-            "SELECT note_id, note_hash, language FROM notifications",
+            "SELECT note_id, note_hash, language, missing_since FROM notifications",
             |row| {
                 Ok(DbKnownNote::Stored {
                     hash: hash_from_db(row.get(1)?),
                     language: WPComLanguage::from_slug(&row.get::<_, String>(2)?),
+                    missing_since: row.get(3)?,
                 })
             },
         )?;
@@ -684,6 +723,7 @@ mod tests {
         Some(DbKnownNote::Stored {
             hash,
             language: Some(language),
+            missing_since: None,
         })
     }
 
@@ -863,6 +903,65 @@ mod tests {
     }
 
     #[test]
+    fn test_a_missing_note_is_kept_until_it_comes_or_is_listed_only() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        let mark = |n, asked_at| {
+            commit(&conn, |transaction| {
+                NotificationRepository::mark_missing(transaction, account, id(n), asked_at)
+            })
+        };
+        Note::new(1, 200_000).store(&conn, account);
+        assert_eq!(mark(1, ASKED_AT), Some(ASKED_AT));
+        assert_eq!(
+            mark(1, ASKED_AT + 60),
+            Some(ASKED_AT),
+            "Since the first time"
+        );
+        assert_eq!(
+            known_note(&conn, account, 1),
+            Some(DbKnownNote::Stored {
+                hash: 1,
+                language: Some(WPComLanguage::English),
+                missing_since: Some(ASKED_AT),
+            })
+        );
+        assert_eq!(everything(&conn, account), [1]);
+        assert_eq!(mark(1, 1_000), Some(1_000), "The clock was moved back");
+
+        // The same note coming again ends it.
+        Note::new(1, 200_000).store(&conn, account);
+        assert_eq!(
+            known_note(&conn, account, 1),
+            known_stored(1, WPComLanguage::English)
+        );
+
+        assert_eq!(mark(1, ASKED_AT), Some(ASKED_AT));
+        store_listed_only(&conn, account, 1, Some(1), None);
+        assert!(everything(&conn, account).is_empty());
+        assert_eq!(mark(1, ASKED_AT), None, "It isn't stored");
+        assert_eq!(known_note(&conn, account, 1), known_listed_only(Some(1)));
+    }
+
+    /// Apps reload their list when the table changes, so a sync that downloads an unchanged note
+    /// mustn't say that it did.
+    #[test]
+    fn test_storing_the_same_note_again_writes_nothing() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 200_000).store(&conn, account);
+        let writes = conn.total_changes();
+        Note::new(1, 200_000).store(&conn, account);
+        assert_eq!(conn.total_changes(), writes);
+        Note {
+            read: false,
+            ..Note::new(1, 200_000)
+        }
+        .store(&conn, account);
+        assert_eq!(conn.total_changes(), writes + 1);
+    }
+
+    #[test]
     fn test_asking_for_a_listed_only_note_again_replaces_what_is_known_of_it() {
         let conn = conn();
         let account = account(&conn, 1);
@@ -921,6 +1020,7 @@ mod tests {
             Some(DbKnownNote::Stored {
                 hash: 1,
                 language: None,
+                missing_since: None,
             })
         );
     }
