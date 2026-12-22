@@ -127,6 +127,14 @@ pub enum DbTable {
     ReaderSavedPosts,
     /// The URLs the server stores as a saved post
     ReaderSavedPostUrls,
+    /// WordPress.com notifications, one per note per account
+    Notifications,
+    /// Notes the server lists that didn't come or couldn't be parsed
+    NotificationListedOnly,
+    /// When each account's notifications were last synced, and its seen time
+    NotificationSyncState,
+    /// Where each tab of an account's notifications is up to in loading older notes
+    NotificationTabState,
 }
 
 impl DbTable {
@@ -156,6 +164,10 @@ impl DbTable {
             DbTable::ReaderSavedState => "reader_saved_state",
             DbTable::ReaderSavedPosts => "reader_saved_posts",
             DbTable::ReaderSavedPostUrls => "reader_saved_post_urls",
+            DbTable::Notifications => "notifications",
+            DbTable::NotificationListedOnly => "notification_listed_only",
+            DbTable::NotificationSyncState => "notification_sync_state",
+            DbTable::NotificationTabState => "notification_tab_state",
         }
     }
 }
@@ -198,6 +210,10 @@ impl TryFrom<&str> for DbTable {
             "reader_saved_state" => Ok(DbTable::ReaderSavedState),
             "reader_saved_posts" => Ok(DbTable::ReaderSavedPosts),
             "reader_saved_post_urls" => Ok(DbTable::ReaderSavedPostUrls),
+            "notifications" => Ok(DbTable::Notifications),
+            "notification_listed_only" => Ok(DbTable::NotificationListedOnly),
+            "notification_sync_state" => Ok(DbTable::NotificationSyncState),
+            "notification_tab_state" => Ok(DbTable::NotificationTabState),
             _ => Err(DbTableError::UnknownTable(table_name.to_string())),
         }
     }
@@ -426,8 +442,8 @@ impl WpApiCache {
         })
     }
 
-    /// Remove a WordPress.com account and everything cached for it, such as its Reader posts and
-    /// saved posts. Call it when the user signs out.
+    /// Remove a WordPress.com account and everything cached for it, such as its Reader posts,
+    /// saved posts and notifications. Call it when the user signs out.
     ///
     /// Returns `true` if the account was found and removed, `false` if nothing was cached for it.
     pub fn remove_wordpress_com_account(
@@ -505,7 +521,7 @@ impl TryFrom<Connection> for WpApiCache {
     }
 }
 
-static MIGRATION_QUERIES: [&str; 16] = [
+static MIGRATION_QUERIES: [&str; 17] = [
     include_str!("../migrations/0001-create-sites-table.sql"),
     include_str!("../migrations/0002-create-posts-table.sql"),
     include_str!("../migrations/0003-create-term-relationships.sql"),
@@ -522,6 +538,7 @@ static MIGRATION_QUERIES: [&str; 16] = [
     include_str!("../migrations/0014-create-media-edit-context-table.sql"),
     include_str!("../migrations/0015-create-wordpress-com-account-and-reader-tables.sql"),
     include_str!("../migrations/0016-replace-media-edit-context-with-view-context.sql"),
+    include_str!("../migrations/0017-create-notifications-tables.sql"),
 ];
 
 pub struct MigrationManager<'a> {

@@ -1,0 +1,1055 @@
+//! An account's WordPress.com notifications (notes), stored as the API sent them, and how far their
+//! sync has got.
+//!
+//! A sync lists the notes' IDs and hashes, then downloads the notes whose hash isn't the stored one.
+//! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
+//! Those are kept as listed only, with the hash they were listed with, so that a sync doesn't ask for
+//! them again until their hash changes.
+//!
+//! Every time here is in seconds since 1970. A note with no date has the time 0, so it sorts last.
+
+use crate::{
+    RowId, SqliteDbError,
+    repository::{InTransaction, QueryExecutor},
+};
+use rusqlite::{OptionalExtension, params, params_from_iter, types::FromSql, types::Value};
+use std::collections::{HashMap, HashSet};
+use wp_api::wp_com::notifications::{
+    NotificationId, NotificationTab, NotificationType, NotificationWithJson,
+};
+
+/// How many IDs one statement looks up. SQLite limits how many values a statement takes.
+const IDS_PER_STATEMENT: usize = 500;
+
+/// A stored note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbNotification {
+    pub note_id: NotificationId,
+    /// The note's JSON object, as the API sent it.
+    pub json: String,
+}
+
+/// The hash the cache has for a note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbKnownHash {
+    /// The note is stored, and came with this hash.
+    Stored(u64),
+    /// The note is listed only, and was listed with this hash. `None` when it was asked for without
+    /// listing it first.
+    ListedOnly(Option<u64>),
+}
+
+/// Which stored notes to pick. The default picks every note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DbNotificationFilter {
+    /// Only notes the user hasn't read.
+    pub unread_only: bool,
+    /// Only notes of these types. Empty for every type.
+    pub types: Vec<NotificationType>,
+}
+
+impl DbNotificationFilter {
+    fn is_everything(&self) -> bool {
+        !self.unread_only && self.types.is_empty()
+    }
+
+    /// The filter as SQL conditions, each starting with ` AND`, and the values they take.
+    fn conditions(&self) -> (String, Vec<Value>) {
+        let unread = if self.unread_only {
+            " AND is_read = 0"
+        } else {
+            ""
+        };
+        let types = if self.types.is_empty() {
+            String::new()
+        } else {
+            format!(" AND note_type IN ({})", placeholders(self.types.len()))
+        };
+        let values = self
+            .types
+            .iter()
+            .map(|note_type| Value::Text(note_type.as_str().to_string()))
+            .collect();
+        (format!("{unread}{types}"), values)
+    }
+}
+
+impl From<NotificationTab> for DbNotificationFilter {
+    /// The notes the tab shows.
+    fn from(tab: NotificationTab) -> Self {
+        Self {
+            unread_only: tab.unread_only(),
+            types: tab.types(),
+        }
+    }
+}
+
+/// The span of time in which a list from the server had every note. A stored note in the span that
+/// the list didn't have is gone from the server or, when the list was filtered, may no longer pass its
+/// filter. The default is all of time.
+///
+/// - A list shorter than asked for had every note from its start back, so it has no `after`.
+/// - A full list may have left out notes that share its oldest note's second, so `after` is that
+///   second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DbNotificationWindow {
+    /// Only notes after this second.
+    pub after: Option<i64>,
+    /// Only notes at or before this second: the `before` the list was asked for with.
+    pub before: Option<i64>,
+}
+
+impl DbNotificationWindow {
+    fn is_everything(&self) -> bool {
+        self.after.is_none() && self.before.is_none()
+    }
+
+    /// The window as SQL conditions, each starting with ` AND`, and the values they take.
+    fn conditions(&self) -> (String, Vec<Value>) {
+        let bounds = [
+            (" AND timestamp > ?", self.after),
+            (" AND timestamp <= ?", self.before),
+        ];
+        bounds
+            .into_iter()
+            .filter_map(|(condition, bound)| bound.map(|bound| (condition, Value::Integer(bound))))
+            .unzip()
+    }
+}
+
+/// When an account's notifications were last synced, and its seen time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DbNotificationSyncState {
+    /// When the newest notes were last synced.
+    pub last_synced_at: Option<i64>,
+    /// The seen time, as the server last sent it.
+    pub last_seen_time: Option<i64>,
+}
+
+/// Where one tab of an account's notifications is up to in loading older notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DbNotificationTabState {
+    /// The `before` of the next older page. `None` to start from the newest notes.
+    pub older_before: Option<i64>,
+    /// The `number` of the next older page. `None` until the tab's first sync.
+    pub older_number: Option<u32>,
+    /// Whether the tab's oldest note has been reached.
+    pub reached_end: bool,
+    /// The time of the newest note the tab's last sync listed.
+    pub newest_time: Option<i64>,
+}
+
+/// The notifications of WordPress.com accounts. Each row belongs to an account's row in
+/// `wordpress_com_accounts` and is deleted with it.
+pub struct NotificationRepository;
+
+impl NotificationRepository {
+    /// Stores a note, replacing what the cache has of it.
+    pub fn upsert(
+        transaction: &impl InTransaction,
+        account: RowId,
+        note: &NotificationWithJson,
+    ) -> Result<(), SqliteDbError> {
+        let NotificationWithJson { note, json } = note;
+        transaction.execute(
+            "INSERT INTO notifications (account_id, note_id, note_type, is_read, timestamp, note_hash, json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(account_id, note_id) DO UPDATE SET
+               note_type = excluded.note_type,
+               is_read = excluded.is_read,
+               timestamp = excluded.timestamp,
+               note_hash = excluded.note_hash,
+               json = excluded.json",
+            params![
+                account,
+                note.id.0,
+                note.note_type.as_str(),
+                note.read,
+                note.timestamp.0.timestamp(),
+                hash_to_db(note.note_hash),
+                json,
+            ],
+        )?;
+        Self::delete_from(transaction, "notification_listed_only", account, note.id)?;
+        Ok(())
+    }
+
+    /// Records a note as listed only: the server listed it with `hash`, and it didn't come when it
+    /// was asked for, or came and couldn't be parsed (`parse_error`). Deletes the stored note, if
+    /// there is one.
+    pub fn record_listed_only(
+        transaction: &impl InTransaction,
+        account: RowId,
+        note_id: NotificationId,
+        hash: Option<u64>,
+        parse_error: Option<&str>,
+    ) -> Result<(), SqliteDbError> {
+        transaction.execute(
+            "INSERT INTO notification_listed_only (account_id, note_id, note_hash, parse_error)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id, note_id) DO UPDATE SET
+               note_hash = excluded.note_hash,
+               parse_error = excluded.parse_error",
+            params![account, note_id.0, hash.map(hash_to_db), parse_error],
+        )?;
+        Self::delete_from(transaction, "notifications", account, note_id)?;
+        Ok(())
+    }
+
+    /// The hash the cache has for each of `ids`, to compare with the ones the server lists. An ID
+    /// the cache has nothing of is left out.
+    pub fn known_hashes(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        ids: &[NotificationId],
+    ) -> Result<HashMap<NotificationId, DbKnownHash>, SqliteDbError> {
+        let stored: HashMap<_, i64> =
+            Self::select_by_ids(executor, account, ids, "notifications", "note_hash")?;
+        let listed_only: HashMap<_, Option<i64>> = Self::select_by_ids(
+            executor,
+            account,
+            ids,
+            "notification_listed_only",
+            "note_hash",
+        )?;
+        let stored = stored
+            .into_iter()
+            .map(|(id, hash)| (id, DbKnownHash::Stored(hash_from_db(hash))));
+        let listed_only = listed_only
+            .into_iter()
+            .map(|(id, hash)| (id, DbKnownHash::ListedOnly(hash.map(hash_from_db))));
+        Ok(stored.chain(listed_only).collect())
+    }
+
+    /// The time of each of `ids` that's stored.
+    pub fn times(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        ids: &[NotificationId],
+    ) -> Result<HashMap<NotificationId, i64>, SqliteDbError> {
+        Self::select_by_ids(executor, account, ids, "notifications", "timestamp")
+    }
+
+    /// Whether the user has read each of `ids` that's stored.
+    pub fn read_states(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        ids: &[NotificationId],
+    ) -> Result<HashMap<NotificationId, bool>, SqliteDbError> {
+        Self::select_by_ids(executor, account, ids, "notifications", "is_read")
+    }
+
+    fn select_by_ids<T: FromSql>(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        ids: &[NotificationId],
+        table: &str,
+        column: &str,
+    ) -> Result<HashMap<NotificationId, T>, SqliteDbError> {
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(IDS_PER_STATEMENT) {
+            let mut statement = executor.prepare(&format!(
+                "SELECT note_id, {column} FROM {table} WHERE account_id = ? AND note_id IN ({})",
+                placeholders(chunk.len())
+            ))?;
+            let values = std::iter::once(account.0 as u64).chain(chunk.iter().map(|id| id.0));
+            let rows = statement.query_map(params_from_iter(values), |row| {
+                Ok((NotificationId(row.get(0)?), row.get(1)?))
+            })?;
+            for row in rows {
+                let (id, value) = row?;
+                found.insert(id, value);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The account's stored notes that pass `filter`, newest first.
+    pub fn select(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        filter: &DbNotificationFilter,
+    ) -> Result<Vec<DbNotification>, SqliteDbError> {
+        let (conditions, filter_values) = filter.conditions();
+        let mut statement = executor.prepare(&format!(
+            "SELECT note_id, json FROM notifications WHERE account_id = ?{conditions} \
+             ORDER BY timestamp DESC, note_id DESC"
+        ))?;
+        let values = std::iter::once(Value::Integer(account.0)).chain(filter_values);
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok(DbNotification {
+                note_id: NotificationId(row.get(0)?),
+                json: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// How many notes the account has stored.
+    pub fn count(executor: &impl QueryExecutor, account: RowId) -> Result<u64, SqliteDbError> {
+        Self::count_rows(
+            executor,
+            account,
+            "SELECT COUNT(*) FROM notifications WHERE account_id = ?1",
+        )
+    }
+
+    /// How many of the account's notes are listed only, for either reason.
+    pub fn count_listed_only(
+        executor: &impl QueryExecutor,
+        account: RowId,
+    ) -> Result<u64, SqliteDbError> {
+        Self::count_rows(
+            executor,
+            account,
+            "SELECT COUNT(*) FROM notification_listed_only WHERE account_id = ?1",
+        )
+    }
+
+    /// How many of the account's notes are listed only because they couldn't be parsed.
+    pub fn count_unparsable(
+        executor: &impl QueryExecutor,
+        account: RowId,
+    ) -> Result<u64, SqliteDbError> {
+        Self::count_rows(
+            executor,
+            account,
+            "SELECT COUNT(*) FROM notification_listed_only
+             WHERE account_id = ?1 AND parse_error IS NOT NULL",
+        )
+    }
+
+    fn count_rows(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        sql: &str,
+    ) -> Result<u64, SqliteDbError> {
+        Ok(executor
+            .prepare(sql)?
+            .query_row([account], |row| row.get(0))?)
+    }
+
+    /// The stored notes in `window` that pass `filter` and aren't in `listed`, newest first.
+    ///
+    /// For a list that was itself narrowed, such as one of unread notes, pass the same filter: the
+    /// list says nothing about the notes it was never going to have.
+    pub fn unlisted(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        window: DbNotificationWindow,
+        filter: &DbNotificationFilter,
+        listed: &HashSet<NotificationId>,
+    ) -> Result<Vec<NotificationId>, SqliteDbError> {
+        let (window_conditions, window_values) = window.conditions();
+        let (filter_conditions, filter_values) = filter.conditions();
+        let mut statement = executor.prepare(&format!(
+            "SELECT note_id FROM notifications \
+             WHERE account_id = ?{window_conditions}{filter_conditions} \
+             ORDER BY timestamp DESC, note_id DESC"
+        ))?;
+        let values = std::iter::once(Value::Integer(account.0))
+            .chain(window_values)
+            .chain(filter_values);
+        let ids = statement
+            .query_map(params_from_iter(values), |row| {
+                Ok(NotificationId(row.get(0)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids.into_iter().filter(|id| !listed.contains(id)).collect())
+    }
+
+    /// Deletes the notes [`Self::unlisted`] returns for the same arguments, and returns how many.
+    ///
+    /// With a window and a filter that leave nothing out, the listed only notes that aren't in
+    /// `listed` go too. They have no time or type, so there's no telling whether they're in a
+    /// narrower window or pass a filter.
+    pub fn delete_unlisted(
+        transaction: &impl InTransaction,
+        account: RowId,
+        window: DbNotificationWindow,
+        filter: &DbNotificationFilter,
+        listed: &HashSet<NotificationId>,
+    ) -> Result<u64, SqliteDbError> {
+        let unlisted = Self::unlisted(transaction, account, window, filter, listed)?;
+        for note_id in &unlisted {
+            Self::delete_from(transaction, "notifications", account, *note_id)?;
+        }
+        if window.is_everything() && filter.is_everything() {
+            let listed_only = transaction
+                .prepare("SELECT note_id FROM notification_listed_only WHERE account_id = ?1")?
+                .query_map([account], |row| Ok(NotificationId(row.get(0)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for note_id in listed_only.iter().filter(|id| !listed.contains(id)) {
+                Self::delete_from(transaction, "notification_listed_only", account, *note_id)?;
+            }
+        }
+        Ok(unlisted.len() as u64)
+    }
+
+    /// Deletes what the cache has of a note, stored or listed only. Returns whether it had any.
+    pub fn delete(
+        transaction: &impl InTransaction,
+        account: RowId,
+        note_id: NotificationId,
+    ) -> Result<bool, SqliteDbError> {
+        let stored = Self::delete_from(transaction, "notifications", account, note_id)?;
+        let listed_only =
+            Self::delete_from(transaction, "notification_listed_only", account, note_id)?;
+        Ok(stored || listed_only)
+    }
+
+    fn delete_from(
+        executor: &impl QueryExecutor,
+        table: &str,
+        account: RowId,
+        note_id: NotificationId,
+    ) -> Result<bool, SqliteDbError> {
+        let deleted = executor.execute(
+            &format!("DELETE FROM {table} WHERE account_id = ?1 AND note_id = ?2"),
+            params![account, note_id.0],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// The account's sync state. The default before its first sync.
+    pub fn sync_state(
+        executor: &impl QueryExecutor,
+        account: RowId,
+    ) -> Result<DbNotificationSyncState, SqliteDbError> {
+        let mut statement = executor.prepare(
+            "SELECT last_synced_at, last_seen_time FROM notification_sync_state WHERE account_id = ?1",
+        )?;
+        Ok(statement
+            .query_row([account], |row| {
+                Ok(DbNotificationSyncState {
+                    last_synced_at: row.get(0)?,
+                    last_seen_time: row.get(1)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Replaces the account's sync state.
+    pub fn set_sync_state(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        state: &DbNotificationSyncState,
+    ) -> Result<(), SqliteDbError> {
+        executor.execute(
+            "INSERT INTO notification_sync_state (account_id, last_synced_at, last_seen_time)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET
+               last_synced_at = excluded.last_synced_at,
+               last_seen_time = excluded.last_seen_time",
+            params![account, state.last_synced_at, state.last_seen_time],
+        )?;
+        Ok(())
+    }
+
+    /// Where `tab` is up to. The default before its first sync.
+    pub fn tab_state(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        tab: NotificationTab,
+    ) -> Result<DbNotificationTabState, SqliteDbError> {
+        let mut statement = executor.prepare(
+            "SELECT older_before, older_number, reached_end, newest_time
+             FROM notification_tab_state WHERE account_id = ?1 AND tab = ?2",
+        )?;
+        Ok(statement
+            .query_row(params![account, tab.key()], |row| {
+                Ok(DbNotificationTabState {
+                    older_before: row.get(0)?,
+                    older_number: row.get(1)?,
+                    reached_end: row.get(2)?,
+                    newest_time: row.get(3)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Replaces where `tab` is up to.
+    pub fn set_tab_state(
+        executor: &impl QueryExecutor,
+        account: RowId,
+        tab: NotificationTab,
+        state: &DbNotificationTabState,
+    ) -> Result<(), SqliteDbError> {
+        executor.execute(
+            "INSERT INTO notification_tab_state
+               (account_id, tab, older_before, older_number, reached_end, newest_time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, tab) DO UPDATE SET
+               older_before = excluded.older_before,
+               older_number = excluded.older_number,
+               reached_end = excluded.reached_end,
+               newest_time = excluded.newest_time",
+            params![
+                account,
+                tab.key(),
+                state.older_before,
+                state.older_number,
+                state.reached_end,
+                state.newest_time,
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// A hash as SQLite stores it. SQLite's integers are signed, so a hash past their range becomes
+/// negative, and [`hash_from_db`] turns it back into the same hash.
+fn hash_to_db(hash: u64) -> i64 {
+    hash as i64
+}
+
+fn hash_from_db(hash: i64) -> u64 {
+    hash as u64
+}
+
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MigrationManager;
+    use crate::repository::wordpress_com_accounts::WordPressComAccountRepository;
+    use chrono::DateTime;
+    use rstest::rstest;
+    use rusqlite::{Connection, Transaction};
+    use wp_api::wp_com::me::WpComUserId;
+
+    fn conn() -> Connection {
+        let conn = Connection::open_in_memory().expect("an in-memory database opens");
+        MigrationManager::new(&conn)
+            .expect("the migrations are set up")
+            .perform_migrations()
+            .expect("the migrations run");
+        conn
+    }
+
+    fn account(conn: &Connection, user: u64) -> RowId {
+        WordPressComAccountRepository::get_or_create(conn, WpComUserId(user))
+            .expect("the account is stored")
+    }
+
+    /// Runs `change` in a transaction and commits it.
+    fn commit<T>(
+        conn: &Connection,
+        change: impl FnOnce(&Transaction) -> Result<T, SqliteDbError>,
+    ) -> T {
+        let transaction = conn.unchecked_transaction().expect("a transaction starts");
+        let result = change(&transaction).expect("the change succeeds");
+        transaction.commit().expect("the transaction commits");
+        result
+    }
+
+    fn id(n: u64) -> NotificationId {
+        NotificationId(10_000_000_000 + n)
+    }
+
+    fn ids(ns: &[u64]) -> HashSet<NotificationId> {
+        ns.iter().map(|n| id(*n)).collect()
+    }
+
+    /// A read like with the hash `n`, to override fields of.
+    struct Note {
+        n: u64,
+        time: i64,
+        hash: u64,
+        read: bool,
+        note_type: &'static str,
+    }
+
+    impl Note {
+        fn new(n: u64, time: i64) -> Self {
+            Self {
+                n,
+                time,
+                hash: n,
+                read: true,
+                note_type: "like",
+            }
+        }
+
+        fn store(self, conn: &Connection, account: RowId) {
+            let json = format!(
+                r#"{{"id":{},"type":"{}","read":{},"timestamp":"{}","note_hash":{},"icon":"","noticon":"","url":"","subject":[],"a_later_field":"kept"}}"#,
+                id(self.n).0,
+                self.note_type,
+                u8::from(self.read),
+                DateTime::from_timestamp(self.time, 0)
+                    .expect("a valid time")
+                    .to_rfc3339(),
+                self.hash,
+            );
+            let note = serde_json::from_str(&json).expect("the note parses");
+            commit(conn, |transaction| {
+                NotificationRepository::upsert(transaction, account, &note)
+            });
+        }
+    }
+
+    fn list_only(
+        conn: &Connection,
+        account: RowId,
+        n: u64,
+        hash: Option<u64>,
+        error: Option<&str>,
+    ) {
+        commit(conn, |transaction| {
+            NotificationRepository::record_listed_only(transaction, account, id(n), hash, error)
+        });
+    }
+
+    fn unread() -> DbNotificationFilter {
+        NotificationTab::Unread.into()
+    }
+
+    /// The stored notes that pass `filter`, in order, by their `n`.
+    fn stored(conn: &Connection, account: RowId, filter: &DbNotificationFilter) -> Vec<u64> {
+        NotificationRepository::select(conn, account, filter)
+            .expect("the notes are read")
+            .iter()
+            .map(|note| note.note_id.0 - id(0).0)
+            .collect()
+    }
+
+    fn everything(conn: &Connection, account: RowId) -> Vec<u64> {
+        stored(conn, account, &DbNotificationFilter::default())
+    }
+
+    fn known_hash(conn: &Connection, account: RowId, n: u64) -> Option<DbKnownHash> {
+        NotificationRepository::known_hashes(conn, account, &[id(n)])
+            .expect("the hashes are read")
+            .remove(&id(n))
+    }
+
+    /// How many notes are listed only, and how many of them couldn't be parsed.
+    fn listed_only_counts(conn: &Connection, account: RowId) -> (u64, u64) {
+        (
+            NotificationRepository::count_listed_only(conn, account)
+                .expect("the notes are counted"),
+            NotificationRepository::count_unparsable(conn, account).expect("the notes are counted"),
+        )
+    }
+
+    #[test]
+    fn test_notes_are_listed_newest_first_and_undated_last() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 200_000).store(&conn, account);
+        Note::new(2, 0).store(&conn, account);
+        Note::new(3, 300_000).store(&conn, account);
+        Note::new(4, 200_000).store(&conn, account);
+        assert_eq!(everything(&conn, account), [3, 4, 1, 2]);
+        assert_eq!(
+            NotificationRepository::count(&conn, account).expect("the notes are counted"),
+            4
+        );
+    }
+
+    #[test]
+    fn test_a_note_keeps_json_fields_the_model_does_not_have() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 200_000).store(&conn, account);
+        let notes = NotificationRepository::select(&conn, account, &Default::default())
+            .expect("the notes are read");
+        assert!(notes[0].json.contains(r#""a_later_field":"kept""#));
+    }
+
+    #[test]
+    fn test_storing_a_note_again_replaces_it() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note {
+            read: false,
+            ..Note::new(1, 200_000)
+        }
+        .store(&conn, account);
+        Note {
+            hash: 12,
+            ..Note::new(1, 300_000)
+        }
+        .store(&conn, account);
+        assert_eq!(everything(&conn, account), [1]);
+        assert!(stored(&conn, account, &unread()).is_empty());
+        assert_eq!(known_hash(&conn, account, 1), Some(DbKnownHash::Stored(12)));
+        assert_eq!(
+            NotificationRepository::times(&conn, account, &[id(1), id(2)])
+                .expect("the times are read"),
+            HashMap::from([(id(1), 300_000)])
+        );
+    }
+
+    #[rstest]
+    #[case::all(NotificationTab::All, &[5, 4, 3, 2, 1])]
+    #[case::unread(NotificationTab::Unread, &[5, 2])]
+    #[case::comments(NotificationTab::Comments, &[3])]
+    #[case::subscribers(NotificationTab::Subscribers, &[4])]
+    #[case::likes(NotificationTab::Likes, &[2, 1])]
+    fn test_a_tab_shows_its_notes(#[case] tab: NotificationTab, #[case] expected: &[u64]) {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 100_000).store(&conn, account);
+        Note {
+            note_type: "comment_like",
+            read: false,
+            ..Note::new(2, 200_000)
+        }
+        .store(&conn, account);
+        Note {
+            note_type: "comment",
+            ..Note::new(3, 300_000)
+        }
+        .store(&conn, account);
+        Note {
+            note_type: "follow",
+            ..Note::new(4, 400_000)
+        }
+        .store(&conn, account);
+        Note {
+            note_type: "a_later_type",
+            read: false,
+            ..Note::new(5, 500_000)
+        }
+        .store(&conn, account);
+        assert_eq!(stored(&conn, account, &tab.into()), expected);
+    }
+
+    #[test]
+    fn test_read_states() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note {
+            read: false,
+            ..Note::new(1, 200_000)
+        }
+        .store(&conn, account);
+        Note::new(2, 200_000).store(&conn, account);
+        assert_eq!(
+            NotificationRepository::read_states(&conn, account, &[id(1), id(2), id(3)])
+                .expect("the read states are read"),
+            HashMap::from([(id(1), false), (id(2), true)])
+        );
+    }
+
+    #[test]
+    fn test_a_note_is_either_stored_or_listed_only() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        assert_eq!(known_hash(&conn, account, 1), None);
+
+        list_only(&conn, account, 1, Some(5), None);
+        assert_eq!(
+            known_hash(&conn, account, 1),
+            Some(DbKnownHash::ListedOnly(Some(5)))
+        );
+        assert_eq!(listed_only_counts(&conn, account), (1, 0));
+
+        Note::new(1, 200_000).store(&conn, account);
+        assert_eq!(known_hash(&conn, account, 1), Some(DbKnownHash::Stored(1)));
+        assert_eq!(listed_only_counts(&conn, account), (0, 0));
+
+        list_only(&conn, account, 1, None, Some("missing field `read`"));
+        assert!(everything(&conn, account).is_empty());
+        assert_eq!(
+            known_hash(&conn, account, 1),
+            Some(DbKnownHash::ListedOnly(None))
+        );
+        assert_eq!(listed_only_counts(&conn, account), (1, 1));
+    }
+
+    #[test]
+    fn test_a_hash_past_the_signed_range_is_kept_exactly() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note {
+            hash: u64::MAX,
+            ..Note::new(1, 200_000)
+        }
+        .store(&conn, account);
+        list_only(&conn, account, 2, Some(u64::MAX), None);
+        assert_eq!(
+            known_hash(&conn, account, 1),
+            Some(DbKnownHash::Stored(u64::MAX))
+        );
+        assert_eq!(
+            known_hash(&conn, account, 2),
+            Some(DbKnownHash::ListedOnly(Some(u64::MAX)))
+        );
+    }
+
+    #[test]
+    fn test_more_ids_than_one_statement_takes() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        let last = IDS_PER_STATEMENT as u64 + 1;
+        Note::new(1, 200_000).store(&conn, account);
+        Note::new(last, 200_000).store(&conn, account);
+        let asked: Vec<_> = (1..=last).map(id).collect();
+        let known = NotificationRepository::known_hashes(&conn, account, &asked)
+            .expect("the hashes are read");
+        assert_eq!(known.into_keys().collect::<HashSet<_>>(), ids(&[1, last]));
+    }
+
+    /// Notes 1 to 6, where 2 and 3 share a second and 6 has no date.
+    #[rstest]
+    #[case::a_full_list_of_the_newest(Some(200_000), None, &[5, 2], &[5, 3, 2, 1, 6])]
+    #[case::a_full_older_list(Some(100_000), Some(300_000), &[4, 1], &[5, 4, 1, 6])]
+    #[case::a_short_older_list(None, Some(200_000), &[3], &[5, 4, 3])]
+    #[case::a_short_list_of_the_newest(None, None, &[4], &[4])]
+    fn test_a_window_deletes_only_unlisted_notes_in_it(
+        #[case] after: Option<i64>,
+        #[case] before: Option<i64>,
+        #[case] listed: &[u64],
+        #[case] left: &[u64],
+    ) {
+        let conn = conn();
+        let account = account(&conn, 1);
+        for (n, time) in [
+            (1, 100_000),
+            (2, 200_000),
+            (3, 200_000),
+            (4, 300_000),
+            (5, 400_000),
+            (6, 0),
+        ] {
+            Note::new(n, time).store(&conn, account);
+        }
+        let deleted = commit(&conn, |transaction| {
+            NotificationRepository::delete_unlisted(
+                transaction,
+                account,
+                DbNotificationWindow { after, before },
+                &DbNotificationFilter::default(),
+                &ids(listed),
+            )
+        });
+        assert_eq!(everything(&conn, account), left);
+        assert_eq!(deleted, 6 - left.len() as u64);
+    }
+
+    #[rstest]
+    #[case::everything(DbNotificationWindow::default(), DbNotificationFilter::default(), 1)]
+    #[case::a_narrower_window(
+        DbNotificationWindow { after: Some(1), before: None },
+        DbNotificationFilter::default(),
+        2
+    )]
+    #[case::a_filter(DbNotificationWindow::default(), unread(), 2)]
+    fn test_only_a_list_of_everything_deletes_listed_only_notes(
+        #[case] window: DbNotificationWindow,
+        #[case] filter: DbNotificationFilter,
+        #[case] left: u64,
+    ) {
+        let conn = conn();
+        let account = account(&conn, 1);
+        list_only(&conn, account, 1, Some(1), None);
+        list_only(&conn, account, 2, Some(2), None);
+        let deleted = commit(&conn, |transaction| {
+            NotificationRepository::delete_unlisted(
+                transaction,
+                account,
+                window,
+                &filter,
+                &ids(&[1]),
+            )
+        });
+        assert_eq!(deleted, 0, "Only stored notes are counted");
+        assert_eq!(listed_only_counts(&conn, account).0, left);
+        assert!(known_hash(&conn, account, 1).is_some(), "It was listed");
+    }
+
+    #[test]
+    fn test_a_filter_narrows_which_unlisted_notes_go() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note {
+            read: false,
+            ..Note::new(1, 100_000)
+        }
+        .store(&conn, account);
+        Note {
+            note_type: "comment",
+            ..Note::new(2, 200_000)
+        }
+        .store(&conn, account);
+        Note {
+            note_type: "comment",
+            read: false,
+            ..Note::new(3, 300_000)
+        }
+        .store(&conn, account);
+
+        let window = DbNotificationWindow::default();
+        let unlisted =
+            NotificationRepository::unlisted(&conn, account, window, &unread(), &ids(&[3]))
+                .expect("the notes are read");
+        assert_eq!(unlisted, [id(1)]);
+
+        commit(&conn, |transaction| {
+            let comments = NotificationTab::Comments.into();
+            NotificationRepository::delete_unlisted(
+                transaction,
+                account,
+                window,
+                &comments,
+                &ids(&[3]),
+            )
+        });
+        assert_eq!(everything(&conn, account), [3, 1]);
+    }
+
+    #[test]
+    fn test_deleting_a_note_stored_or_listed_only() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 200_000).store(&conn, account);
+        list_only(&conn, account, 2, None, None);
+        let delete = |n| {
+            commit(&conn, |transaction| {
+                NotificationRepository::delete(transaction, account, id(n))
+            })
+        };
+        assert!(delete(1));
+        assert!(delete(2));
+        assert!(!delete(3), "The cache had nothing of it");
+        assert!(everything(&conn, account).is_empty());
+        assert_eq!(listed_only_counts(&conn, account), (0, 0));
+    }
+
+    #[test]
+    fn test_the_sync_state_is_replaced() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        let read =
+            || NotificationRepository::sync_state(&conn, account).expect("the sync state is read");
+        assert_eq!(read(), DbNotificationSyncState::default());
+        for state in [
+            DbNotificationSyncState {
+                last_synced_at: Some(1_700_000_100),
+                last_seen_time: Some(1_700_000_050),
+            },
+            DbNotificationSyncState {
+                last_synced_at: Some(1_700_000_200),
+                last_seen_time: None,
+            },
+        ] {
+            NotificationRepository::set_sync_state(&conn, account, &state)
+                .expect("the sync state is stored");
+            assert_eq!(read(), state);
+        }
+    }
+
+    #[test]
+    fn test_each_tab_keeps_its_own_state() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        let read = |tab| {
+            NotificationRepository::tab_state(&conn, account, tab).expect("the tab state is read")
+        };
+        for state in [
+            DbNotificationTabState {
+                older_before: Some(1_700_000_000),
+                older_number: Some(200),
+                reached_end: false,
+                newest_time: Some(1_700_000_200),
+            },
+            DbNotificationTabState {
+                reached_end: true,
+                ..Default::default()
+            },
+        ] {
+            NotificationRepository::set_tab_state(&conn, account, NotificationTab::Likes, &state)
+                .expect("the tab state is stored");
+            assert_eq!(read(NotificationTab::Likes), state);
+        }
+        assert_eq!(
+            read(NotificationTab::All),
+            DbNotificationTabState::default()
+        );
+    }
+
+    /// Fills every notification table for `account`.
+    fn fill(conn: &Connection, account: RowId) {
+        Note::new(1, 200_000).store(conn, account);
+        list_only(conn, account, 2, Some(5), None);
+        NotificationRepository::set_sync_state(
+            conn,
+            account,
+            &DbNotificationSyncState {
+                last_synced_at: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("the sync state is stored");
+        NotificationRepository::set_tab_state(
+            conn,
+            account,
+            NotificationTab::Likes,
+            &DbNotificationTabState {
+                reached_end: true,
+                ..Default::default()
+            },
+        )
+        .expect("the tab state is stored");
+    }
+
+    fn row_counts(conn: &Connection, account: RowId) -> [i64; 4] {
+        [
+            "notifications",
+            "notification_listed_only",
+            "notification_sync_state",
+            "notification_tab_state",
+        ]
+        .map(|table| {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE account_id = ?1"),
+                [account],
+                |row| row.get(0),
+            )
+            .expect("the rows are counted")
+        })
+    }
+
+    #[test]
+    fn test_accounts_share_nothing() {
+        let conn = conn();
+        let (first, second) = (account(&conn, 1), account(&conn, 2));
+        fill(&conn, first);
+        assert!(everything(&conn, second).is_empty());
+        assert_eq!(known_hash(&conn, second, 1), None);
+        assert_eq!(known_hash(&conn, second, 2), None);
+
+        fill(&conn, second);
+        commit(&conn, |transaction| {
+            NotificationRepository::delete_unlisted(
+                transaction,
+                first,
+                DbNotificationWindow::default(),
+                &DbNotificationFilter::default(),
+                &HashSet::new(),
+            )
+        });
+        assert_eq!(row_counts(&conn, first), [0, 0, 1, 1]);
+        assert_eq!(row_counts(&conn, second), [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn test_removing_an_account_removes_its_notifications() {
+        let conn = conn();
+        let (first, second) = (account(&conn, 1), account(&conn, 2));
+        fill(&conn, first);
+        fill(&conn, second);
+        WordPressComAccountRepository::delete(&conn, WpComUserId(1))
+            .expect("the account is deleted");
+        assert_eq!(row_counts(&conn, first), [0, 0, 0, 0]);
+        assert_eq!(row_counts(&conn, second), [1, 1, 1, 1]);
+    }
+}
