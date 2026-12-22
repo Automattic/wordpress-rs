@@ -37,6 +37,13 @@ pub fn api_client_delegate_as_author() -> WpApiClientDelegate {
     )
 }
 
+pub fn api_client_delegate_as_subscriber() -> WpApiClientDelegate {
+    api_client_delegate_with_credentials(
+        TestCredentials::instance().subscriber_username,
+        TestCredentials::instance().subscriber_password,
+    )
+}
+
 fn api_client_delegate_with_credentials(username: &str, password: &str) -> WpApiClientDelegate {
     WpApiClientDelegate {
         auth_provider: Arc::new(WpAuthenticationProvider::static_with_username_and_password(
@@ -62,6 +69,10 @@ pub fn create_test_context() -> TestContext {
 
 pub fn create_test_context_as_author() -> TestContext {
     create_test_context_with_delegate(api_client_delegate_as_author())
+}
+
+pub fn create_test_context_as_subscriber() -> TestContext {
+    create_test_context_with_delegate(api_client_delegate_as_subscriber())
 }
 
 fn create_test_context_with_delegate(delegate: WpApiClientDelegate) -> TestContext {

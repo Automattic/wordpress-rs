@@ -38,6 +38,13 @@ public typealias WpService = WordPressAPIInternal.WpService
 public typealias SiteInfo = WordPressAPIInternal.SiteInfo
 public typealias AnyPostFilter = WordPressAPIInternal.AnyPostFilter
 public typealias WpApiCache = WordPressAPIInternal.WpApiCache
+public typealias TermService = WordPressAPIInternal.TermService
+public typealias TermTaxonomy = WordPressAPIInternal.TermTaxonomy
+public typealias StoredTerm = WordPressAPIInternal.StoredTerm
+public typealias TermLookup = WordPressAPIInternal.TermLookup
+public typealias PostTerms = WordPressAPIInternal.PostTerms
+public typealias TermRefreshResult = WordPressAPIInternal.TermRefreshResult
+public typealias TermRefreshPolicy = WordPressAPIInternal.TermRefreshPolicy
 
 // MARK: - Login
 

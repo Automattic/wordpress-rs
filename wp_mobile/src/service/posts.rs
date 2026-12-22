@@ -10,6 +10,7 @@ use crate::{
     service::{
         entity_state_service::{EntityStateReader, EntityStateReaderImpl, EntityStateService},
         metadata::MetadataService,
+        terms::{PostTerms, TermService, TermTaxonomy},
     },
     sync::{DbEntityState, EntityMetadata, MetadataFetchResult, SyncResult, SyncStrategy},
 };
@@ -79,6 +80,9 @@ pub struct PostService {
     /// Persists list structure across app restarts.
     pub(crate) metadata_service: Arc<MetadataService>,
 
+    /// Stores the names of the categories and tags of the posts this service saves.
+    terms: Arc<TermService>,
+
     /// Weak references to active metadata collections.
     /// Used to notify collections directly when posts change,
     /// bypassing the SQLite update hook → rowid resolution path.
@@ -86,14 +90,24 @@ pub struct PostService {
 }
 
 impl PostService {
+    pub(crate) fn term_service(&self) -> Arc<TermService> {
+        self.terms.clone()
+    }
+
     pub fn new(api_client: Arc<WpApiClient>, db_site: Arc<DbSite>, cache: Arc<WpApiCache>) -> Self {
         let metadata_service = Arc::new(MetadataService::new(db_site.clone(), cache.clone()));
+        let terms = Arc::new(TermService::new(
+            api_client.clone(),
+            db_site.clone(),
+            cache.clone(),
+        ));
 
         Self {
             api_client,
             db_site,
             cache,
             metadata_service,
+            terms,
             collections: Mutex::new(Vec::new()),
         }
     }
@@ -149,6 +163,11 @@ impl PostService {
                 })
                 .collect::<Result<Vec<EntityId>, FetchError>>()
         })?;
+
+        let post_ids: Vec<i64> = response.data.iter().map(|post| post.id.0).collect();
+        self.terms
+            .store_terms_for_post_list(&post_ids, page == 1)
+            .await;
 
         Ok(FetchResult {
             entity_ids,
@@ -370,8 +389,24 @@ impl PostService {
                 failed_count: 0,
             },
             SyncStrategy::Full => {
-                self.fetch_missing_and_stale_posts(endpoint_type, &metadata_result.metadata)
-                    .await
+                let fetch_posts =
+                    self.fetch_missing_and_stale_posts(endpoint_type, &metadata_result.metadata);
+                // A full term refresh runs alongside the post downloads, so the list waits for
+                // whichever is slower rather than both.
+                let (stats, refreshed_terms) = if is_refresh && self.terms.full_refresh_due() {
+                    futures::join!(fetch_posts, self.terms.refresh_stored_terms_logged())
+                } else {
+                    (fetch_posts.await, false)
+                };
+                // Once per page rather than per batch of posts, so a page costs one terms request
+                // per taxonomy. A refresh doesn't refetch unchanged posts, so it refetches their
+                // terms here to pick up renames. After a full term refresh only names still
+                // missing are fetched, such as a new tag on a post downloaded during it.
+                let post_ids: Vec<i64> = metadata_result.metadata.iter().map(|m| m.id).collect();
+                self.terms
+                    .store_terms_for_posts(&post_ids, is_refresh && !refreshed_terms)
+                    .await;
+                stats
             }
         };
 
@@ -730,6 +765,30 @@ impl PostService {
             .collect())
     }
 
+    /// Reads the stored categories and tags of the stored post with `post_id`, without a network
+    /// request.
+    ///
+    /// Returns `None` when the post isn't stored. Check each lookup's `missing` before saving
+    /// the post with these names: see [`crate::service::terms::TermLookup`].
+    pub fn read_post_terms_from_db(
+        &self,
+        post_id: PostId,
+    ) -> Result<Option<PostTerms>, wp_mobile_cache::SqliteDbError> {
+        let Some(post) = self
+            .read_post_full_entities_by_ids_from_db(&[post_id.0])?
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
+        let categories = post.data.categories.unwrap_or_default();
+        let tags = post.data.tags.unwrap_or_default();
+        Ok(Some(PostTerms {
+            categories: self.terms.read_terms(TermTaxonomy::Category, &categories)?,
+            tags: self.terms.read_terms(TermTaxonomy::Tag, &tags)?,
+        }))
+    }
+
     /// Get the total count of posts for this site
     ///
     /// Returns the number of posts stored in the cache for this site.
@@ -806,6 +865,7 @@ impl PostService {
                 })
         })?;
 
+        self.terms.store_terms_for_posts(&[post.id.0], false).await;
         self.notify_collections(post.id.0);
         Ok(post)
     }
@@ -832,6 +892,7 @@ impl PostService {
                 })
         })?;
 
+        self.terms.store_terms_for_posts(&[post.id.0], false).await;
         self.notify_collections(post.id.0);
         Ok(post)
     }
