@@ -11,6 +11,10 @@
 //!   read state is then out of date. A note's place in a list, which is newest first, or in a list
 //!   of unread notes can show it.
 //!
+//! A note's text is in the language it was requested in, which the cache keeps with it. After a change
+//! of language, the server gives new hashes to 200 notes at most, so the stored language is what shows
+//! that a note is still in the old one.
+//!
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
 //! These are the listed-only notes. The cache keeps two things for each, so that a sync doesn't ask
 //! for it every time:
@@ -30,8 +34,9 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Value};
 use std::collections::{HashMap, HashSet};
-use wp_api::wp_com::notifications::{
-    NotificationId, NotificationTab, NotificationType, NotificationWithJson,
+use wp_api::wp_com::{
+    language::WPComLanguage,
+    notifications::{NotificationId, NotificationTab, NotificationType, NotificationWithJson},
 };
 
 /// How many IDs one statement looks up. SQLite limits how many values a statement takes.
@@ -48,8 +53,14 @@ pub struct DbNotification {
 /// The hash the cache has for a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbKnownHash {
-    /// The note is stored, and came with this hash.
-    Stored(u64),
+    /// The note is stored.
+    Stored {
+        /// The hash it came with.
+        hash: u64,
+        /// The language it was requested in. `None` when this version of the library doesn't have
+        /// that language.
+        language: Option<WPComLanguage>,
+    },
     /// The note is listed-only.
     ListedOnly {
         /// The hash it was listed with. `None` when it was asked for without listing it first.
@@ -164,21 +175,24 @@ pub struct DbNotificationTabState {
 pub struct NotificationRepository;
 
 impl NotificationRepository {
-    /// Stores a note, replacing what the cache has of it.
+    /// Stores a note, replacing what the cache has of it. `language` is the one the note was requested
+    /// in.
     pub fn upsert(
         transaction: &impl InTransaction,
         account: RowId,
         note: &NotificationWithJson,
+        language: WPComLanguage,
     ) -> Result<(), SqliteDbError> {
         let NotificationWithJson { note, json } = note;
         transaction.execute(
-            "INSERT INTO notifications (account_id, note_id, note_type, is_read, timestamp, note_hash, json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO notifications (account_id, note_id, note_type, is_read, timestamp, note_hash, language, json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(account_id, note_id) DO UPDATE SET
                note_type = excluded.note_type,
                is_read = excluded.is_read,
                timestamp = excluded.timestamp,
                note_hash = excluded.note_hash,
+               language = excluded.language,
                json = excluded.json",
             params![
                 account,
@@ -187,6 +201,7 @@ impl NotificationRepository {
                 note.read,
                 note.timestamp.0.timestamp(),
                 hash_to_db(note.note_hash),
+                language.slug_str(),
                 json,
             ],
         )?;
@@ -227,8 +242,8 @@ impl NotificationRepository {
         Ok(())
     }
 
-    /// The hash the cache has for each of `ids`, to compare with the ones the server lists. An ID
-    /// the cache has nothing of is left out.
+    /// The hash the cache has for each of `ids`, to compare with the ones the server lists, and what
+    /// else says whether to download the note. An ID the cache has nothing of is left out.
     pub fn known_hashes(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -238,8 +253,13 @@ impl NotificationRepository {
             executor,
             account,
             ids,
-            "SELECT note_id, note_hash FROM notifications",
-            |row| Ok(DbKnownHash::Stored(hash_from_db(row.get(1)?))),
+            "SELECT note_id, note_hash, language FROM notifications",
+            |row| {
+                Ok(DbKnownHash::Stored {
+                    hash: hash_from_db(row.get(1)?),
+                    language: WPComLanguage::from_slug(&row.get::<_, String>(2)?),
+                })
+            },
         )?;
         let listed_only = Self::select_by_ids(
             executor,
@@ -596,13 +616,14 @@ mod tests {
         ns.iter().map(|n| id(*n)).collect()
     }
 
-    /// A read like with the hash `n`, to override fields of.
+    /// A read like in English with the hash `n`, to override fields of.
     struct Note {
         n: u64,
         time: i64,
         hash: u64,
         read: bool,
         note_type: &'static str,
+        language: WPComLanguage,
     }
 
     impl Note {
@@ -613,6 +634,7 @@ mod tests {
                 hash: n,
                 read: true,
                 note_type: "like",
+                language: WPComLanguage::English,
             }
         }
 
@@ -629,7 +651,7 @@ mod tests {
             );
             let note = serde_json::from_str(&json).expect("the note parses");
             commit(conn, |transaction| {
-                NotificationRepository::upsert(transaction, account, &note)
+                NotificationRepository::upsert(transaction, account, &note, self.language)
             });
         }
     }
@@ -651,6 +673,13 @@ mod tests {
                 ASKED_AT,
             )
         });
+    }
+
+    fn known_stored(hash: u64, language: WPComLanguage) -> Option<DbKnownHash> {
+        Some(DbKnownHash::Stored {
+            hash,
+            language: Some(language),
+        })
     }
 
     fn known_listed_only(hash: Option<u64>) -> Option<DbKnownHash> {
@@ -729,6 +758,7 @@ mod tests {
         Note {
             hash: 12,
             note_type: "comment",
+            language: WPComLanguage::PortugueseBrazil,
             ..Note::new(1, 300_000)
         }
         .store(&conn, account);
@@ -741,7 +771,10 @@ mod tests {
         assert!(note.json.contains(r#""note_hash":12"#), "{}", note.json);
         assert_eq!(everything(&conn, account), [1]);
         assert!(stored(&conn, account, &unread()).is_empty());
-        assert_eq!(known_hash(&conn, account, 1), Some(DbKnownHash::Stored(12)));
+        assert_eq!(
+            known_hash(&conn, account, 1),
+            known_stored(12, WPComLanguage::PortugueseBrazil)
+        );
         assert_eq!(
             NotificationRepository::times(&conn, account, &[id(1), id(2)])
                 .expect("the times are read"),
@@ -812,7 +845,10 @@ mod tests {
         assert_eq!(listed_only_counts(&conn, account), (1, 0));
 
         Note::new(1, 200_000).store(&conn, account);
-        assert_eq!(known_hash(&conn, account, 1), Some(DbKnownHash::Stored(1)));
+        assert_eq!(
+            known_hash(&conn, account, 1),
+            known_stored(1, WPComLanguage::English)
+        );
         assert_eq!(listed_only_counts(&conn, account), (0, 0));
 
         store_listed_only(&conn, account, 1, None, Some("missing field `read`"));
@@ -859,11 +895,28 @@ mod tests {
         store_listed_only(&conn, account, 2, Some(u64::MAX), None);
         assert_eq!(
             known_hash(&conn, account, 1),
-            Some(DbKnownHash::Stored(u64::MAX))
+            known_stored(u64::MAX, WPComLanguage::English)
         );
         assert_eq!(
             known_hash(&conn, account, 2),
             known_listed_only(Some(u64::MAX))
+        );
+    }
+
+    /// A note can be stored by a later version of the app than the one that reads it.
+    #[test]
+    fn test_a_language_the_library_does_not_have_is_none() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 200_000).store(&conn, account);
+        conn.execute("UPDATE notifications SET language = 'a-later-language'", [])
+            .expect("the language is changed");
+        assert_eq!(
+            known_hash(&conn, account, 1),
+            Some(DbKnownHash::Stored {
+                hash: 1,
+                language: None,
+            })
         );
     }
 
