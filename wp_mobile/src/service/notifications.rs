@@ -3,7 +3,7 @@
 //! A sync of a tab sends two requests at once:
 //!
 //! - **The tab's newest 20 notes in full.** They're stored whatever their hashes say, so what the user
-//!   sees first is right.
+//!   sees first is up to date. If the server stops before the end of them, the rest are asked for by ID.
 //! - **The IDs and hashes of its newest 100 notes.** They show which other notes to download, and which
 //!   stored notes may be gone.
 //!
@@ -152,7 +152,7 @@ type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 ///
 /// Nothing here marks a note read or seen.
 ///
-/// Create one per account and share it: its requests take turns, and a second instance would send
+/// Create one per account and share it: its calls take turns, and a second instance would send
 /// alongside it.
 ///
 /// When the user signs out, [`WpApiCache::remove_wordpress_com_account`] deletes everything it stores.
@@ -166,7 +166,7 @@ pub struct NotificationService {
     language: Mutex<WPComLanguage>,
     /// Stored notes that this version of the library couldn't parse. The next sync downloads them.
     unparsable: Mutex<HashSet<NotificationId>>,
-    /// Held by everything that uses the network, so it happens one thing at a time.
+    /// Held by everything that uses the network, so one call runs at a time.
     lane: AsyncMutex<()>,
     clock: Clock,
     newest_size: u32,
@@ -440,6 +440,12 @@ impl NotificationService {
         let now = self.now();
         let on_page = ids_on(newest);
         let should_have_come = self.reach_of(newest, listed);
+        // If the server stopped early, the rest of the newest notes are asked for by ID.
+        let cut_off = if newest.incomplete {
+            self.newest_size as usize
+        } else {
+            0
+        };
         let misplaced = self.misplaced(listed, &on_page)?;
         let is_outdated = |index: usize, id: &NotificationId| match known.get(id) {
             None => true,
@@ -451,7 +457,7 @@ impl NotificationService {
                 hashes.get(id) != Some(hash)
                     || *stored_language != Some(language)
                     || missing_since.is_some()
-                    || index < should_have_come
+                    || index < should_have_come.max(cut_off)
                     || misplaced.contains(id)
                     || (tab.unread_only() && read.get(id) == Some(&true))
             }

@@ -28,13 +28,13 @@ In Kotlin it's `client.makeNotificationService(cache, userId, language)`, and in
 
 | Notes of the tab | After a sync |
 |---|---|
-| The newest 20 | As the server has them. |
-| The next 80 | All there, except notes that don't come (see below). A note that was read or got a like can show that later. |
+| The newest 20 | As the server has them, except notes that don't come (see below). |
+| The next 80 | All there, with the same exception. A note that was read or got a like can show that later. |
 | Older ones | As they were. |
 
 Every sync downloads the newest 20 again, because the server doesn't always say that a note changed. It keeps a hash for each note, and a new like, or marking the note read, doesn't change the hash until the server builds the note again. For the next 80, the service downloads the notes whose hash changed, and the ones that the list itself shows are out of date, such as a note that isn't where its time puts it.
 
-So a sync sends at least two requests, at the same time, and one of them has 20 whole notes. Keep that in mind before calling it on a short timer.
+So a sync sends at least two requests, at the same time, and one of them brings up to 20 whole notes. Keep that in mind before calling it on a short timer.
 
 ## Notes that don't come
 

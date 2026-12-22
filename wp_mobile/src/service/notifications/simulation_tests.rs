@@ -1,12 +1,13 @@
 //! The service against a fake server that random things happen to: new notes, likes, withdrawn likes,
 //! notes read and unread on other devices, deletions, notes that stop coming, and changes of language.
-//! After every sync, what the cache shows is compared with what the server has.
+//! After a sync that nothing happened during, what the cache shows is compared with what the server has.
 //!
 //! The fake keeps the rules of the API that a sync depends on:
 //!
 //! - A list is newest first, and has 200 notes at most.
 //! - A new event changes a note's time, and leaves its hash.
-//! - A note gets a new hash when it's built whole. In a list, a note without one gets a random one.
+//! - Building a note whole can give it a new hash. In a list, a note without one gets a new one every
+//!   time.
 //! - A request in a new language gives new hashes to the notes it matches.
 //! - A page leaves out a note that doesn't come, and doesn't say so. A page can also be cut short.
 
@@ -350,17 +351,16 @@ impl World {
         let on_server = self.on_server(tab);
         let language = self.language.slug_str();
 
-        // A cut page can have fewer than the 20 newest, and then the hashes say which to download.
-        let newest = if self.with_server(|server| server.cuts_pages) {
-            0
+        // When the page of the newest is cut, a sync makes up for it from the first 20 notes of the list.
+        // Some of those may not come.
+        let newest: Vec<&Note> = if self.with_server(|server| server.cuts_pages) {
+            let first = on_server.iter().take(NEWEST_SIZE as usize);
+            first.filter(|note| note.is_available).collect()
         } else {
-            NEWEST_SIZE as usize
+            let available = on_server.iter().filter(|note| note.is_available);
+            available.take(NEWEST_SIZE as usize).collect()
         };
-        for note in on_server
-            .iter()
-            .filter(|note| note.is_available)
-            .take(newest)
-        {
+        for note in newest {
             let expected = (title(note, language), !note.is_unread, note.time);
             let shown = stored.get(&note.id).map(|shown| {
                 let title = shown.title.clone().unwrap_or_default();

@@ -178,7 +178,7 @@ public final class WPComApiClient: Sendable {
     /// pass the app's. Call `WordPressApiCache.removeWordpressComAccount(userId:)` on sign-out to delete
     /// what it stores.
     ///
-    /// Create one per account and share it: its requests take turns, and a second instance would send
+    /// Create one per account and share it: its calls take turns, and a second instance would send
     /// alongside it.
     public func makeNotificationService(
         cache: WordPressApiCache,

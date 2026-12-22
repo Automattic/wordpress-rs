@@ -345,7 +345,7 @@ async fn test_notes_in_the_old_language_are_downloaded_though_their_hash_is_the_
     assert_eq!(world.asked(), []);
 }
 
-/// Two languages in one address would leave it to the server which one it uses.
+/// The service's language is the only one in the address.
 #[tokio::test]
 async fn test_the_delegates_language_is_not_sent() {
     #[derive(Debug)]
@@ -571,9 +571,10 @@ async fn test_the_notes_of_a_cut_page_with_no_notes_are_asked_for_one_at_a_time(
     assert_eq!(result.missing_count, 1);
 }
 
-/// The server stopped after note 4, so note 3 may still come.
+/// The server stopped after note 4. Note 3 is one of the newest too, so it's asked for by ID, and it's
+/// up to date though its hash is the same. Notes 2 and 1 aren't.
 #[tokio::test]
-async fn test_a_cut_page_of_the_newest_says_nothing_of_the_notes_after_it() {
+async fn test_the_newest_notes_that_a_cut_page_left_out_are_asked_for_by_id() {
     let world = World::synced().await;
     world
         .sync(
@@ -581,10 +582,12 @@ async fn test_a_cut_page_of_the_newest_says_nothing_of_the_notes_after_it() {
             &[
                 list(&[(4, 4), (3, 3), (2, 2), (1, 1)]),
                 cut_page(&[note(4, 4)]),
+                page(&[note_with(3, 3, "read", json!(1))]),
             ],
         )
         .await;
-    assert_eq!(world.asked(), []);
+    assert_eq!(world.asked(), [downloaded(&[3])]);
+    assert!(world.notes(NotificationTab::All)[1].read);
 }
 
 /// A later version of the library can parse notes differently from the one that stored them.
