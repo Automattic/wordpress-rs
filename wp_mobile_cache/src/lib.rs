@@ -1257,6 +1257,30 @@ mod tests {
         assert_eq!(account(), Ok(Some(stored)));
     }
 
+    /// Another connection can't write from the start of the change, before it has written anything.
+    #[test]
+    fn test_a_write_locks_the_file_before_its_first_write() {
+        let path = std::env::temp_dir().join(format!("wp_cache_write_{}.db", std::process::id()));
+        let cache = WpApiCache::new(path.to_str().map(str::to_string)).expect("the cache opens");
+        cache.perform_migrations().expect("the migrations run");
+        let other = Connection::open(&path).expect("the file opens again");
+        other
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("the timeout is set");
+        let add = || WordPressComAccountRepository::get_or_create(&other, WpComUserId(1));
+
+        cache
+            .write(|_| {
+                assert!(add().is_err(), "The change has the lock");
+                Ok(())
+            })
+            .expect("the write succeeds");
+        assert!(add().is_ok(), "The lock is gone");
+
+        drop((cache, other));
+        std::fs::remove_file(&path).expect("the file is removed");
+    }
+
     #[test]
     fn test_migration_works() {
         let cache = WpApiCache::new(None).unwrap();

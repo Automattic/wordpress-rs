@@ -300,10 +300,11 @@ async fn test_a_newest_note_that_did_not_come_is_asked_for_by_id() {
                 list(&[(4, 4), (3, 3), (2, 2), (1, 1)]),
                 page(&[note(4, 4), note(2, 2)]),
                 page(&[]),
+                list(&[(3, 3), (4, 4)]),
             ],
         )
         .await;
-    assert_eq!(world.asked(), [downloaded(&[3])]);
+    assert_eq!(world.asked(), [downloaded(&[3]), listed_by_id(&[3, 4])]);
     assert_eq!(result.missing_count, 1);
     assert_eq!(world.shown(), [4, 3, 2, 1]);
 }
@@ -452,14 +453,15 @@ async fn test_a_note_stored_as_read_that_the_unread_tab_lists_is_downloaded() {
 async fn test_a_changed_note_that_does_not_come_is_kept_for_a_day() {
     let world = World::synced().await;
     let listed = [(2, 22), (1, 1)];
+    let did_not_come = [page(&[]), list(&[(2, 22), (4, 4)])];
     for _ in 0..2 {
-        let result = world.sync_below(&listed, &[page(&[])]).await;
+        let result = world.sync_below(&listed, &did_not_come).await;
         assert_eq!(result.missing_count, 1);
         assert_eq!(world.shown(), [4, 3, 2, 1]);
         world.wait(DAY - 1);
     }
     // Most of a second day has passed.
-    world.sync_below(&listed, &[page(&[])]).await;
+    world.sync_below(&listed, &did_not_come).await;
     assert_eq!(world.shown(), [4, 3, 1]);
     assert_eq!(world.info().listed_only_count, 1);
 }
@@ -472,6 +474,7 @@ async fn test_a_kept_note_is_asked_for_again_though_its_hash_is_the_same() {
         list(&[(4, 4), (3, 3), (2, 2), (1, 1)]),
         page(&[note(4, 4), note(2, 2)]),
         page(&[]),
+        list(&[(3, 3), (4, 4)]),
     ];
     world.sync(NotificationTab::All, &without_3).await;
     world.executor.clear_sent();
@@ -492,11 +495,12 @@ async fn test_a_kept_note_is_asked_for_again_though_its_hash_is_the_same() {
 async fn test_a_kept_note_that_comes_again_starts_a_new_day() {
     let world = World::synced().await;
     let listed = [(2, 22), (1, 1)];
-    world.sync_below(&listed, &[page(&[])]).await;
+    let did_not_come = [page(&[]), list(&[(2, 22), (4, 4)])];
+    world.sync_below(&listed, &did_not_come).await;
     world.wait(DAY - 1);
     world.sync_below(&listed, &[page(&[note(2, 22)])]).await;
     world.wait(DAY - 1);
-    world.sync_below(&[(2, 23), (1, 1)], &[page(&[])]).await;
+    world.sync_below(&[(2, 23), (1, 1)], &did_not_come).await;
     assert_eq!(world.shown(), [4, 3, 2, 1]);
 }
 
@@ -514,7 +518,9 @@ async fn test_when_a_listed_only_note_is_asked_for_again(
     #[case] is_asked: bool,
 ) {
     let world = World::new();
-    world.sync_below(&[(2, 22)], &[page(&[])]).await;
+    world
+        .sync_below(&[(2, 22)], &[page(&[]), list(&[(2, 22), (4, 4)])])
+        .await;
     assert_eq!(world.info().listed_only_count, 1);
     world.executor.clear_sent();
     world.wait(waited);
@@ -561,11 +567,16 @@ async fn test_the_notes_of_a_cut_page_with_no_notes_are_asked_for_one_at_a_time(
     let result = world
         .sync_below(
             &[(2, 22), (1, 11)],
-            &[cut_page(&[]), page(&[]), page(&[note(1, 11)])],
+            &[
+                cut_page(&[]),
+                page(&[]),
+                page(&[note(1, 11)]),
+                list(&[(2, 22), (4, 4)]),
+            ],
         )
         .await;
     assert_eq!(
-        world.asked(),
+        world.asked()[..3],
         [downloaded(&[2, 1]), downloaded(&[2]), downloaded(&[1])]
     );
     assert_eq!(result.missing_count, 1);
@@ -621,7 +632,7 @@ async fn test_only_a_note_the_server_does_not_have_is_deleted() {
     let result = world
         .sync_below(&[], &[list(&[(2, 2)]), page(&[moved])])
         .await;
-    assert_eq!(world.asked(), [listed_by_id(&[2, 1]), downloaded(&[2])]);
+    assert_eq!(world.asked(), [listed_by_id(&[2, 1, 4]), downloaded(&[2])]);
     assert_eq!(result.deleted_count, 1);
     assert_eq!(world.shown(), [4, 3, 2]);
 }
@@ -675,11 +686,19 @@ async fn test_a_note_that_did_not_come_does_not_say_how_far_a_list_goes() {
                 list(&[(5, 5), (4, 4), (1, 1), (3, 33)]),
                 page(&[note(5, 5), note(4, 4)]),
                 page(&[note(1, 1)]),
-                list(&[]),
+                list(&[(5, 5)]),
+                list(&[(3, 33), (5, 5)]),
             ],
         )
         .await;
-    assert_eq!(world.asked(), [downloaded(&[1, 3]), listed_by_id(&[2])]);
+    assert_eq!(
+        world.asked(),
+        [
+            downloaded(&[1, 3]),
+            listed_by_id(&[2, 5]),
+            listed_by_id(&[3, 5])
+        ]
+    );
     assert_eq!(result.deleted_count, 1);
     assert_eq!(world.shown(), [5, 4, 3, 1]);
 }
@@ -702,29 +721,75 @@ async fn test_an_unread_note_that_was_read_leaves_the_unread_tab_and_stays_store
     assert_eq!(world.shown(), [4, 3, 2, 1]);
 }
 
-/// If an entry of the answer can't be parsed, it may be any of the notes, so none is deleted.
+/// When a query fails on the server, its answer has no notes. An entry that can't be parsed may be any
+/// note. Neither says that note 1 is gone.
+#[rstest]
+#[case::no_notes(json!([]))]
+#[case::an_entry_that_cannot_be_parsed(json!([{ "id": id(4).0, "note_hash": 4 }, { "id": "unclear" }]))]
 #[tokio::test]
-async fn test_nothing_is_deleted_when_the_answer_cannot_be_parsed() {
+async fn test_an_unclear_answer_deletes_nothing(#[case] notes: Value) {
     let world = World::synced().await;
-    let mut unclear = list(&[]);
-    unclear["notes"] = json!([{ "id": "unclear" }]);
+    let unclear = json!({ "last_seen_time": T, "notes": notes });
+    let result = world.sync_below(&[(2, 2)], &[unclear]).await;
+    assert_eq!((result.missing_count, result.deleted_count), (1, 0));
+    assert_eq!(world.shown(), [4, 3, 2, 1]);
+}
+
+/// Every query fails: the list, the newest notes, and what's asked by ID.
+#[tokio::test]
+async fn test_a_server_whose_queries_fail_deletes_nothing() {
+    let world = World::synced().await;
     let result = world
-        .sync_below(&[(2, 2)], &[unclear, page(&[note(1, 1)])])
+        .sync(NotificationTab::All, &[list(&[]), page(&[]), list(&[])])
         .await;
     assert_eq!(result.deleted_count, 0);
     assert_eq!(world.shown(), [4, 3, 2, 1]);
+}
+
+/// The server deletes some notes when it builds them, such as one about a comment in the trash.
+#[tokio::test]
+async fn test_a_note_the_server_deletes_while_building_it_goes_in_the_same_sync() {
+    let world = World::synced().await;
+    let result = world
+        .sync_below(&[(2, 22), (1, 1)], &[page(&[]), list(&[(4, 4)])])
+        .await;
+    assert_eq!((result.missing_count, result.deleted_count), (0, 1));
+    assert_eq!(world.shown(), [4, 3, 1]);
+}
+
+/// Notes 2 and 1 got likes, and their stored times are still in the right order. Note 1 is downloaded
+/// to see how far back the list goes, and its new time shows that note 2's is out of date.
+#[tokio::test]
+async fn test_the_oldest_notes_new_time_can_show_that_another_is_out_of_date() {
+    let world = World::synced().await;
+    let moved = |n: u64, to| note_with(n, n, "timestamp", json!(rfc3339(T + to)));
+    world
+        .sync(
+            NotificationTab::All,
+            &[
+                list(&[(9, 9), (8, 8), (2, 2), (1, 1)]),
+                page(&[note(9, 9), note(8, 8)]),
+                page(&[moved(1, 6)]),
+                page(&[moved(2, 7)]),
+            ],
+        )
+        .await;
+    assert_eq!(world.asked(), [downloaded(&[1]), downloaded(&[2])]);
+    assert_eq!(world.shown(), [9, 8, 2, 1, 4, 3]);
 }
 
 /// A listed-only note that's deleted on the server is never listed again.
 #[tokio::test]
 async fn test_a_listed_only_note_that_is_gone_is_forgotten_after_a_day() {
     let world = World::new();
-    world.sync_below(&[(2, 2)], &[page(&[])]).await;
+    world
+        .sync_below(&[(2, 2)], &[page(&[]), list(&[(2, 2), (4, 4)])])
+        .await;
     world.wait(DAY - 1);
     world.sync_below(&[], &[]).await;
     assert_eq!(world.info().listed_only_count, 1);
     world.wait(1);
-    let result = world.sync_below(&[], &[list(&[])]).await;
+    let result = world.sync_below(&[], &[list(&[(4, 4)])]).await;
     assert_eq!(result.deleted_count, 1);
     assert_eq!(world.info().listed_only_count, 0);
 }
@@ -733,8 +798,9 @@ async fn test_a_listed_only_note_that_is_gone_is_forgotten_after_a_day() {
 
 #[rstest]
 #[case::it_came(&[page(&[note_with(1, 1, "title", json!("Second"))])], NotificationRefreshResult::Stored, Some("Second"))]
-#[case::it_is_gone(&[page(&[]), list(&[])], NotificationRefreshResult::Deleted, None)]
-#[case::it_did_not_come(&[page(&[]), list(&[(1, 1)])], NotificationRefreshResult::Unavailable, Some("First"))]
+#[case::it_is_gone(&[page(&[]), list(&[(4, 4)])], NotificationRefreshResult::Deleted, None)]
+#[case::the_answer_is_unclear(&[page(&[]), list(&[])], NotificationRefreshResult::Unavailable, Some("First"))]
+#[case::it_did_not_come(&[page(&[]), list(&[(1, 1), (4, 4)])], NotificationRefreshResult::Unavailable, Some("First"))]
 #[tokio::test]
 async fn test_refreshing_a_note(
     #[case] answers: &[Value],
@@ -748,6 +814,21 @@ async fn test_refreshing_a_note(
     let notes = world.notes(NotificationTab::All);
     let note = notes.iter().find(|note| note.id == id(1));
     assert_eq!(note.and_then(|note| note.title.as_deref()), title);
+}
+
+#[tokio::test]
+async fn test_refreshing_a_note_that_did_not_come_for_a_day_stops_keeping_it() {
+    let world = World::synced().await;
+    for is_shown in [true, false] {
+        world.answer(&[page(&[]), list(&[(1, 1), (4, 4)])]);
+        let result = world.service.refresh_note(id(1)).await;
+        assert_eq!(
+            result.expect("the refresh succeeds"),
+            NotificationRefreshResult::Unavailable
+        );
+        assert_eq!(world.shown().contains(&1), is_shown);
+        world.wait(DAY);
+    }
 }
 
 #[tokio::test]
@@ -812,6 +893,29 @@ async fn test_a_sync_stores_nothing_after_the_user_signed_out() {
             .expect("the notes are counted")
     });
     assert_eq!(stored, 0);
+}
+
+/// The newest notes are stored by the time the download of note 2 fails.
+#[tokio::test]
+async fn test_a_sync_that_fails_halfway_keeps_what_it_stored() {
+    let world = World::synced().await;
+    world.wait(60);
+    let listed = [(4, 4), (3, 3), (2, 22), (1, 1)];
+    let newest = [note(4, 4), note_with(3, 3, "read", json!(1))];
+    world.answer(&[list(&listed), page(&newest)]);
+    world.executor.push(Step::TimedOut);
+    let result = world.service.sync(NotificationTab::All).await;
+    assert!(matches!(result, Err(NotificationServiceError::Api(_))));
+    assert!(world.notes(NotificationTab::All)[1].read);
+    assert_eq!(world.info().last_synced_at, date(T + 1_000));
+
+    world
+        .sync(
+            NotificationTab::All,
+            &[list(&listed), page(&newest), page(&[note(2, 22)])],
+        )
+        .await;
+    assert_eq!(world.info().last_synced_at, date(T + 1_060));
 }
 
 #[tokio::test]

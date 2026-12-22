@@ -10,6 +10,9 @@
 //!   time.
 //! - A request in a new language gives new hashes to the notes it matches.
 //! - A page leaves out a note that doesn't come, and doesn't say so. A page can also be cut short.
+//! - Building a note that's no longer valid deletes it.
+//! - A tab's list can have notes of other types.
+//! - When a query fails, the answer has no notes.
 
 use super::*;
 use crate::testing::scripted::delegate;
@@ -33,7 +36,14 @@ const TABS: [NotificationTab; 5] = [
     NotificationTab::Likes,
 ];
 
-const TYPES: [&str; 5] = ["like", "comment_like", "comment", "follow", "a_later_type"];
+const TYPES: [&str; 6] = [
+    "like",
+    "comment_like",
+    "comment",
+    "follow",
+    "a_later_type",
+    "milestone",
+];
 
 /// What the server looks for in a note's name to find a type's notes. The names have the type's own at
 /// the start, so `like` finds `comment-like` notes too.
@@ -41,8 +51,19 @@ fn name(note_type: &str) -> &str {
     match note_type {
         "comment_like" => "comment-like",
         "comment" => "mod-comment",
+        // Not a like, but its name has one in it.
+        "milestone" => "most-likes",
         other => other,
     }
+}
+
+/// Whether the server lists a note when it's asked for these types.
+fn is_listed(note: &Note, types: &[&str], is_unread_only: bool) -> bool {
+    (types.is_empty()
+        || types
+            .iter()
+            .any(|asked| name(note.note_type).contains(name(asked))))
+        && (!is_unread_only || note.is_unread)
 }
 
 /// Numbers that look random and are the same on every run.
@@ -73,6 +94,19 @@ struct Note {
     hash: Option<u64>,
     /// Whether the note comes when it's asked for.
     is_available: bool,
+    /// Whether building the note deletes it, such as when its comment is in the trash.
+    is_invalid: bool,
+}
+
+impl Note {
+    fn comes(&self) -> bool {
+        self.is_available && !self.is_invalid
+    }
+
+    fn is_shown_in(&self, tab: NotificationTab) -> bool {
+        let types = tab.types();
+        types.is_empty() || types.contains(&self.note_type.into())
+    }
 }
 
 #[derive(Debug)]
@@ -87,6 +121,8 @@ struct Server {
     cuts_pages: bool,
     /// Whether things happen between a sync's requests too.
     changes_between_requests: bool,
+    /// Whether some queries fail.
+    queries_fail: bool,
 }
 
 impl Server {
@@ -106,20 +142,21 @@ impl Server {
     }
 
     fn answer(&mut self, query: &HashMap<String, String>) -> Value {
+        if self.queries_fail && self.random.one_in(2) {
+            return json!({ "last_seen_time": START, "notes": [] });
+        }
         let ids: Option<Vec<u64>> = query.get("ids").map(|ids| {
             ids.split(',')
                 .map(|id| id.parse().expect("an ID"))
                 .collect()
         });
-        let types: Option<Vec<&str>> = query.get("type").map(|types| types.split(',').collect());
+        let types: Vec<&str> = query
+            .get("type")
+            .map_or(Vec::new(), |types| types.split(',').collect());
+        let is_unread_only = query.contains_key("unread");
         let rows = self.rows(|note| {
             ids.as_ref().is_none_or(|ids| ids.contains(&note.id))
-                && (!query.contains_key("unread") || note.is_unread)
-                && types.as_ref().is_none_or(|types| {
-                    types
-                        .iter()
-                        .any(|asked| name(note.note_type).contains(name(asked)))
-                })
+                && is_listed(note, &types, is_unread_only)
         });
         let language = query["locale"].clone();
         if self.last_language != language {
@@ -142,6 +179,7 @@ impl Server {
                 .collect()
         } else {
             let mut built = Vec::new();
+            let mut deleted = Vec::new();
             for (index, row) in rows.into_iter().enumerate() {
                 if built.len() == number {
                     break;
@@ -150,10 +188,13 @@ impl Server {
                     page["incomplete"] = json!(true);
                     break;
                 }
-                if self.notes[row].is_available {
+                if self.notes[row].is_invalid {
+                    deleted.push(self.notes[row].id);
+                } else if self.notes[row].is_available {
                     built.push(self.build(row, &language));
                 }
             }
+            self.notes.retain(|note| !deleted.contains(&note.id));
             built.into()
         };
         page
@@ -199,6 +240,7 @@ impl Server {
                 events: 1,
                 hash: None,
                 is_available,
+                is_invalid: false,
             });
             return;
         }
@@ -220,6 +262,7 @@ impl Server {
             }
             14 => note.is_available = !note.is_available,
             15 => note.is_unread = true,
+            16 => note.is_invalid = true,
             _ => note.is_unread = false,
         }
     }
@@ -295,6 +338,7 @@ impl World {
             random: Random(seed),
             cuts_pages: true,
             changes_between_requests: false,
+            queries_fail: false,
         })));
         let now = Arc::new(AtomicI64::new(START));
         let clock = now.clone();
@@ -328,39 +372,91 @@ impl World {
         self.service.sync(tab).await.expect("the sync succeeds");
     }
 
-    /// The server's notes that `tab` shows, newest first.
+    /// The notes that the server lists for `tab`, newest first.
     fn on_server(&self, tab: NotificationTab) -> Vec<Note> {
         let types = tab.types();
+        let types: Vec<&str> = types.iter().map(|note_type| note_type.as_str()).collect();
         self.with_server(|server| {
-            let rows = server.rows(|note| {
-                (types.is_empty() || types.contains(&note.note_type.into()))
-                    && (!tab.unread_only() || note.is_unread)
-            });
+            let rows = server.rows(|note| is_listed(note, &types, tab.unread_only()));
             rows.into_iter()
                 .map(|row| server.notes[row].clone())
                 .collect()
         })
     }
 
-    /// What's wrong with what `tab` shows right after a sync of it.
-    fn check(&self, tab: NotificationTab) -> Vec<String> {
+    /// The stored notes that came the last time they were asked for, with the hash of each.
+    fn stored_hashes(&self) -> HashMap<u64, u64> {
+        self.service.cache.execute(|connection| {
+            let account = self.service.account;
+            let ids: Vec<NotificationId> =
+                NotificationRepository::select(connection, account, &Default::default())
+                    .expect("the notes are read")
+                    .iter()
+                    .map(|note| note.note_id)
+                    .collect();
+            NotificationRepository::known_notes(connection, account, &ids)
+                .expect("the notes are read")
+                .into_iter()
+                .filter_map(|(id, known)| match known {
+                    DbKnownNote::Stored {
+                        hash,
+                        missing_since: None,
+                        ..
+                    } => Some((id.0, hash)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// The notes among `before` that aren't stored any more, though the server has them.
+    fn wrongly_deleted(&self, before: &HashMap<u64, u64>) -> Vec<String> {
+        let cached = self.service.cached_notes(NotificationTab::All);
+        let stored: HashSet<u64> = cached
+            .expect("the notes are read")
+            .iter()
+            .map(|note| note.id.0)
+            .collect();
+        self.with_server(|server| {
+            let notes = server.notes.iter();
+            notes
+                .filter(|note| before.contains_key(&note.id) && !stored.contains(&note.id))
+                .map(|note| format!("{} was deleted, and the server has it", note.id))
+                .collect()
+        })
+    }
+
+    /// What's wrong with what `tab` shows right after a sync of it. `listed_before` has the notes that the
+    /// server listed for the tab when the sync started. It can delete some while it builds them.
+    fn check(&self, tab: NotificationTab, listed_before: &[Note]) -> Vec<String> {
         let mut wrong = Vec::new();
         let cached = self.service.cached_notes(tab).expect("the notes are read");
         let stored: HashMap<u64, &WpComNotification> =
             cached.iter().map(|note| (note.id.0, note)).collect();
         let on_server = self.on_server(tab);
         let language = self.language.slug_str();
+        let still_listed = |count: u32| -> Vec<&Note> {
+            let ids: HashSet<u64> = listed_before
+                .iter()
+                .take(count as usize)
+                .map(|note| note.id)
+                .collect();
+            on_server
+                .iter()
+                .filter(|note| ids.contains(&note.id))
+                .collect()
+        };
 
         // When the page of the newest is cut, a sync makes up for it from the first 20 notes of the list.
         // Some of those may not come.
         let newest: Vec<&Note> = if self.with_server(|server| server.cuts_pages) {
-            let first = on_server.iter().take(NEWEST_SIZE as usize);
-            first.filter(|note| note.is_available).collect()
+            let first = still_listed(NEWEST_SIZE).into_iter();
+            first.filter(|note| note.comes()).collect()
         } else {
-            let available = on_server.iter().filter(|note| note.is_available);
-            available.take(NEWEST_SIZE as usize).collect()
+            let coming = on_server.iter().filter(|note| note.comes());
+            coming.take(NEWEST_SIZE as usize).collect()
         };
-        for note in newest {
+        for note in newest.into_iter().filter(|note| note.is_shown_in(tab)) {
             let expected = (title(note, language), !note.is_unread, note.time);
             let shown = stored.get(&note.id).map(|shown| {
                 let title = shown.title.clone().unwrap_or_default();
@@ -371,26 +467,40 @@ impl World {
             }
         }
 
-        let listed = &on_server[..on_server.len().min(LIST_SIZE as usize)];
-        for note in listed.iter().filter(|note| note.is_available) {
+        let listed = still_listed(LIST_SIZE);
+        let hashes = self.stored_hashes();
+        let mut newer = i64::MAX;
+        for note in listed
+            .iter()
+            .filter(|note| note.comes() && note.is_shown_in(tab))
+        {
             match stored.get(&note.id) {
                 None => wrong.push(format!("listed {} is missing", note.id)),
                 Some(shown) if !shown.title.as_ref().is_some_and(|t| t.ends_with(language)) => {
                     wrong.push(format!("listed {} is in another language", note.id));
                 }
-                Some(_) => {}
+                Some(shown) => {
+                    if hashes.get(&note.id).copied() != note.hash {
+                        wrong.push(format!("listed {} has an old hash", note.id));
+                    }
+                    let time = shown.timestamp.0.timestamp();
+                    if time > newer {
+                        wrong.push(format!("listed {} isn't in the server's order", note.id));
+                    }
+                    newer = time;
+                }
             }
         }
 
         // Every note the tab shows from the time the list covers exists, and belongs in the tab.
         let exists: HashSet<u64> = on_server.iter().map(|note| note.id).collect();
         let unavailable: HashSet<u64> = self.with_server(|server| {
-            let notes = server.notes.iter().filter(|note| !note.is_available);
+            let notes = server.notes.iter().filter(|note| !note.comes());
             notes.map(|note| note.id).collect()
         });
         // How far back a full list goes shows only in the time of its oldest note that comes.
-        let covered_after = if listed.len() == LIST_SIZE as usize {
-            let oldest = listed.iter().rfind(|note| note.is_available);
+        let covered_after = if listed_before.len() >= LIST_SIZE as usize {
+            let oldest = listed.iter().rfind(|note| note.comes());
             oldest.map_or(i64::MAX, |note| note.time)
         } else {
             -1
@@ -436,6 +546,16 @@ async fn test_the_cache_follows_a_server_that_random_things_happen_to() {
             // after the wait has it.
             world.with_server(|server| server.now += ASK_AGAIN_AFTER);
             if world.with_server(|server| server.random.one_in(3)) {
+                // Queries fail during this sync, which must not delete anything.
+                let before = world.stored_hashes();
+                world.with_server(|server| server.queries_fail = true);
+                world.sync(tab).await;
+                world.with_server(|server| {
+                    server.queries_fail = false;
+                    server.now += ASK_AGAIN_AFTER;
+                });
+                assert_eq!(world.wrongly_deleted(&before), Vec::<String>::new());
+            } else if world.with_server(|server| server.random.one_in(3)) {
                 // What this sync gets wrong, because of what happens while it runs, the next one fixes.
                 world.with_server(|server| server.changes_between_requests = true);
                 world.sync(tab).await;
@@ -444,8 +564,11 @@ async fn test_the_cache_follows_a_server_that_random_things_happen_to() {
                     server.now += ASK_AGAIN_AFTER;
                 });
             }
+            let before = world.stored_hashes();
+            let listed = world.on_server(tab);
             world.sync(tab).await;
-            let wrong = world.check(tab);
+            let mut wrong = world.check(tab, &listed);
+            wrong.extend(world.wrongly_deleted(&before));
             assert_eq!(
                 wrong,
                 Vec::<String>::new(),
@@ -467,11 +590,12 @@ async fn test_a_second_sync_has_nothing_left_to_do() {
         let world = World::new(seed * 104_729);
         world.with_server(|server| {
             server.cuts_pages = false;
-            for _ in 0..200 {
+            for _ in 0..600 {
                 server.change();
             }
             for note in &mut server.notes {
                 note.is_available = true;
+                note.is_invalid = false;
             }
         });
         world.sync(NotificationTab::All).await;
@@ -481,6 +605,7 @@ async fn test_a_second_sync_has_nothing_left_to_do() {
             }
             for note in &mut server.notes {
                 note.is_available = true;
+                note.is_invalid = false;
             }
         });
         world.sync(NotificationTab::All).await;

@@ -27,7 +27,9 @@
 //! its hash changes.
 //!
 //! **Notes that aren't listed.** A note can leave a list and still exist, because its time moved or it
-//! was read. So a sync asks the server which of them exist, and deletes only the others.
+//! was read. So a sync asks the server which of them exist, and deletes only the others. It asks the same
+//! about the notes that didn't come, because the server deletes some notes when it finds, while building
+//! them, that they're no longer valid, such as one about a comment that's in the trash.
 //!
 //! [`NotificationRepository`] says more about hashes, times and languages.
 
@@ -46,7 +48,7 @@ use wp_api::wp_com::notifications::{
     NotificationsQuery, NotificationsWithJsonResponse, UnparsableNotification, WpComNotification,
 };
 use wp_mobile_cache::repository::notifications::{
-    DbKnownNote, DbNotificationWindow, NotificationRepository,
+    DbKnownNote, DbNotificationFilter, DbNotificationWindow, NotificationRepository,
 };
 use wp_mobile_cache::repository::wordpress_com_accounts::WordPressComAccountRepository;
 use wp_mobile_cache::repository::{InTransaction, QueryExecutor};
@@ -259,7 +261,8 @@ impl NotificationService {
     ///
     /// The newest 20 are then as the server has them. The next 80 are there, but a change to one can
     /// show later: `Documentation/notification-sync.md` says when. Notes older than those stay as they
-    /// were.
+    /// were, and when more than 100 notes arrived since the tab's last sync, the ones in between aren't
+    /// in the cache.
     ///
     /// If it fails, what it had stored by then stays, and the next sync does the rest.
     pub async fn sync(
@@ -278,16 +281,17 @@ impl NotificationService {
     ) -> Result<NotificationRefreshResult, NotificationServiceError> {
         let _lane = self.lane.lock().await;
         let language = self.language();
-        let result = self.download(&[note_id], &HashMap::new(), language).await?;
-        if result.downloaded_count > 0 {
-            return Ok(NotificationRefreshResult::Stored);
-        }
-        let listed = self.list(ids_query(&[note_id], language)).await?;
-        if listed.notes.is_empty() && listed.unparsable_notes.is_empty() {
-            self.delete(&[note_id])?;
-            return Ok(NotificationRefreshResult::Deleted);
-        }
-        Ok(NotificationRefreshResult::Unavailable)
+        let mut progress = Progress::default();
+        self.download(&[note_id], &HashMap::new(), language, &mut progress)
+            .await?;
+        self.delete_gone(language, &mut progress).await?;
+        Ok(if progress.downloaded_count > 0 {
+            NotificationRefreshResult::Stored
+        } else if progress.deleted_count > 0 {
+            NotificationRefreshResult::Deleted
+        } else {
+            NotificationRefreshResult::Unavailable
+        })
     }
 
     /// Deletes a note from the cache, for an app that heard it was deleted on the server, such as from
@@ -358,7 +362,8 @@ impl NotificationService {
         .await?;
 
         let hashes = hashes_of(&list);
-        let mut result = self.store(&newest, &hashes, language)?;
+        let mut progress = Progress::default();
+        self.store(&newest, &hashes, language, &mut progress)?;
         let on_page = ids_on(&newest);
         let listed: Vec<NotificationId> = list.notes.iter().map(|note| note.id).collect();
 
@@ -375,18 +380,8 @@ impl NotificationService {
                 .copied()
                 .collect::<Vec<_>>(),
         );
-        result += self.download(&wanted, &hashes, language).await?;
-        let mut fresh: HashSet<NotificationId> = on_page.iter().chain(&wanted).copied().collect();
-        // A downloaded note's time can show that another note's is out of date. This ends, because every
-        // round adds to `fresh`.
-        loop {
-            let misplaced = self.misplaced(&listed, &fresh)?;
-            if misplaced.is_empty() {
-                break;
-            }
-            result += self.download(&misplaced, &hashes, language).await?;
-            fresh.extend(misplaced);
-        }
+        self.download(&wanted, &hashes, language, &mut progress)
+            .await?;
         self.unparsable
             .lock()
             .expect("unparsable lock poisoned")
@@ -394,21 +389,37 @@ impl NotificationService {
 
         let present: HashSet<NotificationId> = listed.iter().chain(&on_page).copied().collect();
         let is_full = list.notes.len() + list.unparsable_notes.len() >= self.list_size as usize;
-        let mut unlisted = self.unlisted(tab, &listed, is_full, &present)?;
-        // The time of the list's oldest note says how far back the list goes. If it's out of date, notes
-        // the list doesn't reach look like they're missing from it.
-        while is_full
-            && !unlisted.is_empty()
-            && let Some(oldest) = self.oldest_that_came(&listed)?
-            && fresh.insert(oldest)
-        {
-            result += self.download(&[oldest], &hashes, language).await?;
-            unlisted = self.unlisted(tab, &listed, is_full, &present)?;
-        }
+        let mut fresh: HashSet<NotificationId> = on_page.iter().chain(&wanted).copied().collect();
+        // A downloaded note's time can show that another note's is out of date. This ends, because every
+        // round but the last adds a listed note to `fresh`.
+        let mut unlisted = loop {
+            let misplaced = self.misplaced(&listed, &fresh)?;
+            if !misplaced.is_empty() {
+                self.download(&misplaced, &hashes, language, &mut progress)
+                    .await?;
+                fresh.extend(misplaced);
+                continue;
+            }
+            let unlisted = self.unlisted(tab, &listed, is_full, &present)?;
+            // The time of the list's oldest note says how far back the list goes. If it's out of date,
+            // notes the list doesn't reach look like they're missing from it.
+            if is_full
+                && !unlisted.is_empty()
+                && let Some(oldest) = self.oldest_that_came(&listed)?
+                && fresh.insert(oldest)
+            {
+                self.download(&[oldest], &hashes, language, &mut progress)
+                    .await?;
+                continue;
+            }
+            break unlisted;
+        };
         if tab == NotificationTab::All {
             unlisted.extend(self.listed_only_to_check(&present)?);
         }
-        result += self.check_with_server(&unlisted, language).await?;
+        self.check_with_server(&unlisted, language, &mut progress)
+            .await?;
+        self.delete_gone(language, &mut progress).await?;
 
         let now = self.now();
         self.cache.write(|transaction| {
@@ -419,7 +430,11 @@ impl NotificationService {
             state.last_seen_time = Some(newest.last_seen_time.0.timestamp());
             NotificationRepository::set_sync_state(transaction, self.account, &state)
         })?;
-        Ok(result)
+        Ok(NotificationSyncResult {
+            downloaded_count: progress.downloaded_count,
+            missing_count: progress.missing_count,
+            deleted_count: progress.deleted_count,
+        })
     }
 
     /// The listed notes to download, after the notes of `newest` are stored.
@@ -595,21 +610,69 @@ impl NotificationService {
         &self,
         ids: &[NotificationId],
         language: WPComLanguage,
-    ) -> Result<NotificationSyncResult, NotificationServiceError> {
-        let mut result = NotificationSyncResult::default();
-        for ids in ids.chunks(MAX_LIST_SIZE) {
-            let list = self.list(ids_query(ids, language)).await?;
-            let hashes = hashes_of(&list);
-            // An entry that couldn't be parsed may be any of them, so then nothing is known to be gone.
-            let is_readable = list.unparsable_notes.is_empty();
-            let (existing, gone): (Vec<_>, Vec<_>) = ids
-                .iter()
-                .copied()
-                .partition(|id| hashes.contains_key(id) || !is_readable);
-            result.deleted_count += self.delete(&gone)?;
-            result += self.download(&existing, &hashes, language).await?;
+        progress: &mut Progress,
+    ) -> Result<(), NotificationServiceError> {
+        for ids in ids.chunks(MAX_LIST_SIZE - 1) {
+            let Some(hashes) = self.existing(ids, language).await? else {
+                self.record_all_missing(ids, &HashMap::new())?;
+                progress.missing_count += ids.len() as u64;
+                continue;
+            };
+            let (existing, gone): (Vec<_>, Vec<_>) =
+                ids.iter().partition(|id| hashes.contains_key(id));
+            progress.deleted_count += self.delete(&gone)?;
+            self.download(&existing, &hashes, language, progress)
+                .await?;
         }
-        Ok(result)
+        Ok(())
+    }
+
+    /// Deletes the notes that didn't come because the server doesn't have them.
+    async fn delete_gone(
+        &self,
+        language: WPComLanguage,
+        progress: &mut Progress,
+    ) -> Result<(), NotificationServiceError> {
+        let did_not_come = std::mem::take(&mut progress.did_not_come);
+        for ids in did_not_come.chunks(MAX_LIST_SIZE - 1) {
+            let Some(hashes) = self.existing(ids, language).await? else {
+                continue;
+            };
+            let gone: Vec<NotificationId> = ids
+                .iter()
+                .filter(|id| !hashes.contains_key(id))
+                .copied()
+                .collect();
+            progress.deleted_count += self.delete(&gone)?;
+            progress.missing_count -= gone.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// The hashes of the notes among `ids` that the server has. `None` when its answer doesn't say.
+    ///
+    /// When a query fails on the server, the API answers as if it found no notes. So this also asks for a
+    /// note that the server should have, and an answer with no notes says nothing.
+    async fn existing(
+        &self,
+        ids: &[NotificationId],
+        language: WPComLanguage,
+    ) -> Result<Option<HashMap<NotificationId, u64>>, NotificationServiceError> {
+        let asked: HashSet<NotificationId> = ids.iter().copied().collect();
+        let others = self.cache.execute(|connection| {
+            NotificationRepository::unlisted(
+                connection,
+                self.account,
+                DbNotificationWindow::default(),
+                &DbNotificationFilter::default(),
+                &asked,
+            )
+        })?;
+        let ids: Vec<NotificationId> = ids.iter().chain(others.first()).copied().collect();
+        let list = self.list(ids_query(&ids, language)).await?;
+        // An entry that couldn't be parsed may be any of the notes.
+        let says = !list.notes.is_empty() && list.unparsable_notes.is_empty();
+        Ok(says.then(|| hashes_of(&list)))
     }
 
     /// Downloads `ids` and stores the notes that come. `hashes` has the hashes they were listed with.
@@ -618,8 +681,8 @@ impl NotificationService {
         ids: &[NotificationId],
         hashes: &HashMap<NotificationId, u64>,
         language: WPComLanguage,
-    ) -> Result<NotificationSyncResult, NotificationServiceError> {
-        let mut result = NotificationSyncResult::default();
+        progress: &mut Progress,
+    ) -> Result<(), NotificationServiceError> {
         let mut waiting: Vec<Vec<NotificationId>> = ids
             .chunks(DOWNLOAD_AT_A_TIME)
             .rev()
@@ -627,7 +690,7 @@ impl NotificationService {
             .collect();
         while let Some(asked) = waiting.pop() {
             let page = self.fetch(ids_query(&asked, language)).await?;
-            result += self.store(&page, hashes, language)?;
+            self.store(&page, hashes, language, progress)?;
             let on_page = ids_on(&page);
             let rest: Vec<NotificationId> = asked
                 .iter()
@@ -644,15 +707,11 @@ impl NotificationService {
                 }
                 continue;
             }
-            let now = self.now();
-            self.cache.write(|transaction| {
-                rest.iter().try_for_each(|id| {
-                    self.record_missing(transaction, *id, hashes.get(id).copied(), None, now)
-                })
-            })?;
-            result.missing_count += rest.len() as u64;
+            self.record_all_missing(&rest, hashes)?;
+            progress.missing_count += rest.len() as u64;
+            progress.did_not_come.extend(rest);
         }
-        Ok(result)
+        Ok(())
     }
 
     /// Stores what came on a page.
@@ -661,7 +720,8 @@ impl NotificationService {
         page: &NotificationsWithJsonResponse,
         hashes: &HashMap<NotificationId, u64>,
         language: WPComLanguage,
-    ) -> Result<NotificationSyncResult, SqliteDbError> {
+        progress: &mut Progress,
+    ) -> Result<(), SqliteDbError> {
         let now = self.now();
         let unparsable: Vec<(NotificationId, &UnparsableNotification)> = page
             .unparsable_notes
@@ -678,10 +738,22 @@ impl NotificationService {
             }
             Ok(())
         })?;
-        Ok(NotificationSyncResult {
-            downloaded_count: page.notes.len() as u64,
-            missing_count: unparsable.len() as u64,
-            deleted_count: 0,
+        progress.downloaded_count += page.notes.len() as u64;
+        progress.missing_count += unparsable.len() as u64;
+        Ok(())
+    }
+
+    /// Records that none of `ids` came.
+    fn record_all_missing(
+        &self,
+        ids: &[NotificationId],
+        hashes: &HashMap<NotificationId, u64>,
+    ) -> Result<(), SqliteDbError> {
+        let now = self.now();
+        self.cache.write(|transaction| {
+            ids.iter().try_for_each(|id| {
+                self.record_missing(transaction, *id, hashes.get(id).copied(), None, now)
+            })
         })
     }
 
@@ -741,12 +813,14 @@ impl NotificationService {
     }
 }
 
-impl std::ops::AddAssign for NotificationSyncResult {
-    fn add_assign(&mut self, other: Self) {
-        self.downloaded_count += other.downloaded_count;
-        self.missing_count += other.missing_count;
-        self.deleted_count += other.deleted_count;
-    }
+/// What a call has done so far.
+#[derive(Default)]
+struct Progress {
+    downloaded_count: u64,
+    missing_count: u64,
+    deleted_count: u64,
+    /// The notes that didn't come, until [`NotificationService::delete_gone`] asks whether they exist.
+    did_not_come: Vec<NotificationId>,
 }
 
 /// Whether to ask again for a listed-only note that was last asked for `waited` seconds ago, though its

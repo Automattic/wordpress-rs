@@ -30,11 +30,15 @@ In Kotlin it's `client.makeNotificationService(cache, userId, language)`, and in
 |---|---|
 | The newest 20 | As the server has them, except notes that don't come (see below). |
 | The next 80 | All there, with the same exception. A note that was read or got a like can show that later. |
-| Older ones | As they were. |
+| Older ones | As they were. Some can be absent: see below. |
+
+A sync looks at the newest 100 only. When more than 100 notes arrived since the tab's last sync, the ones between those 100 and the notes stored before aren't in the cache, and `cached_notes` doesn't show that they're absent. Syncing another tab can leave the All tab with holes too, because it shows the older notes that the other tab stored, without the ones between them.
+
+The newest 20 are the ones the server lists for the tab. For Likes and Subscribers, that can include a few notes of other types, which the tab doesn't show.
 
 Every sync downloads the newest 20 again, because the server doesn't always say that a note changed. It keeps a hash for each note, and a new like, or marking the note read, doesn't change the hash until the server builds the note again. For the next 80, the service downloads the notes whose hash changed, and the ones that the list itself shows are out of date, such as a note that isn't where its time puts it.
 
-So a sync sends at least two requests, at the same time, and one of them brings up to 20 whole notes. Keep that in mind before calling it on a short timer.
+So a sync sends at least two requests, at the same time, and one of them brings up to 20 whole notes. It sends more when there are other notes to download or to ask about. Keep that in mind before calling it on a short timer.
 
 ## Notes that don't come
 
@@ -42,4 +46,4 @@ The API leaves out a note that it fails to build, and doesn't say so. It does th
 
 - **A stored note that stops coming** stays for a day, and every sync that lists it asks for it again. So a passing failure on the server doesn't take a note out of the list. A note that the user can't see any more stays for that day too.
 - **A note that was never stored** isn't shown. The service asks for it again after a day, or sooner when its hash changes.
-- **A note deleted on the server** goes at the next sync whose list should have had it. The service asks the server whether the note exists before it deletes it.
+- **A note deleted on the server** goes at the next sync whose list should have had it. The service asks the server whether the note exists before it deletes it. If the answer has no notes at all, it may be because of a failure on the server, so the note stays, as one that doesn't come does.
