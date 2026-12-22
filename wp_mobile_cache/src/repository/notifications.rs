@@ -66,7 +66,8 @@ pub enum DbKnownNote {
         /// The language it was requested in. `None` when this version of the library doesn't have
         /// that language, so it isn't the one the app uses now.
         language: Option<WPComLanguage>,
-        /// When it first didn't come when it was asked for again. `None` when it came the last time.
+        /// The first time that asking for it again didn't bring it, or it couldn't be parsed. `None`
+        /// when it came the last time.
         missing_since: Option<i64>,
     },
     /// The note is listed-only.
