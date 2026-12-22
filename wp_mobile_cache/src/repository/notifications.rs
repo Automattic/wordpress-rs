@@ -4,8 +4,10 @@
 //! The server keeps a hash for each note, which changes when the note does. A sync lists the notes'
 //! IDs and hashes, then downloads the notes whose hash isn't the stored one.
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
-//! Those are kept as listed only, with the hash they were listed with, so that a sync doesn't ask for
-//! them again until their hash changes.
+//! Those are kept as listed only, with the hash they were listed with and the time they were asked
+//! for, so that a sync doesn't ask for them every time. A changed hash is a reason to ask again. So
+//! is enough time: the server leaves out a note it fails to build, and can keep listing it with the
+//! same hash.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
@@ -13,7 +15,7 @@ use crate::{
     RowId, SqliteDbError,
     repository::{InTransaction, QueryExecutor},
 };
-use rusqlite::{OptionalExtension, params, params_from_iter, types::FromSql, types::Value};
+use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Value};
 use std::collections::{HashMap, HashSet};
 use wp_api::wp_com::notifications::{
     NotificationId, NotificationTab, NotificationType, NotificationWithJson,
@@ -35,9 +37,13 @@ pub struct DbNotification {
 pub enum DbKnownHash {
     /// The note is stored, and came with this hash.
     Stored(u64),
-    /// The note is listed only, and was listed with this hash. `None` when it was asked for without
-    /// listing it first.
-    ListedOnly(Option<u64>),
+    /// The note is listed only.
+    ListedOnly {
+        /// The hash it was listed with. `None` when it was asked for without listing it first.
+        hash: Option<u64>,
+        /// When it was last asked for.
+        asked_at: i64,
+    },
 }
 
 /// Which stored notes to pick. The default picks every note.
@@ -178,22 +184,30 @@ impl NotificationRepository {
     }
 
     /// Records a note as listed only: the server listed it with `hash`, and it didn't come when it
-    /// was asked for, or came and couldn't be parsed (`parse_error`). Deletes the stored note, if
-    /// there is one.
+    /// was asked for at `asked_at`, or came and couldn't be parsed (`parse_error`). Deletes the
+    /// stored note, if there is one.
     pub fn record_listed_only(
         transaction: &impl InTransaction,
         account: RowId,
         note_id: NotificationId,
         hash: Option<u64>,
         parse_error: Option<&str>,
+        asked_at: i64,
     ) -> Result<(), SqliteDbError> {
         transaction.execute(
-            "INSERT INTO notification_listed_only (account_id, note_id, note_hash, parse_error)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO notification_listed_only (account_id, note_id, note_hash, parse_error, asked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(account_id, note_id) DO UPDATE SET
                note_hash = excluded.note_hash,
-               parse_error = excluded.parse_error",
-            params![account, note_id.0, hash.map(hash_to_db), parse_error],
+               parse_error = excluded.parse_error,
+               asked_at = excluded.asked_at",
+            params![
+                account,
+                note_id.0,
+                hash.map(hash_to_db),
+                parse_error,
+                asked_at
+            ],
         )?;
         Self::delete_from(transaction, "notifications", account, note_id)?;
         Ok(())
@@ -206,22 +220,26 @@ impl NotificationRepository {
         account: RowId,
         ids: &[NotificationId],
     ) -> Result<HashMap<NotificationId, DbKnownHash>, SqliteDbError> {
-        let stored: HashMap<_, i64> =
-            Self::select_by_ids(executor, account, ids, "notifications", "note_hash")?;
-        let listed_only: HashMap<_, Option<i64>> = Self::select_by_ids(
+        let stored = Self::select_by_ids(
             executor,
             account,
             ids,
-            "notification_listed_only",
-            "note_hash",
+            "SELECT note_id, note_hash FROM notifications",
+            |row| Ok(DbKnownHash::Stored(hash_from_db(row.get(1)?))),
         )?;
-        let stored = stored
-            .into_iter()
-            .map(|(id, hash)| (id, DbKnownHash::Stored(hash_from_db(hash))));
-        let listed_only = listed_only
-            .into_iter()
-            .map(|(id, hash)| (id, DbKnownHash::ListedOnly(hash.map(hash_from_db))));
-        Ok(stored.chain(listed_only).collect())
+        let listed_only = Self::select_by_ids(
+            executor,
+            account,
+            ids,
+            "SELECT note_id, note_hash, asked_at FROM notification_listed_only",
+            |row| {
+                Ok(DbKnownHash::ListedOnly {
+                    hash: row.get::<_, Option<i64>>(1)?.map(hash_from_db),
+                    asked_at: row.get(2)?,
+                })
+            },
+        )?;
+        Ok(stored.into_iter().chain(listed_only).collect())
     }
 
     /// The time of each of `ids` that's stored.
@@ -230,7 +248,8 @@ impl NotificationRepository {
         account: RowId,
         ids: &[NotificationId],
     ) -> Result<HashMap<NotificationId, i64>, SqliteDbError> {
-        Self::select_by_ids(executor, account, ids, "notifications", "timestamp")
+        let select = "SELECT note_id, timestamp FROM notifications";
+        Self::select_by_ids(executor, account, ids, select, |row| row.get(1))
     }
 
     /// Whether the user has read each of `ids` that's stored.
@@ -239,25 +258,28 @@ impl NotificationRepository {
         account: RowId,
         ids: &[NotificationId],
     ) -> Result<HashMap<NotificationId, bool>, SqliteDbError> {
-        Self::select_by_ids(executor, account, ids, "notifications", "is_read")
+        let select = "SELECT note_id, is_read FROM notifications";
+        Self::select_by_ids(executor, account, ids, select, |row| row.get(1))
     }
 
-    fn select_by_ids<T: FromSql>(
+    /// Runs `select`, whose first column is the note's ID, for the account's rows of `ids`. `read`
+    /// reads what's wanted from each row.
+    fn select_by_ids<T>(
         executor: &impl QueryExecutor,
         account: RowId,
         ids: &[NotificationId],
-        table: &str,
-        column: &str,
+        select: &str,
+        read: impl Fn(&Row) -> rusqlite::Result<T>,
     ) -> Result<HashMap<NotificationId, T>, SqliteDbError> {
         let mut found = HashMap::new();
         for chunk in ids.chunks(IDS_PER_STATEMENT) {
             let mut statement = executor.prepare(&format!(
-                "SELECT note_id, {column} FROM {table} WHERE account_id = ? AND note_id IN ({})",
+                "{select} WHERE account_id = ? AND note_id IN ({})",
                 placeholders(chunk.len())
             ))?;
             let values = std::iter::once(account.0 as u64).chain(chunk.iter().map(|id| id.0));
             let rows = statement.query_map(params_from_iter(values), |row| {
-                Ok((NotificationId(row.get(0)?), row.get(1)?))
+                Ok((NotificationId(row.get(0)?), read(row)?))
             })?;
             for row in rows {
                 let (id, value) = row?;
@@ -526,6 +548,9 @@ mod tests {
     use rusqlite::{Connection, Transaction};
     use wp_api::wp_com::me::WpComUserId;
 
+    /// When [`list_only`] says a note was asked for.
+    const ASKED_AT: i64 = 1_700_000_000;
+
     fn conn() -> Connection {
         let conn = Connection::open_in_memory().expect("an in-memory database opens");
         MigrationManager::new(&conn)
@@ -605,8 +630,22 @@ mod tests {
         error: Option<&str>,
     ) {
         commit(conn, |transaction| {
-            NotificationRepository::record_listed_only(transaction, account, id(n), hash, error)
+            NotificationRepository::record_listed_only(
+                transaction,
+                account,
+                id(n),
+                hash,
+                error,
+                ASKED_AT,
+            )
         });
+    }
+
+    fn listed_only(hash: Option<u64>) -> Option<DbKnownHash> {
+        Some(DbKnownHash::ListedOnly {
+            hash,
+            asked_at: ASKED_AT,
+        })
     }
 
     fn unread() -> DbNotificationFilter {
@@ -749,10 +788,7 @@ mod tests {
         assert_eq!(known_hash(&conn, account, 1), None);
 
         list_only(&conn, account, 1, Some(5), None);
-        assert_eq!(
-            known_hash(&conn, account, 1),
-            Some(DbKnownHash::ListedOnly(Some(5)))
-        );
+        assert_eq!(known_hash(&conn, account, 1), listed_only(Some(5)));
         assert_eq!(listed_only_counts(&conn, account), (1, 0));
 
         Note::new(1, 200_000).store(&conn, account);
@@ -761,11 +797,33 @@ mod tests {
 
         list_only(&conn, account, 1, None, Some("missing field `read`"));
         assert!(everything(&conn, account).is_empty());
+        assert_eq!(known_hash(&conn, account, 1), listed_only(None));
+        assert_eq!(listed_only_counts(&conn, account), (1, 1));
+    }
+
+    #[test]
+    fn test_asking_for_a_listed_only_note_again_moves_its_time() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        list_only(&conn, account, 1, Some(5), None);
+        let later = ASKED_AT + 60;
+        commit(&conn, |transaction| {
+            NotificationRepository::record_listed_only(
+                transaction,
+                account,
+                id(1),
+                Some(5),
+                None,
+                later,
+            )
+        });
         assert_eq!(
             known_hash(&conn, account, 1),
-            Some(DbKnownHash::ListedOnly(None))
+            Some(DbKnownHash::ListedOnly {
+                hash: Some(5),
+                asked_at: later,
+            })
         );
-        assert_eq!(listed_only_counts(&conn, account), (1, 1));
     }
 
     #[test]
@@ -782,10 +840,7 @@ mod tests {
             known_hash(&conn, account, 1),
             Some(DbKnownHash::Stored(u64::MAX))
         );
-        assert_eq!(
-            known_hash(&conn, account, 2),
-            Some(DbKnownHash::ListedOnly(Some(u64::MAX)))
-        );
+        assert_eq!(known_hash(&conn, account, 2), listed_only(Some(u64::MAX)));
     }
 
     #[test]

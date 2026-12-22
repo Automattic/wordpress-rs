@@ -18,7 +18,7 @@ CREATE UNIQUE INDEX idx_notifications_note ON notifications(account_id, note_id)
 CREATE INDEX idx_notifications_timestamp ON notifications(account_id, timestamp);
 
 -- A note the server lists by ID that can't be stored: it didn't come when it was asked for, or it
--- came and couldn't be parsed. It's asked for again once the server lists it with a different hash.
+-- came and couldn't be parsed. The hash and the time it was asked for say when to ask for it again.
 -- A note is in this table or in `notifications`, never in both.
 CREATE TABLE `notification_listed_only` (
   `rowid` INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -26,6 +26,7 @@ CREATE TABLE `notification_listed_only` (
   `note_id` INTEGER NOT NULL,
   `note_hash` INTEGER,                -- the hash the server listed it with. NULL when it was asked for without listing it first
   `parse_error` TEXT,                 -- why it couldn't be parsed. NULL when it didn't come
+  `asked_at` INTEGER NOT NULL,        -- when it was last asked for, in seconds since 1970
 
   FOREIGN KEY (account_id) REFERENCES wordpress_com_accounts(rowid) ON DELETE CASCADE
 ) STRICT;
