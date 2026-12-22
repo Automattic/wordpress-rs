@@ -1,8 +1,9 @@
 //! An account's WordPress.com notifications (notes), stored as the API sent them, and how far their
 //! sync has got.
 //!
-//! The server keeps a hash for each note, which changes when the note does. A sync lists the notes'
-//! IDs and hashes, then downloads the notes whose hash isn't the stored one.
+//! The server keeps a hash for each note, which changes when the server builds the note again and
+//! something in it changed. A sync lists the notes' IDs and hashes, then downloads the notes whose
+//! hash isn't the stored one.
 //!
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
 //! These are the listed-only notes. The cache keeps two things for each, so that a sync doesn't ask
@@ -354,8 +355,8 @@ impl NotificationRepository {
     /// as one of unread notes, pass the same filter.
     ///
     /// The server may still have these notes, so ask it before deleting them. `list_hashes` with their
-    /// IDs, and a `number` as large as their count, lists the ones that exist. A note is missing from
-    /// the list but still exists when:
+    /// IDs, and a `number` as large as their count, lists the ones it still has: 200 at most in one
+    /// request. A note can be missing from the list and still exist when:
     ///
     /// - Its time moved out of the window. A new event, such as another like, moves a note's time
     ///   forward, and a withdrawn like can move it back.
