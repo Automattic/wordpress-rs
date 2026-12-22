@@ -5,8 +5,8 @@
 //! notes whose hash isn't the stored one. Two things about hashes matter to a sync:
 //!
 //! - A different hash doesn't have to mean that the note changed. Building a note again can give it a
-//!   new hash when nothing the user sees changed, and asking for notes in another language gives them
-//!   new hashes.
+//!   new hash when nothing the user sees changed. Asking for notes in a different language from the
+//!   account's previous request, from any client, gives them new hashes too.
 //! - The same hash doesn't mean that nothing changed. A new event, such as another like, and marking
 //!   a note read leave the hash as it was until the server builds the note again. Until then, the
 //!   stored note is out of date. Two signs of it are a stored time that doesn't fit where the note is
@@ -24,8 +24,8 @@
 //!   server has no hash for gets a new one in every list.
 //! - The time it was last asked for. When the hash is always new, it says whether enough time has
 //!   passed to ask again. When the hash stays the same, it says when to ask anyway: the server leaves
-//!   out a note it fails to build, and can keep listing it with the same hash. If the
-//!   time is after now, the device's clock was changed, so ask again.
+//!   out a note it fails to build, and can keep listing it with the same hash. If the time
+//!   is after now, the device's clock was changed, so ask again.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
