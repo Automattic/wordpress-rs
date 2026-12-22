@@ -33,7 +33,7 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **Note context:** a summary of who a note is from and the post, site and comment it's about, in the note's `meta`: `actor`, `actor_count`, `summary`, `heading`, `post`, `site` and `parent_comment`. The API sends it only when `include_context` asks for it.
 - **Seen time:** a time the server keeps for the account, which apps set to the time of the newest note the user has seen. Responses send it as `last_seen_time`.
 - **The bell:** the notifications icon. It's lit while a note is newer than the seen time.
-- **Hash:** a number the server keeps for each note. It changes when the server builds the whole note again and something in it changed. Comparing hashes shows which notes to fetch again, though it can miss a change: see the traps below.
+- **Hash:** a number the server keeps for each note. It changes when the server builds the whole note again and something in it changed, which isn't always something the user sees. Comparing hashes shows which notes to fetch again, though it can miss a change: see the traps below.
 
 ## Traps
 
@@ -43,7 +43,7 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 - **Fetch a note by an ID from `list`.** `list_ids` and `list_hashes` also list the notes `list` leaves out, and fetching one of those returns no note.
 - **To page back, send the oldest dated note's time as `before`.** `before` includes its second, so that note comes back at the top of the next page. When more notes share that second than fit on a page, the next page can be the same page again. Ask for a larger `number`, up to 200, so they fit on one page. A note with no date has a time at the very start of 1970, so it comes last.
 - **A hash changes with how the note was built.** The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context can give it a new hash. So fetch notes the same way every time.
-- **The same hash doesn't mean that nothing changed.** A new event, such as another like, and marking a note read leave a note's hash as it was until the server builds the whole note again. Until then, the note's place in the newest-first list, or in a list of unread notes, can show that the note your app stored is out of date.
+- **The same hash doesn't mean that nothing changed.** A new event, such as another like, and marking a note read leave a note's hash as it was until the server builds the whole note again. Until then, the note your app stored is out of date. Two signs of it are a stored time that doesn't fit where the note is in a list, which is newest first, and a note stored as read in a list of unread notes.
 - **Send one fixed language.** A request in a different language from the account's previous request, from any client, gives a new hash to every note it matches, up to 200. Without a `locale`, the API uses the client's language, or the account's when the client has none. So send the same language on every request.
 - **A note that doesn't exist is an empty success.** Fetching a note that doesn't exist, or that the user can't see, returns a page with no notes, not an error. A note that can't be parsed also leaves `notes` empty, and is listed in `unparsable_notes`.
 - **Positions count UTF-16 units.** A range's or medium's `indices` count UTF-16 units, as a Kotlin `String` and an `NSString` do. Ranges can nest, overlap and cover no text, and some end past their text.

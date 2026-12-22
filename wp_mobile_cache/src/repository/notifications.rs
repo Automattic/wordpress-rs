@@ -5,11 +5,12 @@
 //! notes whose hash isn't the stored one. Two things about hashes matter to a sync:
 //!
 //! - A different hash doesn't have to mean that the note changed. Building a note again can give it a
-//!   new hash with nothing to see, and asking for notes in another language gives them new hashes.
+//!   new hash when nothing the user sees changed, and asking for notes in another language gives them
+//!   new hashes.
 //! - The same hash doesn't mean that nothing changed. A new event, such as another like, and marking
-//!   a note read leave the hash as it was until the server builds the note again. The stored time or
-//!   read state is then out of date. A note's place in a list, which is newest first, or in a list
-//!   of unread notes can show it.
+//!   a note read leave the hash as it was until the server builds the note again. Until then, the
+//!   stored note is out of date. Two signs of it are a stored time that doesn't fit where the note is
+//!   in a list, which is newest first, and a note stored as read in a list of unread notes.
 //!
 //! A note's text is in the language it was requested in, which the cache keeps with it. After a change
 //! of language, the server gives new hashes to 200 notes at most, so the stored language is what shows
@@ -23,8 +24,8 @@
 //!   server has no hash for gets a new one in every list.
 //! - The time it was last asked for. When the hash is always new, it says whether enough time has
 //!   passed to ask again. When the hash stays the same, it says when to ask anyway: the server leaves
-//!   out a note it fails to build, and can keep listing it with the same hash. A time after now means
-//!   that the device's clock was changed, so it says nothing.
+//!   out a note it fails to build, and can keep listing it with the same hash. If the
+//!   time is after now, the device's clock was changed, so ask again.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
@@ -50,15 +51,15 @@ pub struct DbNotification {
     pub json: String,
 }
 
-/// The hash the cache has for a note.
+/// What the cache has of a note, to tell whether to download it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DbKnownHash {
+pub enum DbKnownNote {
     /// The note is stored.
     Stored {
         /// The hash it came with.
         hash: u64,
         /// The language it was requested in. `None` when this version of the library doesn't have
-        /// that language.
+        /// that language, so it isn't the one the app uses now.
         language: Option<WPComLanguage>,
     },
     /// The note is listed-only.
@@ -175,8 +176,8 @@ pub struct DbNotificationTabState {
 pub struct NotificationRepository;
 
 impl NotificationRepository {
-    /// Stores a note, replacing what the cache has of it. `language` is the one the note was requested
-    /// in.
+    /// Stores a note, replacing what the cache has of it. `language` is the language the request asked
+    /// for.
     pub fn upsert(
         transaction: &impl InTransaction,
         account: RowId,
@@ -242,20 +243,20 @@ impl NotificationRepository {
         Ok(())
     }
 
-    /// The hash the cache has for each of `ids`, to compare with the ones the server lists, and what
-    /// else says whether to download the note. An ID the cache has nothing of is left out.
-    pub fn known_hashes(
+    /// What the cache has of each of `ids`, to compare with what the server lists. An ID the cache has
+    /// nothing of is left out.
+    pub fn known_notes(
         executor: &impl QueryExecutor,
         account: RowId,
         ids: &[NotificationId],
-    ) -> Result<HashMap<NotificationId, DbKnownHash>, SqliteDbError> {
+    ) -> Result<HashMap<NotificationId, DbKnownNote>, SqliteDbError> {
         let stored = Self::select_by_ids(
             executor,
             account,
             ids,
             "SELECT note_id, note_hash, language FROM notifications",
             |row| {
-                Ok(DbKnownHash::Stored {
+                Ok(DbKnownNote::Stored {
                     hash: hash_from_db(row.get(1)?),
                     language: WPComLanguage::from_slug(&row.get::<_, String>(2)?),
                 })
@@ -267,7 +268,7 @@ impl NotificationRepository {
             ids,
             "SELECT note_id, note_hash, asked_at FROM notification_listed_only",
             |row| {
-                Ok(DbKnownHash::ListedOnly {
+                Ok(DbKnownNote::ListedOnly {
                     hash: row.get::<_, Option<i64>>(1)?.map(hash_from_db),
                     asked_at: row.get(2)?,
                 })
@@ -675,15 +676,15 @@ mod tests {
         });
     }
 
-    fn known_stored(hash: u64, language: WPComLanguage) -> Option<DbKnownHash> {
-        Some(DbKnownHash::Stored {
+    fn known_stored(hash: u64, language: WPComLanguage) -> Option<DbKnownNote> {
+        Some(DbKnownNote::Stored {
             hash,
             language: Some(language),
         })
     }
 
-    fn known_listed_only(hash: Option<u64>) -> Option<DbKnownHash> {
-        Some(DbKnownHash::ListedOnly {
+    fn known_listed_only(hash: Option<u64>) -> Option<DbKnownNote> {
+        Some(DbKnownNote::ListedOnly {
             hash,
             asked_at: ASKED_AT,
         })
@@ -706,8 +707,8 @@ mod tests {
         stored(conn, account, &DbNotificationFilter::default())
     }
 
-    fn known_hash(conn: &Connection, account: RowId, n: u64) -> Option<DbKnownHash> {
-        NotificationRepository::known_hashes(conn, account, &[id(n)])
+    fn known_note(conn: &Connection, account: RowId, n: u64) -> Option<DbKnownNote> {
+        NotificationRepository::known_notes(conn, account, &[id(n)])
             .expect("the hashes are read")
             .remove(&id(n))
     }
@@ -772,7 +773,7 @@ mod tests {
         assert_eq!(everything(&conn, account), [1]);
         assert!(stored(&conn, account, &unread()).is_empty());
         assert_eq!(
-            known_hash(&conn, account, 1),
+            known_note(&conn, account, 1),
             known_stored(12, WPComLanguage::PortugueseBrazil)
         );
         assert_eq!(
@@ -838,22 +839,22 @@ mod tests {
     fn test_a_note_is_either_stored_or_listed_only() {
         let conn = conn();
         let account = account(&conn, 1);
-        assert_eq!(known_hash(&conn, account, 1), None);
+        assert_eq!(known_note(&conn, account, 1), None);
 
         store_listed_only(&conn, account, 1, Some(5), None);
-        assert_eq!(known_hash(&conn, account, 1), known_listed_only(Some(5)));
+        assert_eq!(known_note(&conn, account, 1), known_listed_only(Some(5)));
         assert_eq!(listed_only_counts(&conn, account), (1, 0));
 
         Note::new(1, 200_000).store(&conn, account);
         assert_eq!(
-            known_hash(&conn, account, 1),
+            known_note(&conn, account, 1),
             known_stored(1, WPComLanguage::English)
         );
         assert_eq!(listed_only_counts(&conn, account), (0, 0));
 
         store_listed_only(&conn, account, 1, None, Some("missing field `read`"));
         assert!(everything(&conn, account).is_empty());
-        assert_eq!(known_hash(&conn, account, 1), known_listed_only(None));
+        assert_eq!(known_note(&conn, account, 1), known_listed_only(None));
         assert_eq!(listed_only_counts(&conn, account), (1, 1));
     }
 
@@ -874,8 +875,8 @@ mod tests {
             )
         });
         assert_eq!(
-            known_hash(&conn, account, 1),
-            Some(DbKnownHash::ListedOnly {
+            known_note(&conn, account, 1),
+            Some(DbKnownNote::ListedOnly {
                 hash: Some(6),
                 asked_at: later,
             })
@@ -894,11 +895,11 @@ mod tests {
         .store(&conn, account);
         store_listed_only(&conn, account, 2, Some(u64::MAX), None);
         assert_eq!(
-            known_hash(&conn, account, 1),
+            known_note(&conn, account, 1),
             known_stored(u64::MAX, WPComLanguage::English)
         );
         assert_eq!(
-            known_hash(&conn, account, 2),
+            known_note(&conn, account, 2),
             known_listed_only(Some(u64::MAX))
         );
     }
@@ -912,8 +913,8 @@ mod tests {
         conn.execute("UPDATE notifications SET language = 'a-later-language'", [])
             .expect("the language is changed");
         assert_eq!(
-            known_hash(&conn, account, 1),
-            Some(DbKnownHash::Stored {
+            known_note(&conn, account, 1),
+            Some(DbKnownNote::Stored {
                 hash: 1,
                 language: None,
             })
@@ -928,7 +929,7 @@ mod tests {
         Note::new(1, 200_000).store(&conn, account);
         Note::new(last, 200_000).store(&conn, account);
         let asked: Vec<_> = (1..=last).map(id).collect();
-        let known = NotificationRepository::known_hashes(&conn, account, &asked)
+        let known = NotificationRepository::known_notes(&conn, account, &asked)
             .expect("the hashes are read");
         assert_eq!(known.into_keys().collect::<HashSet<_>>(), ids(&[1, last]));
     }
@@ -1142,8 +1143,8 @@ mod tests {
         let (first, second) = (account(&conn, 1), account(&conn, 2));
         fill(&conn, first);
         assert!(everything(&conn, second).is_empty());
-        assert_eq!(known_hash(&conn, second, 1), None);
-        assert_eq!(known_hash(&conn, second, 2), None);
+        assert_eq!(known_note(&conn, second, 1), None);
+        assert_eq!(known_note(&conn, second, 2), None);
         let ids_listed_only = |account| {
             NotificationRepository::listed_only_ids(&conn, account).expect("the notes are read")
         };
