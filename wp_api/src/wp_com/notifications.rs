@@ -850,12 +850,19 @@ pub struct NotificationsResponse {
     pub unparsable_notes: Vec<UnparsableNotification>,
     /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
+    /// Whether the server ran low on time or memory and stopped early. The notes it left out come
+    /// after these: ask again, or page on from the last note, to get them.
+    #[uniffi(default = false)]
+    pub incomplete: bool,
 }
 
 #[derive(Deserialize)]
 struct RawNotificationsResponse {
     notes: LenientVec<WpComNotification>,
     last_seen_time: WpGmtDateTime,
+    /// Sent only when it's true.
+    #[serde(default)]
+    incomplete: bool,
 }
 
 impl From<RawNotificationsResponse> for NotificationsResponse {
@@ -865,6 +872,7 @@ impl From<RawNotificationsResponse> for NotificationsResponse {
             notes,
             unparsable_notes,
             last_seen_time: raw.last_seen_time,
+            incomplete: raw.incomplete,
         }
     }
 }
@@ -883,6 +891,10 @@ pub struct NotificationsWithJsonResponse {
     pub unparsable_notes: Vec<UnparsableNotification>,
     /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
+    /// Whether the server ran low on time or memory and stopped early. The notes it left out come
+    /// after these: ask again, or page on from the last note, to get them.
+    #[uniffi(default = false)]
+    pub incomplete: bool,
 }
 
 /// A note, and the JSON it was parsed from.
@@ -909,6 +921,9 @@ impl<'de> Deserialize<'de> for NotificationWithJson {
 struct RawNotificationsWithJsonResponse {
     notes: LenientVec<NotificationWithJson>,
     last_seen_time: WpGmtDateTime,
+    /// Sent only when it's true.
+    #[serde(default)]
+    incomplete: bool,
 }
 
 impl From<RawNotificationsWithJsonResponse> for NotificationsWithJsonResponse {
@@ -918,6 +933,7 @@ impl From<RawNotificationsWithJsonResponse> for NotificationsWithJsonResponse {
             notes,
             unparsable_notes,
             last_seen_time: raw.last_seen_time,
+            incomplete: raw.incomplete,
         }
     }
 }
@@ -1573,6 +1589,16 @@ mod tests {
         assert!(page.notes.is_empty());
         assert!(page.unparsable_notes.is_empty());
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
+    }
+
+    #[rstest]
+    #[case::cut_short(r#"{"last_seen_time":1767312000,"notes":[],"incomplete":true}"#, true)]
+    #[case::whole(r#"{"last_seen_time":1767312000,"notes":[]}"#, false)]
+    fn test_a_page_says_when_the_server_cut_it_short(#[case] json: &str, #[case] expected: bool) {
+        assert_eq!(page(json).incomplete, expected);
+        let with_json: NotificationsWithJsonResponse =
+            serde_json::from_str(json).expect("the page parses");
+        assert_eq!(with_json.incomplete, expected);
     }
 
     /// A note that can't be parsed is listed with whatever of its ID and type could be parsed, and

@@ -37,7 +37,8 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 
 ## Traps
 
-- **A short page of whole notes is not the end.** The API picks the newest notes first, then leaves out the ones it can't show: notes on a site the user can no longer read, notes of a type the user turned off, and notes it fails to build. So a page from `list` can have fewer notes than asked for, or none, while older notes exist. `list_ids` and `list_hashes` don't leave any out, so with `number` at 200 or less, a page from either with fewer notes than asked for is the last.
+- **A short page of whole notes is not the end.** The API picks the newest notes first, then leaves out the ones it can't show: notes on a site the user can no longer read, notes of a type the user turned off, and notes it fails to build. So a page from `list` can have fewer notes than asked for, or none, while older notes exist. The server also stops early when it runs low on time or memory, and then the page's `incomplete` is `true`. `list_ids` and `list_hashes` don't leave any out, so with `number` at 200 or less, a page from either with fewer notes than asked for is the last.
+- **A note that didn't come may come later.** When a page's `incomplete` is `true`, the notes missing from it may be fine, so ask for them again. A note that failed to build is left out with nothing to say so, and it may build next time.
 - **Fetch a note by an ID from `list`.** `list_ids` and `list_hashes` also list the notes `list` leaves out, and fetching one of those returns no note.
 - **To page back, send the oldest dated note's time as `before`.** `before` includes its second, so that note comes back at the top of the next page. When more notes share that second than fit on a page, the next page can be the same page again. Ask for a larger `number`, up to 200, so they fit on one page. A note with no date has a time at the very start of 1970, so it comes last.
 - **A hash changes with how the note was built.** The server keeps one hash per note for every client of the account, and stores it when it builds the whole note with its body. Building it with or without the note context can give it a new hash. So fetch notes the same way every time.
@@ -79,7 +80,7 @@ The query also has `fields`, which says what to send of each note. `list_hashes`
 - `include_context` adds `note_context`. It isn't a field. It turns on the note context, which notes of some types carry in `meta`.
 - `note_hash` is always added. When a request sends `fields`, the API sends a note's hash only if `fields` lists it.
 
-What comes back: the notes, the notes that couldn't be parsed, and `last_seen_time`. The API sends that time as seconds since 1970, as a number or as text.
+What comes back: the notes, the notes that couldn't be parsed, and `last_seen_time`. The API sends that time as seconds since 1970, as a number or as text. `list` and `list_with_json` also have `incomplete`, which says whether the server stopped before the end of the page.
 
 `list_with_json` sends the same request as `list`. Each note comes as a `NotificationWithJson`: the parsed `note`, and `json`, the note's JSON object exactly as the API sent it. It's for a cache. A cache that keeps the JSON can parse its notes again with a later version of the library, which may read fields this one doesn't.
 

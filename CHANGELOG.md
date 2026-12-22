@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `NotificationTab`, the tabs of WordPress.com's web notifications panel: All, Unread, Comments, Subscribers and Likes. Each has a translated name: `localizedText` in Swift and `localizedDescription()` in Kotlin. The names are in English until they're translated.
 - `WpComApiClient::notifications().list_with_json`, which returns the same page of notes as `list`, each with its JSON as the API sent it. An app that stores the JSON can parse its notes again with a later version of the library, which may read fields this one doesn't.
+- `NotificationsResponse.incomplete`, which is `true` when WordPress.com ran low on time or memory and left notes off the end of the page. `NotificationsWithJsonResponse` has it too.
 - **Internal:** `wp_mobile_cache` has tables for WordPress.com notifications, and `NotificationRepository` to read and write them. Each account has its own notes, stored as the JSON the API sent, and its own place in each tab. Removing the account with `remove_wordpress_com_account` deletes them.
 
 ## [0.14.0] - 2026-12-17
