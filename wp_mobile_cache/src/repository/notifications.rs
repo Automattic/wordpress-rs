@@ -246,9 +246,9 @@ impl NotificationRepository {
         Ok(stored.into_iter().chain(listed_only).collect())
     }
 
-    /// The time of each of `ids` that's stored. The server's time for a note can be different
-    /// even when its hash is the same. A new event changes the time at once, but the hash only when the
-    /// server builds the note again.
+    /// The time of each of `ids` that's stored. The server's time for a note can be different even when
+    /// its hash is the same: a new event changes the time at once, and leaves the hash as it was until
+    /// the server builds the note again.
     pub fn times(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -258,8 +258,8 @@ impl NotificationRepository {
         Self::select_by_ids(executor, account, ids, select, |row| row.get(1))
     }
 
-    /// Whether the user has read each of `ids` that's stored. As with [`Self::times`], this
-    /// can be different on the server even when the note's hash is the same.
+    /// Whether the user has read each of `ids` that's stored. As with [`Self::times`], this can be
+    /// different on the server even when the note's hash is the same.
     pub fn read_states(
         executor: &impl QueryExecutor,
         account: RowId,
