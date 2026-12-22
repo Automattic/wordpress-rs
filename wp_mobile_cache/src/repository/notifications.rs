@@ -56,10 +56,6 @@ pub struct DbNotificationFilter {
 }
 
 impl DbNotificationFilter {
-    fn is_everything(&self) -> bool {
-        !self.unread_only && self.types.is_empty()
-    }
-
     /// The filter as SQL conditions, each starting with ` AND`, and the values they take.
     fn conditions(&self) -> (String, Vec<Value>) {
         let unread = if self.unread_only {
@@ -91,9 +87,7 @@ impl From<NotificationTab> for DbNotificationFilter {
     }
 }
 
-/// The span of time in which a list from the server had every note. A stored note in the span that
-/// the list didn't have is gone from the server or, when the list was filtered, may no longer pass its
-/// filter. The default is all of time.
+/// The span of time in which a list from the server had every note. The default is all of time.
 ///
 /// - A list shorter than asked for had every note from its start back, so it has no `after`.
 /// - A full list may have left out notes that share its oldest note's second, so `after` is that
@@ -107,10 +101,6 @@ pub struct DbNotificationWindow {
 }
 
 impl DbNotificationWindow {
-    fn is_everything(&self) -> bool {
-        self.after.is_none() && self.before.is_none()
-    }
-
     /// The window as SQL conditions, each starting with ` AND`, and the values they take.
     fn conditions(&self) -> (String, Vec<Value>) {
         let bounds = [
@@ -354,10 +344,14 @@ impl NotificationRepository {
             .query_row([account], |row| row.get(0))?)
     }
 
-    /// The stored notes in `window` that pass `filter` and aren't in `listed`, newest first.
+    /// The stored notes the server's list should have had and didn't, newest first: the ones in
+    /// `window` that pass `filter` and aren't in `listed`. For a list that was itself filtered, such
+    /// as one of unread notes, pass the same filter.
     ///
-    /// For a list that was itself narrowed, such as one of unread notes, pass the same filter: the
-    /// list says nothing about the notes it was never going to have.
+    /// Ask the server about these notes before deleting them. One may be deleted there, but its time
+    /// may also have moved out of the window. A new event, such as another like, moves a note's time
+    /// forward, and a withdrawn like can move it back. After a filtered list, it may no longer pass
+    /// the filter.
     pub fn unlisted(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -383,32 +377,22 @@ impl NotificationRepository {
         Ok(ids.into_iter().filter(|id| !listed.contains(id)).collect())
     }
 
-    /// Deletes the notes [`Self::unlisted`] returns for the same arguments, and returns how many.
-    ///
-    /// With a window and a filter that leave nothing out, the listed only notes that aren't in
-    /// `listed` go too. They have no time or type, so there's no telling whether they're in a
-    /// narrower window or pass a filter.
-    pub fn delete_unlisted(
+    /// Forgets the listed only notes that aren't in `listed`. Call it with a list of all the
+    /// account's notes: these notes have no time or type, so there's no telling whether a narrower
+    /// list should have had them.
+    pub fn retain_listed_only(
         transaction: &impl InTransaction,
         account: RowId,
-        window: DbNotificationWindow,
-        filter: &DbNotificationFilter,
         listed: &HashSet<NotificationId>,
-    ) -> Result<u64, SqliteDbError> {
-        let unlisted = Self::unlisted(transaction, account, window, filter, listed)?;
-        for note_id in &unlisted {
-            Self::delete_from(transaction, "notifications", account, *note_id)?;
+    ) -> Result<(), SqliteDbError> {
+        let listed_only = transaction
+            .prepare("SELECT note_id FROM notification_listed_only WHERE account_id = ?1")?
+            .query_map([account], |row| Ok(NotificationId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for note_id in listed_only.iter().filter(|id| !listed.contains(id)) {
+            Self::delete_from(transaction, "notification_listed_only", account, *note_id)?;
         }
-        if window.is_everything() && filter.is_everything() {
-            let listed_only = transaction
-                .prepare("SELECT note_id FROM notification_listed_only WHERE account_id = ?1")?
-                .query_map([account], |row| Ok(NotificationId(row.get(0)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for note_id in listed_only.iter().filter(|id| !listed.contains(id)) {
-                Self::delete_from(transaction, "notification_listed_only", account, *note_id)?;
-            }
-        }
-        Ok(unlisted.len() as u64)
+        Ok(())
     }
 
     /// Deletes what the cache has of a note, stored or listed only. Returns whether it had any.
@@ -858,15 +842,15 @@ mod tests {
 
     /// Notes 1 to 6, where 2 and 3 share a second and 6 has no date.
     #[rstest]
-    #[case::a_full_list_of_the_newest(Some(200_000), None, &[5, 2], &[5, 3, 2, 1, 6])]
-    #[case::a_full_older_list(Some(100_000), Some(300_000), &[4, 1], &[5, 4, 1, 6])]
-    #[case::a_short_older_list(None, Some(200_000), &[3], &[5, 4, 3])]
-    #[case::a_short_list_of_the_newest(None, None, &[4], &[4])]
-    fn test_a_window_deletes_only_unlisted_notes_in_it(
+    #[case::a_full_list_of_the_newest(Some(200_000), None, &[5, 2], &[4])]
+    #[case::a_full_older_list(Some(100_000), Some(300_000), &[4, 1], &[3, 2])]
+    #[case::a_short_older_list(None, Some(200_000), &[3], &[2, 1, 6])]
+    #[case::a_short_list_of_the_newest(None, None, &[4], &[5, 3, 2, 1, 6])]
+    fn test_a_note_the_list_should_have_had_is_unlisted(
         #[case] after: Option<i64>,
         #[case] before: Option<i64>,
         #[case] listed: &[u64],
-        #[case] left: &[u64],
+        #[case] expected: &[u64],
     ) {
         let conn = conn();
         let account = account(&conn, 1);
@@ -880,52 +864,22 @@ mod tests {
         ] {
             Note::new(n, time).store(&conn, account);
         }
-        let deleted = commit(&conn, |transaction| {
-            NotificationRepository::delete_unlisted(
-                transaction,
-                account,
-                DbNotificationWindow { after, before },
-                &DbNotificationFilter::default(),
-                &ids(listed),
-            )
-        });
-        assert_eq!(everything(&conn, account), left);
-        assert_eq!(deleted, 6 - left.len() as u64);
-    }
-
-    #[rstest]
-    #[case::everything(DbNotificationWindow::default(), DbNotificationFilter::default(), 1)]
-    #[case::a_narrower_window(
-        DbNotificationWindow { after: Some(1), before: None },
-        DbNotificationFilter::default(),
-        2
-    )]
-    #[case::a_filter(DbNotificationWindow::default(), unread(), 2)]
-    fn test_only_a_list_of_everything_deletes_listed_only_notes(
-        #[case] window: DbNotificationWindow,
-        #[case] filter: DbNotificationFilter,
-        #[case] left: u64,
-    ) {
-        let conn = conn();
-        let account = account(&conn, 1);
-        list_only(&conn, account, 1, Some(1), None);
-        list_only(&conn, account, 2, Some(2), None);
-        let deleted = commit(&conn, |transaction| {
-            NotificationRepository::delete_unlisted(
-                transaction,
-                account,
-                window,
-                &filter,
-                &ids(&[1]),
-            )
-        });
-        assert_eq!(deleted, 0, "Only stored notes are counted");
-        assert_eq!(listed_only_counts(&conn, account).0, left);
-        assert!(known_hash(&conn, account, 1).is_some(), "It was listed");
+        let unlisted = NotificationRepository::unlisted(
+            &conn,
+            account,
+            DbNotificationWindow { after, before },
+            &DbNotificationFilter::default(),
+            &ids(listed),
+        )
+        .expect("the notes are read");
+        assert_eq!(
+            unlisted,
+            expected.iter().map(|n| id(*n)).collect::<Vec<_>>()
+        );
     }
 
     #[test]
-    fn test_a_filter_narrows_which_unlisted_notes_go() {
+    fn test_a_note_the_filter_leaves_out_is_not_unlisted() {
         let conn = conn();
         let account = account(&conn, 1);
         Note {
@@ -933,35 +887,31 @@ mod tests {
             ..Note::new(1, 100_000)
         }
         .store(&conn, account);
-        Note {
-            note_type: "comment",
-            ..Note::new(2, 200_000)
-        }
-        .store(&conn, account);
-        Note {
-            note_type: "comment",
-            read: false,
-            ..Note::new(3, 300_000)
-        }
-        .store(&conn, account);
-
-        let window = DbNotificationWindow::default();
-        let unlisted =
-            NotificationRepository::unlisted(&conn, account, window, &unread(), &ids(&[3]))
-                .expect("the notes are read");
+        Note::new(2, 200_000).store(&conn, account);
+        let unlisted = NotificationRepository::unlisted(
+            &conn,
+            account,
+            DbNotificationWindow::default(),
+            &unread(),
+            &HashSet::new(),
+        )
+        .expect("the notes are read");
         assert_eq!(unlisted, [id(1)]);
+    }
 
+    #[test]
+    fn test_a_list_of_every_note_forgets_the_listed_only_notes_it_does_not_have() {
+        let conn = conn();
+        let account = account(&conn, 1);
+        Note::new(1, 200_000).store(&conn, account);
+        list_only(&conn, account, 2, Some(2), None);
+        list_only(&conn, account, 3, Some(3), None);
         commit(&conn, |transaction| {
-            let comments = NotificationTab::Comments.into();
-            NotificationRepository::delete_unlisted(
-                transaction,
-                account,
-                window,
-                &comments,
-                &ids(&[3]),
-            )
+            NotificationRepository::retain_listed_only(transaction, account, &ids(&[2]))
         });
-        assert_eq!(everything(&conn, account), [3, 1]);
+        assert_eq!(known_hash(&conn, account, 2), listed_only(Some(2)));
+        assert_eq!(known_hash(&conn, account, 3), None);
+        assert_eq!(everything(&conn, account), [1], "Stored notes stay");
     }
 
     #[test]
@@ -1087,13 +1037,8 @@ mod tests {
 
         fill(&conn, second);
         commit(&conn, |transaction| {
-            NotificationRepository::delete_unlisted(
-                transaction,
-                first,
-                DbNotificationWindow::default(),
-                &DbNotificationFilter::default(),
-                &HashSet::new(),
-            )
+            NotificationRepository::retain_listed_only(transaction, first, &HashSet::new())?;
+            NotificationRepository::delete(transaction, first, id(1))
         });
         assert_eq!(row_counts(&conn, first), [0, 0, 1, 1]);
         assert_eq!(row_counts(&conn, second), [1, 1, 1, 1]);
