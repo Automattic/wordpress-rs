@@ -52,11 +52,12 @@ Every request needs a token. The endpoints are in `wp_api/src/wp_com/endpoint/no
 
 ## `GET /rest/v1.1/notifications`
 
-A page of the user's notes, newest first. The library has three methods for it, which differ in what they send of each note:
+A page of the user's notes, newest first. The library has four methods for it, which differ in what they return of each note:
 
 | Method | `fields` sent | Response |
 |---|---|---|
 | `list` | the whole note, with or without its header and body, and with or without its note context | `NotificationsResponse` |
+| `list_with_json` | as for `list` | `NotificationsWithJsonResponse` |
 | `list_hashes` | `id,note_hash` | `NotificationHashesResponse` |
 | `list_ids` | `id` | `NotificationIdsResponse` |
 
@@ -72,13 +73,17 @@ Parameters the library sends in the query, from `NotificationsQuery`:
 - `locale` (`WPComLanguage`): The language to write the notes in.
 - `source` (`NotificationsSource`): Which kind of client is asking: `mobile`, `notifications-panel` (WordPress.com's web notifications panel) or `reader-conversations`. The API uses it for its stats only.
 
-The query also has `fields`, which says what to send of each note. `list_hashes` and `list_ids` send the fixed value in the table. For `list`, `NotificationsParams` builds it:
+The query also has `fields`, which says what to send of each note. `list_hashes` and `list_ids` send the fixed value in the table. For `list` and `list_with_json`, `NotificationsParams` builds it:
 
 - `include_body` adds `header,body`. Without them a page is smaller.
 - `include_context` adds `note_context`. It isn't a field. It turns on the note context, which notes of some types carry in `meta`.
 - `note_hash` is always added. When a request sends `fields`, the API sends a note's hash only if `fields` lists it.
 
 What comes back: the notes, the notes that couldn't be parsed, and `last_seen_time`. The API sends that time as seconds since 1970, as a number or as text.
+
+`list_with_json` sends the same request as `list`. Each note comes as a `NotificationWithJson`: the parsed `note`, and `json`, the note's JSON object exactly as the API sent it. It's for a cache. A cache that keeps the JSON can parse its notes again with a later version of the library, which may read fields this one doesn't.
+
+`NotificationTab` has the tabs of WordPress.com's web notifications panel: All, Unread, Comments, Subscribers and Likes. `NotificationTab::narrow` sets the `types` and `unread` of a query to ask for one tab's notes. The API's type filter can bring notes of other types (see the traps above), so check each note's type against `NotificationTab::types`. Swift and Kotlin don't have `narrow` and `types`. For a tab's translated name, use `localizedText` in Swift and `localizedDescription()` in Kotlin.
 
 Public documentation: not listed in WordPress.com's REST API reference.
 

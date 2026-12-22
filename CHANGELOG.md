@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
 - **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.
 - A Reader post tag's `slug` is percent-decoded. The API sends a slug that isn't ASCII percent-encoded, as `%e5%86%99%e7%9c%9f` for `写真`.
+### Added
+
+- `NotificationTab`, the tabs of WordPress.com's web notifications panel: All, Unread, Comments, Subscribers and Likes. Each has a translated name: `localizedText` in Swift and `localizedDescription()` in Kotlin. The names are in English until they're translated.
+- `WpComApiClient::notifications().list_with_json`, which returns the same page of notes as `list`, each with its JSON as the API sent it. An app that stores the JSON can parse its notes again with a later version of the library, which may read fields this one doesn't.
 
 ## [0.14.0] - 2026-12-17
 

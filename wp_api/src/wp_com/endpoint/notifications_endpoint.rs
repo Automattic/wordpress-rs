@@ -7,7 +7,7 @@ use crate::{
             NotificationIdsResponse, NotificationParams, NotificationsParams, NotificationsQuery,
             NotificationsReadAllParams, NotificationsReadAllResponse, NotificationsReadParams,
             NotificationsReadResponse, NotificationsResponse, NotificationsSeenParams,
-            NotificationsSeenResponse,
+            NotificationsSeenResponse, NotificationsWithJsonResponse,
         },
     },
 };
@@ -19,6 +19,9 @@ enum NotificationsRequest {
     // context when the params ask for them.
     #[get(url = "/notifications", params = &NotificationsParams, output = NotificationsResponse)]
     List,
+    // The same page, with the JSON of each note as the API sent it, for a cache to keep.
+    #[get(url = "/notifications", params = &NotificationsParams, output = NotificationsWithJsonResponse)]
+    ListWithJson,
     // A page of the user's notes as IDs and hashes, to find the ones that changed.
     #[get(url = "/notifications", params = &NotificationsQuery, output = NotificationHashesResponse)]
     ListHashes,
@@ -43,12 +46,13 @@ enum NotificationsRequest {
 
 impl DerivedRequest for NotificationsRequest {
     fn additional_query_pairs(&self) -> Vec<(&str, String)> {
-        // The lists of hashes and IDs send fixed `fields`. `List` and `Get` send none here: their
-        // params build `fields` from `include_body` and `include_context`.
+        // The lists of hashes and IDs send fixed `fields`. `List`, `ListWithJson` and `Get` send
+        // none here: their params build `fields` from `include_body` and `include_context`.
         match self {
             NotificationsRequest::ListHashes => vec![("fields", NOTE_HASH_FIELDS.to_string())],
             NotificationsRequest::ListIds => vec![("fields", NOTE_ID_FIELDS.to_string())],
             NotificationsRequest::List
+            | NotificationsRequest::ListWithJson
             | NotificationsRequest::Get
             | NotificationsRequest::MarkRead
             | NotificationsRequest::MarkAllRead
@@ -127,6 +131,22 @@ mod tests {
         #[case] expected_path: String,
     ) {
         validate_wp_com_rest_v1_1_endpoint(endpoint.list(&params), &expected_path);
+    }
+
+    /// The same address as `list`: only what's kept of the answer differs.
+    #[rstest]
+    fn list_with_json(endpoint: NotificationsRequestEndpoint) {
+        let params = NotificationsParams {
+            query: every_filter(),
+            include_context: true,
+            ..Default::default()
+        };
+        validate_wp_com_rest_v1_1_endpoint(
+            endpoint.list_with_json(&params),
+            &format!(
+                "/notifications?{EVERY_FILTER}&{WHOLE_NOTE_FIELDS}%2Cheader%2Cbody%2Cnote_context"
+            ),
+        );
     }
 
     #[rstest]

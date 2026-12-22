@@ -28,6 +28,7 @@ use crate::{
     wp_content_u64_id,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 use wp_serde_helper::LenientVec;
 
@@ -868,6 +869,59 @@ impl From<RawNotificationsResponse> for NotificationsResponse {
     }
 }
 
+/// A page of notes, each with its JSON as the API sent it, for a cache that stores notes.
+///
+/// Store the JSON rather than the parsed note: a later version of the library can then read fields
+/// from it that this version doesn't have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(from = "RawNotificationsWithJsonResponse")]
+pub struct NotificationsWithJsonResponse {
+    /// The notes, newest first, without any in [`Self::unparsable_notes`].
+    pub notes: Vec<NotificationWithJson>,
+    /// The notes on the page that couldn't be parsed. Almost always empty.
+    #[uniffi(default = [])]
+    pub unparsable_notes: Vec<UnparsableNotification>,
+    /// The account's seen time, which apps set to the time of the newest note the user has seen.
+    pub last_seen_time: WpGmtDateTime,
+}
+
+/// A note, and the JSON it was parsed from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
+pub struct NotificationWithJson {
+    pub note: WpComNotification,
+    /// The note's JSON object, exactly as the API sent it.
+    pub json: String,
+}
+
+/// Reads the note's own JSON object, not the `note` and `json` pair that `Serialize` writes.
+impl<'de> Deserialize<'de> for NotificationWithJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let json = Box::<RawValue>::deserialize(deserializer)?;
+        let note = serde_json::from_str(json.get()).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            note,
+            json: json.get().to_string(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawNotificationsWithJsonResponse {
+    notes: LenientVec<NotificationWithJson>,
+    last_seen_time: WpGmtDateTime,
+}
+
+impl From<RawNotificationsWithJsonResponse> for NotificationsWithJsonResponse {
+    fn from(raw: RawNotificationsWithJsonResponse) -> Self {
+        let (notes, unparsable_notes) = sort_notes(raw.notes);
+        Self {
+            notes,
+            unparsable_notes,
+            last_seen_time: raw.last_seen_time,
+        }
+    }
+}
+
 /// A page of notes' IDs and hashes, newest first. Comparing them with the hashes your app stored
 /// from an earlier request shows which notes changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -1204,6 +1258,9 @@ mod de {
     }
 }
 
+mod tab;
+pub use tab::NotificationTab;
+
 mod writes;
 pub use writes::{
     NotificationReadChange, NotificationReadChanges, NotificationsReadAllParams,
@@ -1436,6 +1493,30 @@ mod tests {
             follow.meta.as_ref().and_then(|meta| meta.actor.clone()),
             None
         );
+    }
+
+    /// Each note keeps its JSON exactly as it came, with its spacing and the fields the model
+    /// doesn't have. A note that can't be parsed is listed as on a page without JSON.
+    #[test]
+    fn test_deserialize_notes_with_json() {
+        let kept_json = r#"{ "a_later_field": {"x": [1, 2]}, "id": 10000000002, "type": "like", "read": 1, "timestamp": "2026-01-02T03:04:05+00:00", "icon": "", "noticon": "", "url": "", "note_hash": 4000000002, "subject": [] }"#;
+        let page: NotificationsWithJsonResponse = serde_json::from_str(&format!(
+            r#"{{"last_seen_time":"1767312000","notes":[{kept_json},{{"id":10000000001,"type":"follow"}}]}}"#
+        ))
+        .expect("the page parses");
+
+        let [kept] = &page.notes[..] else {
+            panic!("Expected one note");
+        };
+        assert_eq!(kept.json, kept_json);
+        assert_eq!(kept.note.id, NotificationId(10_000_000_002));
+        assert!(kept.note.read);
+        let [unparsable] = &page.unparsable_notes[..] else {
+            panic!("Expected one unparsable note");
+        };
+        assert_eq!(unparsable.id, Some(NotificationId(10_000_000_001)));
+        assert_eq!(unparsable.note_type.as_deref(), Some("follow"));
+        assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
     }
 
     #[test]
