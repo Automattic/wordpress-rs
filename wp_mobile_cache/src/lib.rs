@@ -1,7 +1,7 @@
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::Action;
 use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput};
-use rusqlite::{Connection, Result as SqliteResult, params};
+use rusqlite::{Connection, Result as SqliteResult, Transaction, TransactionBehavior, params};
 use std::sync::{Arc, Mutex};
 
 use crate::repository::entity_state::EntityStateRepository;
@@ -500,6 +500,24 @@ impl WpApiCache {
     {
         let mut conn = self.inner.connection.lock().unwrap();
         f(&mut conn)
+    }
+
+    /// Runs `change` in a transaction, and commits it unless `change` fails.
+    ///
+    /// The transaction takes the write lock at its start. Use it to write something worked out from
+    /// what's stored: when another connection to the same file is writing, this waits for it, where a
+    /// transaction that only locks at its first write can fail after its reads.
+    pub fn write<R>(
+        &self,
+        change: impl FnOnce(&Transaction) -> Result<R, SqliteDbError>,
+    ) -> Result<R, SqliteDbError> {
+        self.execute(|connection| {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let result = change(&transaction)?;
+            transaction.commit()?;
+            Ok(result)
+        })
     }
 }
 
@@ -1216,6 +1234,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining_item, 100);
+    }
+
+    #[test]
+    fn test_a_write_that_fails_leaves_nothing_behind() {
+        let cache = WpApiCache::new(None).expect("the cache opens");
+        cache.perform_migrations().expect("the migrations run");
+        let user = WpComUserId(1);
+        let failed: Result<(), _> = cache.write(|transaction| {
+            WordPressComAccountRepository::get_or_create(transaction, user)?;
+            Err(SqliteDbError::SqliteError(
+                "a later step failed".to_string(),
+            ))
+        });
+        assert!(failed.is_err());
+        let account = || cache.execute(|conn| WordPressComAccountRepository::select(conn, user));
+        assert_eq!(account(), Ok(None));
+
+        let stored = cache
+            .write(|transaction| WordPressComAccountRepository::get_or_create(transaction, user))
+            .expect("the write succeeds");
+        assert_eq!(account(), Ok(Some(stored)));
     }
 
     #[test]
