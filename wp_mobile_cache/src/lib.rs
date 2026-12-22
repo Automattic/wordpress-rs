@@ -505,8 +505,9 @@ impl WpApiCache {
     /// Runs `change` in a transaction, and commits it unless `change` fails.
     ///
     /// The transaction takes the write lock at its start. Use it to write something worked out from
-    /// what's stored: when another connection to the same file is writing, this waits for it, where a
-    /// transaction that only locks at its first write can fail after its reads.
+    /// what's stored: when another connection to the same file is writing, this waits for it, up to the
+    /// connection's busy timeout. A transaction that only locks at its first write can fail after its
+    /// reads, without waiting.
     pub fn write<R>(
         &self,
         change: impl FnOnce(&Transaction) -> Result<R, SqliteDbError>,

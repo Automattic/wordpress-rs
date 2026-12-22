@@ -32,7 +32,7 @@ In Kotlin it's `client.makeNotificationService(cache, userId, language)`, and in
 | The next 80 | All there, with the same exception. A note that was read or got a like can show that later. |
 | Older ones | As they were. Some can be absent: see below. |
 
-A sync looks at the newest 100 only. When more than 100 notes arrived since the tab's last sync, the ones between those 100 and the notes stored before aren't in the cache, and `cached_notes` doesn't show that they're absent. Syncing another tab can leave the All tab with holes too, because it shows the older notes that the other tab stored, without the ones between them.
+A sync looks at the newest 100 only. When more than 100 notes arrived since the tab's last sync, the ones between those 100 and the notes stored before can be absent from the cache, and `cached_notes` doesn't show it. Syncing another tab can leave the All tab with holes too, because it shows the older notes that the other tab stored, without the ones between them.
 
 The newest 20 are the ones the server lists for the tab. For Likes and Subscribers, that can include a few notes of other types, which the tab doesn't show.
 

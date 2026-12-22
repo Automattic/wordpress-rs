@@ -267,8 +267,8 @@ impl NotificationService {
     ///
     /// The newest 20 are then as the server has them. The next 80 are there, but a change to one can
     /// show later: `Documentation/notification-sync.md` says when. Notes older than those stay as they
-    /// were, and when more than 100 notes arrived since the tab's last sync, the ones in between aren't
-    /// in the cache.
+    /// were, and when more than 100 notes arrived since the tab's last sync, some in between can
+    /// be absent.
     ///
     /// If it fails, what it had stored by then stays, and the next sync does the rest.
     pub async fn sync(
