@@ -49,6 +49,16 @@ impl ScriptedExecutor {
     pub(crate) fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
+
+    /// Forgets the requests sent so far.
+    pub(crate) fn clear_sent(&self) {
+        self.sent.lock().unwrap().clear();
+    }
+
+    /// How many steps no request has used yet.
+    pub(crate) fn steps_left(&self) -> usize {
+        self.steps.lock().unwrap().len()
+    }
 }
 
 #[async_trait]
