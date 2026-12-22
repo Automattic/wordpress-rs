@@ -8,7 +8,7 @@ CREATE TABLE `notifications` (
   `note_type` TEXT NOT NULL,          -- as the API sent it, e.g. comment
   `is_read` INTEGER NOT NULL,         -- 1 read, 0 unread
   `timestamp` INTEGER NOT NULL,       -- seconds since 1970. 0 for a note with no date
-  `note_hash` INTEGER NOT NULL,       -- the hash the whole note came with. Only compares with the hashes of notes requested the same way
+  `note_hash` INTEGER NOT NULL,       -- the hash the note came with. It depends on how the note was requested, so compare it only with hashes requested the same way
   `json` TEXT NOT NULL,               -- the note's JSON object, as the API sent it
 
   FOREIGN KEY (account_id) REFERENCES wordpress_com_accounts(rowid) ON DELETE CASCADE
@@ -48,9 +48,9 @@ CREATE TABLE `notification_tab_state` (
   `account_id` INTEGER NOT NULL,
   `tab` TEXT NOT NULL,                -- all, unread, comments, subscribers or likes
   `older_before` INTEGER,             -- the `before` of the tab's next older page, in seconds since 1970. NULL to start from the newest notes
-  `older_number` INTEGER,             -- the `number` of the tab's next older page. NULL until the tab's first sync
+  `older_number` INTEGER,             -- the `number` of the tab's next older page, which grows when more notes share one second than fit on a page. NULL until the tab's first sync
   `reached_end` INTEGER NOT NULL DEFAULT 0, -- 1 once the tab's oldest note has been reached
-  `newest_time` INTEGER,              -- the time of the newest note the tab's last sync listed, in seconds since 1970
+  `newest_time` INTEGER,              -- the time of the newest note the tab's last sync listed, in seconds since 1970. If the next sync's list doesn't reach back to it, there may be notes in between that neither had
 
   PRIMARY KEY (account_id, tab),
   FOREIGN KEY (account_id) REFERENCES wordpress_com_accounts(rowid) ON DELETE CASCADE

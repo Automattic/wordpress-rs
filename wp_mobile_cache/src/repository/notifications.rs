@@ -3,11 +3,14 @@
 //!
 //! The server keeps a hash for each note, which changes when the note does. A sync lists the notes'
 //! IDs and hashes, then downloads the notes whose hash isn't the stored one.
+//!
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
-//! Those are kept as listed only, with the hash they were listed with and the time they were asked
-//! for, so that a sync doesn't ask for them every time. A changed hash is a reason to ask again. So
-//! is enough time: the server leaves out a note it fails to build, and can keep listing it with the
-//! same hash.
+//! These are the listed-only notes. The cache keeps two things for each, so that a sync doesn't ask
+//! for it every time:
+//!
+//! - The hash it was listed with. A different hash is a reason to ask again.
+//! - The time it was last asked for. The server leaves out a note it fails to build, and can keep
+//!   listing it with the same hash, so enough time is a reason to ask again too.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
@@ -37,7 +40,7 @@ pub struct DbNotification {
 pub enum DbKnownHash {
     /// The note is stored, and came with this hash.
     Stored(u64),
-    /// The note is listed only.
+    /// The note is listed-only.
     ListedOnly {
         /// The hash it was listed with. `None` when it was asked for without listing it first.
         hash: Option<u64>,
@@ -130,11 +133,13 @@ pub struct DbNotificationSyncState {
 pub struct DbNotificationTabState {
     /// The `before` of the next older page. `None` to start from the newest notes.
     pub older_before: Option<i64>,
-    /// The `number` of the next older page. `None` until the tab's first sync.
+    /// The `number` of the next older page. It has to grow when more notes share one second than fit
+    /// on a page. `None` until the tab's first sync.
     pub older_number: Option<u32>,
     /// Whether the tab's oldest note has been reached.
     pub reached_end: bool,
-    /// The time of the newest note the tab's last sync listed.
+    /// The time of the newest note the tab's last sync listed. If the next sync's list doesn't reach
+    /// back to it, there may be notes in between that neither list had.
     pub newest_time: Option<i64>,
 }
 
@@ -173,7 +178,7 @@ impl NotificationRepository {
         Ok(())
     }
 
-    /// Records a note as listed only: the server listed it with `hash`, and it didn't come when it
+    /// Records a note as listed-only: the server listed it with `hash`, and it didn't come when it
     /// was asked for at `asked_at`, or came and couldn't be parsed (`parse_error`). Deletes the
     /// stored note, if there is one.
     pub fn record_listed_only(
@@ -309,7 +314,7 @@ impl NotificationRepository {
         )
     }
 
-    /// How many of the account's notes are listed only, for either reason.
+    /// How many of the account's notes are listed-only, for either reason.
     pub fn count_listed_only(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -321,7 +326,7 @@ impl NotificationRepository {
         )
     }
 
-    /// How many of the account's notes are listed only because they couldn't be parsed.
+    /// How many of the account's notes are listed-only because they couldn't be parsed.
     pub fn count_unparsable(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -348,10 +353,13 @@ impl NotificationRepository {
     /// `window` that pass `filter` and aren't in `listed`. For a list that was itself filtered, such
     /// as one of unread notes, pass the same filter.
     ///
-    /// Ask the server about these notes before deleting them. One may be deleted there, but its time
-    /// may also have moved out of the window. A new event, such as another like, moves a note's time
-    /// forward, and a withdrawn like can move it back. After a filtered list, it may no longer pass
-    /// the filter.
+    /// The server may still have these notes, so ask it before deleting them. `list_hashes` with their
+    /// IDs, and a `number` as large as their count, lists the ones that exist. A note is missing from
+    /// the list but still exists when:
+    ///
+    /// - Its time moved out of the window. A new event, such as another like, moves a note's time
+    ///   forward, and a withdrawn like can move it back.
+    /// - The list was filtered, and the note no longer passes the filter.
     pub fn unlisted(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -377,7 +385,7 @@ impl NotificationRepository {
         Ok(ids.into_iter().filter(|id| !listed.contains(id)).collect())
     }
 
-    /// Forgets the listed only notes that aren't in `listed`. Call it with a list of all the
+    /// Forgets the listed-only notes that aren't in `listed`. Call it with a list of all the
     /// account's notes: these notes have no time or type, so there's no telling whether a narrower
     /// list should have had them.
     pub fn retain_listed_only(
@@ -395,7 +403,7 @@ impl NotificationRepository {
         Ok(())
     }
 
-    /// Deletes what the cache has of a note, stored or listed only. Returns whether it had any.
+    /// Deletes what the cache has of a note, stored or listed-only. Returns whether it had any.
     pub fn delete(
         transaction: &impl InTransaction,
         account: RowId,
@@ -532,7 +540,7 @@ mod tests {
     use rusqlite::{Connection, Transaction};
     use wp_api::wp_com::me::WpComUserId;
 
-    /// When [`list_only`] says a note was asked for.
+    /// When [`store_listed_only`] says a note was asked for.
     const ASKED_AT: i64 = 1_700_000_000;
 
     fn conn() -> Connection {
@@ -606,7 +614,7 @@ mod tests {
         }
     }
 
-    fn list_only(
+    fn store_listed_only(
         conn: &Connection,
         account: RowId,
         n: u64,
@@ -625,7 +633,7 @@ mod tests {
         });
     }
 
-    fn listed_only(hash: Option<u64>) -> Option<DbKnownHash> {
+    fn known_listed_only(hash: Option<u64>) -> Option<DbKnownHash> {
         Some(DbKnownHash::ListedOnly {
             hash,
             asked_at: ASKED_AT,
@@ -655,7 +663,7 @@ mod tests {
             .remove(&id(n))
     }
 
-    /// How many notes are listed only, and how many of them couldn't be parsed.
+    /// How many notes are listed-only, and how many of them couldn't be parsed.
     fn listed_only_counts(conn: &Connection, account: RowId) -> (u64, u64) {
         (
             NotificationRepository::count_listed_only(conn, account)
@@ -771,17 +779,17 @@ mod tests {
         let account = account(&conn, 1);
         assert_eq!(known_hash(&conn, account, 1), None);
 
-        list_only(&conn, account, 1, Some(5), None);
-        assert_eq!(known_hash(&conn, account, 1), listed_only(Some(5)));
+        store_listed_only(&conn, account, 1, Some(5), None);
+        assert_eq!(known_hash(&conn, account, 1), known_listed_only(Some(5)));
         assert_eq!(listed_only_counts(&conn, account), (1, 0));
 
         Note::new(1, 200_000).store(&conn, account);
         assert_eq!(known_hash(&conn, account, 1), Some(DbKnownHash::Stored(1)));
         assert_eq!(listed_only_counts(&conn, account), (0, 0));
 
-        list_only(&conn, account, 1, None, Some("missing field `read`"));
+        store_listed_only(&conn, account, 1, None, Some("missing field `read`"));
         assert!(everything(&conn, account).is_empty());
-        assert_eq!(known_hash(&conn, account, 1), listed_only(None));
+        assert_eq!(known_hash(&conn, account, 1), known_listed_only(None));
         assert_eq!(listed_only_counts(&conn, account), (1, 1));
     }
 
@@ -789,7 +797,7 @@ mod tests {
     fn test_asking_for_a_listed_only_note_again_moves_its_time() {
         let conn = conn();
         let account = account(&conn, 1);
-        list_only(&conn, account, 1, Some(5), None);
+        store_listed_only(&conn, account, 1, Some(5), None);
         let later = ASKED_AT + 60;
         commit(&conn, |transaction| {
             NotificationRepository::record_listed_only(
@@ -819,12 +827,15 @@ mod tests {
             ..Note::new(1, 200_000)
         }
         .store(&conn, account);
-        list_only(&conn, account, 2, Some(u64::MAX), None);
+        store_listed_only(&conn, account, 2, Some(u64::MAX), None);
         assert_eq!(
             known_hash(&conn, account, 1),
             Some(DbKnownHash::Stored(u64::MAX))
         );
-        assert_eq!(known_hash(&conn, account, 2), listed_only(Some(u64::MAX)));
+        assert_eq!(
+            known_hash(&conn, account, 2),
+            known_listed_only(Some(u64::MAX))
+        );
     }
 
     #[test]
@@ -904,12 +915,12 @@ mod tests {
         let conn = conn();
         let account = account(&conn, 1);
         Note::new(1, 200_000).store(&conn, account);
-        list_only(&conn, account, 2, Some(2), None);
-        list_only(&conn, account, 3, Some(3), None);
+        store_listed_only(&conn, account, 2, Some(2), None);
+        store_listed_only(&conn, account, 3, Some(3), None);
         commit(&conn, |transaction| {
             NotificationRepository::retain_listed_only(transaction, account, &ids(&[2]))
         });
-        assert_eq!(known_hash(&conn, account, 2), listed_only(Some(2)));
+        assert_eq!(known_hash(&conn, account, 2), known_listed_only(Some(2)));
         assert_eq!(known_hash(&conn, account, 3), None);
         assert_eq!(everything(&conn, account), [1], "Stored notes stay");
     }
@@ -919,7 +930,7 @@ mod tests {
         let conn = conn();
         let account = account(&conn, 1);
         Note::new(1, 200_000).store(&conn, account);
-        list_only(&conn, account, 2, None, None);
+        store_listed_only(&conn, account, 2, None, None);
         let delete = |n| {
             commit(&conn, |transaction| {
                 NotificationRepository::delete(transaction, account, id(n))
@@ -987,7 +998,7 @@ mod tests {
     /// Fills every notification table for `account`.
     fn fill(conn: &Connection, account: RowId) {
         Note::new(1, 200_000).store(conn, account);
-        list_only(conn, account, 2, Some(5), None);
+        store_listed_only(conn, account, 2, Some(5), None);
         NotificationRepository::set_sync_state(
             conn,
             account,
