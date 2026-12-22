@@ -1,9 +1,15 @@
 //! An account's WordPress.com notifications (notes), stored as the API sent them, and how far their
 //! sync has got.
 //!
-//! The server keeps a hash for each note, which changes when the server builds the note again and
-//! something in it changed. A sync lists the notes' IDs and hashes, then downloads the notes whose
-//! hash isn't the stored one.
+//! The server keeps a hash for each note. A sync lists the notes' IDs and hashes, then downloads the
+//! notes whose hash isn't the stored one. Two things about hashes matter to a sync:
+//!
+//! - A different hash doesn't have to mean that the note changed. Building a note again can give it a
+//!   new hash with nothing to see, and asking for notes in another language gives them new hashes.
+//! - The same hash doesn't mean that nothing changed. A new event, such as another like, and marking
+//!   a note read leave the hash as it was until the server builds the note again. The stored time or
+//!   read state is then out of date. A note's place in a list, which is newest first, or in a list
+//!   of unread notes can show it.
 //!
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
 //! These are the listed-only notes. The cache keeps two things for each, so that a sync doesn't ask
@@ -13,7 +19,8 @@
 //!   server has no hash for gets a new one in every list.
 //! - The time it was last asked for. When the hash is always new, it says whether enough time has
 //!   passed to ask again. When the hash stays the same, it says when to ask anyway: the server leaves
-//!   out a note it fails to build, and can keep listing it with the same hash.
+//!   out a note it fails to build, and can keep listing it with the same hash. A time after now means
+//!   that the device's clock was changed, so it says nothing.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
@@ -100,7 +107,8 @@ impl From<NotificationTab> for DbNotificationFilter {
 ///
 /// - A list shorter than asked for had every note from its start back, so it has no `after`.
 /// - A full list may have left out notes that share its oldest note's second, so `after` is that
-///   second.
+///   second. The list has no times, and a stored one can be out of date: see
+///   [`NotificationRepository::times`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DbNotificationWindow {
     /// Only notes after this second.
@@ -126,7 +134,7 @@ impl DbNotificationWindow {
 /// When an account's notifications were last synced, and its seen time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DbNotificationSyncState {
-    /// When the newest notes were last synced.
+    /// When the newest notes of [`NotificationTab::All`] were last synced.
     pub last_synced_at: Option<i64>,
     /// The account's seen time, as the server last sent it. Apps set it to the time of the newest
     /// note the user has seen.
@@ -137,7 +145,9 @@ pub struct DbNotificationSyncState {
 /// are the parameters of [`NotificationsQuery`](wp_api::wp_com::notifications::NotificationsQuery).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DbNotificationTabState {
-    /// The `before` of the next older page. `None` to start from the newest notes.
+    /// The `before` of the next older page. `None` to start from the newest notes. A time taken from
+    /// a stored note can be out of date, and one that's too old skips the notes in between: see
+    /// [`NotificationRepository::times`].
     pub older_before: Option<i64>,
     /// The `number` of the next older page. It has to grow when more notes share one second than fit
     /// on a page. `None` until the tab's first sync.
@@ -248,7 +258,7 @@ impl NotificationRepository {
 
     /// The time of each of `ids` that's stored. The server's time for a note can be different even when
     /// its hash is the same: a new event changes the time at once, and leaves the hash as it was until
-    /// the server builds the note again.
+    /// the server builds the note again. Download a note again to be sure of its time.
     pub fn times(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -367,7 +377,8 @@ impl NotificationRepository {
     ///
     /// The server may still have these notes, so ask it before deleting them. `list_hashes` with their
     /// IDs, and a `number` as large as their count, lists the ones it still has: 200 at most in one
-    /// request. A note can be missing from the list and still exist when:
+    /// request. Download those again even when their hash is the stored one, because their stored time
+    /// or read state is out of date. A note can be missing from the list and still exist when:
     ///
     /// - Its time moved out of the window. A new event, such as another like, moves a note's time
     ///   forward, and a withdrawn like can move it back.
@@ -453,13 +464,14 @@ impl NotificationRepository {
             .unwrap_or_default())
     }
 
-    /// Replaces the account's sync state.
+    /// Replaces the account's sync state. Read the state in the same transaction, not before a
+    /// request: another sync can change it in the meantime.
     pub fn set_sync_state(
-        executor: &impl QueryExecutor,
+        transaction: &impl InTransaction,
         account: RowId,
         state: &DbNotificationSyncState,
     ) -> Result<(), SqliteDbError> {
-        executor.execute(
+        transaction.execute(
             "INSERT INTO notification_sync_state (account_id, last_synced_at, last_seen_time)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(account_id) DO UPDATE SET
@@ -493,14 +505,16 @@ impl NotificationRepository {
             .unwrap_or_default())
     }
 
-    /// Replaces where `tab` is up to.
+    /// Replaces where `tab` is up to. Read the state in the same transaction, not before a request:
+    /// another sync can change it in the meantime, and a place worked out from the old one can then
+    /// skip notes.
     pub fn set_tab_state(
-        executor: &impl QueryExecutor,
+        transaction: &impl InTransaction,
         account: RowId,
         tab: NotificationTab,
         state: &DbNotificationTabState,
     ) -> Result<(), SqliteDbError> {
-        executor.execute(
+        transaction.execute(
             "INSERT INTO notification_tab_state
                (account_id, tab, older_before, older_number, reached_end, newest_time)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -808,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn test_asking_for_a_listed_only_note_again_moves_its_time() {
+    fn test_asking_for_a_listed_only_note_again_replaces_what_is_known_of_it() {
         let conn = conn();
         let account = account(&conn, 1);
         store_listed_only(&conn, account, 1, Some(5), None);
@@ -818,18 +832,19 @@ mod tests {
                 transaction,
                 account,
                 id(1),
-                Some(5),
-                None,
+                Some(6),
+                Some("missing field `read`"),
                 later,
             )
         });
         assert_eq!(
             known_hash(&conn, account, 1),
             Some(DbKnownHash::ListedOnly {
-                hash: Some(5),
+                hash: Some(6),
                 asked_at: later,
             })
         );
+        assert_eq!(listed_only_counts(&conn, account), (1, 1));
     }
 
     #[test]
@@ -986,8 +1001,9 @@ mod tests {
                 last_seen_time: None,
             },
         ] {
-            NotificationRepository::set_sync_state(&conn, account, &state)
-                .expect("the sync state is stored");
+            commit(&conn, |transaction| {
+                NotificationRepository::set_sync_state(transaction, account, &state)
+            });
             assert_eq!(read(), state);
         }
     }
@@ -1011,8 +1027,14 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            NotificationRepository::set_tab_state(&conn, account, NotificationTab::Likes, &state)
-                .expect("the tab state is stored");
+            commit(&conn, |transaction| {
+                NotificationRepository::set_tab_state(
+                    transaction,
+                    account,
+                    NotificationTab::Likes,
+                    &state,
+                )
+            });
             assert_eq!(read(NotificationTab::Likes), state);
         }
         assert_eq!(
@@ -1025,25 +1047,23 @@ mod tests {
     fn fill(conn: &Connection, account: RowId) {
         Note::new(1, 200_000).store(conn, account);
         store_listed_only(conn, account, 2, Some(5), None);
-        NotificationRepository::set_sync_state(
-            conn,
-            account,
-            &DbNotificationSyncState {
-                last_synced_at: Some(1),
-                ..Default::default()
-            },
-        )
-        .expect("the sync state is stored");
-        NotificationRepository::set_tab_state(
-            conn,
-            account,
-            NotificationTab::Likes,
-            &DbNotificationTabState {
-                reached_end: true,
-                ..Default::default()
-            },
-        )
-        .expect("the tab state is stored");
+        let sync_state = DbNotificationSyncState {
+            last_synced_at: Some(1),
+            ..Default::default()
+        };
+        let tab_state = DbNotificationTabState {
+            reached_end: true,
+            ..Default::default()
+        };
+        commit(conn, |transaction| {
+            NotificationRepository::set_sync_state(transaction, account, &sync_state)?;
+            NotificationRepository::set_tab_state(
+                transaction,
+                account,
+                NotificationTab::Likes,
+                &tab_state,
+            )
+        });
     }
 
     fn row_counts(conn: &Connection, account: RowId) -> [i64; 4] {

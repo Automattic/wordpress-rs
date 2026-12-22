@@ -851,7 +851,8 @@ pub struct NotificationsResponse {
     /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
     /// Whether the server ran low on time or memory and stopped early. The notes it left out come
-    /// after these: ask again, or page on from the last note, to get them.
+    /// after these: ask again, or page on from the last note, to get them. When the page has no notes,
+    /// ask for the notes one at a time: the server doesn't stop early for a single note.
     #[uniffi(default = false)]
     pub incomplete: bool,
 }
@@ -892,7 +893,8 @@ pub struct NotificationsWithJsonResponse {
     /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
     /// Whether the server ran low on time or memory and stopped early. The notes it left out come
-    /// after these: ask again, or page on from the last note, to get them.
+    /// after these: ask again, or page on from the last note, to get them. When the page has no notes,
+    /// ask for the notes one at a time: the server doesn't stop early for a single note.
     #[uniffi(default = false)]
     pub incomplete: bool,
 }
@@ -939,7 +941,8 @@ impl From<RawNotificationsWithJsonResponse> for NotificationsWithJsonResponse {
 }
 
 /// A page of notes' IDs and hashes, newest first. Comparing them with the hashes your app stored
-/// from an earlier request shows which notes changed.
+/// from an earlier request shows which notes to fetch again. It can miss a change: a new event, such
+/// as another like, leaves a note's hash as it was until the server builds the whole note again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawNotificationHashesResponse")]
 pub struct NotificationHashesResponse {

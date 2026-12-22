@@ -37,7 +37,7 @@ CREATE UNIQUE INDEX idx_notification_listed_only_note ON notification_listed_onl
 -- When an account's notifications were last synced, and its seen time.
 CREATE TABLE `notification_sync_state` (
   `account_id` INTEGER PRIMARY KEY,
-  `last_synced_at` INTEGER,           -- when the newest notes were last synced, in seconds since 1970
+  `last_synced_at` INTEGER,           -- when the newest notes of the All tab were last synced, in seconds since 1970
   `last_seen_time` INTEGER,           -- the seen time, as the server last sent it, in seconds since 1970. Apps set it to the time of the newest note the user has seen
 
   FOREIGN KEY (account_id) REFERENCES wordpress_com_accounts(rowid) ON DELETE CASCADE
