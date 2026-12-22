@@ -84,6 +84,8 @@ struct Server {
     random: Random,
     /// Whether pages are cut short now and then.
     cuts_pages: bool,
+    /// Whether things happen between a sync's requests too.
+    changes_between_requests: bool,
 }
 
 impl Server {
@@ -241,7 +243,14 @@ impl RequestExecutor for ServerExecutor {
     ) -> Result<WpNetworkResponse, RequestExecutionError> {
         let url = Url::parse(&request.url().0).expect("a valid URL");
         let query = url.query_pairs().into_owned().collect();
-        let answer = self.0.lock().expect("the server is up").answer(&query);
+        let mut server = self.0.lock().expect("the server is up");
+        if server.changes_between_requests {
+            for _ in 0..server.random.below(4) {
+                server.change();
+            }
+        }
+        let answer = server.answer(&query);
+        drop(server);
         Ok(WpNetworkResponse {
             body: answer.to_string().into_bytes(),
             status_code: 200,
@@ -284,6 +293,7 @@ impl World {
             last_language: "en".to_string(),
             random: Random(seed),
             cuts_pages: true,
+            changes_between_requests: false,
         })));
         let now = Arc::new(AtomicI64::new(START));
         let clock = now.clone();
@@ -425,6 +435,15 @@ async fn test_the_cache_follows_a_server_that_random_things_happen_to() {
             // A note that didn't come last time waits before it's asked for again. The first sync
             // after the wait has it.
             world.with_server(|server| server.now += ASK_AGAIN_AFTER);
+            if world.with_server(|server| server.random.one_in(3)) {
+                // What this sync gets wrong, because of what happens while it runs, the next one fixes.
+                world.with_server(|server| server.changes_between_requests = true);
+                world.sync(tab).await;
+                world.with_server(|server| {
+                    server.changes_between_requests = false;
+                    server.now += ASK_AGAIN_AFTER;
+                });
+            }
             world.sync(tab).await;
             let wrong = world.check(tab);
             assert_eq!(

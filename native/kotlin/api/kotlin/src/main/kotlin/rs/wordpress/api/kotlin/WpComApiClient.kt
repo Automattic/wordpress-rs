@@ -70,8 +70,8 @@ class WpComApiClient(
      * offline.
      *
      * The cache's migrations must have run. [language] is the one the notifications are written in:
-     * pass the app's. Call `removeWordpressComAccount` on the cache on sign-out to delete what it
-     * stores.
+     * pass the app's. Call `cache.cache.removeWordpressComAccount(userId)` on sign-out to delete what
+     * it stores.
      *
      * Create one per account and share it: its requests take turns, and a second instance would send
      * alongside it.

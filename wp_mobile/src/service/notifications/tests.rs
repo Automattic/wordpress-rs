@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::testing::scripted::{ScriptedExecutor, Step, delegate};
+use futures::channel::oneshot;
 use rstest::rstest;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -760,6 +761,54 @@ async fn test_removing_a_note_sends_nothing() {
     assert!(!remove().await);
     assert_eq!(world.shown(), [4, 3, 2]);
     assert!(world.requests().is_empty());
+}
+
+/// The refresh is called while the sync's first request is in flight. It sends its own only after the
+/// sync has stored what it got.
+#[tokio::test]
+async fn test_calls_take_turns() {
+    let world = World::new();
+    let (release, held) = oneshot::channel();
+    world
+        .executor
+        .push(Step::Hold(held, 200, list(&[(2, 2), (1, 1)])));
+    let refreshed = note_with(1, 1, "title", json!("Second"));
+    world.answer(&[page(&[note(2, 2), note(1, 1)]), page(&[refreshed])]);
+
+    let sync = world.service.sync(NotificationTab::All);
+    let refresh = world.service.refresh_note(id(1));
+    let release = async {
+        assert_eq!(world.requests().len(), 2, "The refresh waits");
+        release.send(()).expect("the sync is waiting");
+    };
+    let (synced, refreshed, ()) = futures::join!(sync, refresh, release);
+    synced.expect("the sync succeeds");
+    refreshed.expect("the refresh succeeds");
+    assert_eq!(world.asked(), [downloaded(&[1])]);
+    let notes = world.notes(NotificationTab::All);
+    assert_eq!(notes[1].title.as_deref(), Some("Second"));
+}
+
+/// The answer comes after the user signed out, so it must not bring the account's notes back.
+#[tokio::test]
+async fn test_a_sync_stores_nothing_after_the_user_signed_out() {
+    let world = World::synced().await;
+    let (release, held) = oneshot::channel();
+    world.executor.push(Step::Hold(held, 200, list(&[(5, 5)])));
+    world.answer(&[page(&[note(5, 5)])]);
+    let sign_out = async {
+        let removed = world.cache.remove_wordpress_com_account(WpComUserId(1));
+        assert_eq!(removed, Ok(true));
+        release.send(()).expect("the sync is waiting");
+    };
+    let (synced, ()) = futures::join!(world.service.sync(NotificationTab::All), sign_out);
+    assert!(matches!(synced, Err(NotificationServiceError::Database(_))));
+    let stored: i64 = world.cache.execute(|connection| {
+        connection
+            .query_row("SELECT COUNT(*) FROM notifications", [], |row| row.get(0))
+            .expect("the notes are counted")
+    });
+    assert_eq!(stored, 0);
 }
 
 #[tokio::test]
