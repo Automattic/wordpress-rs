@@ -129,7 +129,7 @@ pub enum DbTable {
     ReaderSavedPostUrls,
     /// WordPress.com notifications, one per note per account
     Notifications,
-    /// Notes the server lists that didn't come or couldn't be parsed
+    /// Notes the server lists that didn't come when asked for, or couldn't be parsed
     NotificationListedOnly,
     /// When each account's notifications were last synced, and its seen time
     NotificationSyncState,

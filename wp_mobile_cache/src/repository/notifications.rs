@@ -210,8 +210,11 @@ impl NotificationRepository {
         Ok(())
     }
 
-    /// Records a note as listed-only: the server listed it with `hash`, and it didn't come when it
-    /// was asked for at `asked_at`, or came and couldn't be parsed (`parse_error`).
+    /// Records a note as listed-only: it was asked for at `asked_at`, and it didn't come or couldn't be
+    /// parsed.
+    ///
+    /// `hash` is the one the server listed it with, or `None` when it was asked for without listing it
+    /// first. `parse_error` is why it couldn't be parsed, or `None` when it didn't come.
     ///
     /// Deletes the stored note, if there is one, even when the server only failed to build the note
     /// this time. Don't call it for a note missing from a page whose `incomplete` is `true`: the server
@@ -617,7 +620,8 @@ mod tests {
         ns.iter().map(|n| id(*n)).collect()
     }
 
-    /// A read like in English with the hash `n`, to override fields of.
+    /// A note to store. [`Self::new`] makes a like that the user has read, in English, with the hash
+    /// `n`. Tests override the fields they're about.
     struct Note {
         n: u64,
         time: i64,
@@ -709,7 +713,7 @@ mod tests {
 
     fn known_note(conn: &Connection, account: RowId, n: u64) -> Option<DbKnownNote> {
         NotificationRepository::known_notes(conn, account, &[id(n)])
-            .expect("the hashes are read")
+            .expect("the notes are read")
             .remove(&id(n))
     }
 
@@ -930,7 +934,7 @@ mod tests {
         Note::new(last, 200_000).store(&conn, account);
         let asked: Vec<_> = (1..=last).map(id).collect();
         let known = NotificationRepository::known_notes(&conn, account, &asked)
-            .expect("the hashes are read");
+            .expect("the notes are read");
         assert_eq!(known.into_keys().collect::<HashSet<_>>(), ids(&[1, last]));
     }
 
