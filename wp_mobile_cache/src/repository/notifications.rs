@@ -11,9 +11,9 @@
 //!
 //! - The hash it was listed with. A different hash can mean that the note changed. But a note the
 //!   server has no hash for gets a new one in every list.
-//! - The time it was last asked for. It keeps a sync from asking too often for a note whose hash is
-//!   always new. It's also a reason to ask again for one whose hash stays the same, because the server
-//!   leaves out a note it fails to build, and can keep listing it with the same hash.
+//! - The time it was last asked for. When the hash is always new, it says whether enough time has
+//!   passed to ask again. When the hash stays the same, it says when to ask anyway: the server leaves
+//!   out a note it fails to build, and can keep listing it with the same hash.
 //!
 //! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
@@ -246,9 +246,9 @@ impl NotificationRepository {
         Ok(stored.into_iter().chain(listed_only).collect())
     }
 
-    /// The time of each of `ids` that's stored. The server's can be different even when the note's hash
-    /// is the same: a new event changes the time at once, and the hash only when the server builds the
-    /// note again.
+    /// The time of each of `ids` that's stored. The server's time for a note can be different
+    /// even when its hash is the same. A new event changes the time at once, but the hash only when the
+    /// server builds the note again.
     pub fn times(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -258,8 +258,8 @@ impl NotificationRepository {
         Self::select_by_ids(executor, account, ids, select, |row| row.get(1))
     }
 
-    /// Whether the user has read each of `ids` that's stored. As with [`Self::times`], the server's
-    /// answer can be different even when the note's hash is the same.
+    /// Whether the user has read each of `ids` that's stored. As with [`Self::times`], this
+    /// can be different on the server even when the note's hash is the same.
     pub fn read_states(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -924,7 +924,7 @@ mod tests {
         assert_eq!(unlisted, [id(1)]);
     }
 
-    /// Both the window and the filter take values in the query.
+    /// The window's values and the filter's go into one query, so this fails if they're mixed up.
     #[test]
     fn test_a_window_and_types_narrow_what_is_unlisted_together() {
         let conn = conn();
@@ -1071,11 +1071,11 @@ mod tests {
         assert!(everything(&conn, second).is_empty());
         assert_eq!(known_hash(&conn, second, 1), None);
         assert_eq!(known_hash(&conn, second, 2), None);
-        let listed_only = |account| {
+        let ids_listed_only = |account| {
             NotificationRepository::listed_only_ids(&conn, account).expect("the notes are read")
         };
-        assert_eq!(listed_only(first), ids(&[2]));
-        assert!(listed_only(second).is_empty());
+        assert_eq!(ids_listed_only(first), ids(&[2]));
+        assert!(ids_listed_only(second).is_empty());
 
         fill(&conn, second);
         commit(&conn, |transaction| {
