@@ -18,7 +18,7 @@ CREATE UNIQUE INDEX idx_notifications_note ON notifications(account_id, note_id)
 CREATE INDEX idx_notifications_timestamp ON notifications(account_id, timestamp);
 
 -- A note the server lists by ID that can't be stored: it didn't come when it was asked for, or it
--- came and couldn't be parsed. Its hash says when to ask again: once the server lists another one.
+-- came and couldn't be parsed. It's asked for again once the server lists it with a different hash.
 -- A note is in this table or in `notifications`, never in both.
 CREATE TABLE `notification_listed_only` (
   `rowid` INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,7 +36,7 @@ CREATE UNIQUE INDEX idx_notification_listed_only_note ON notification_listed_onl
 CREATE TABLE `notification_sync_state` (
   `account_id` INTEGER PRIMARY KEY,
   `last_synced_at` INTEGER,           -- when the newest notes were last synced, in seconds since 1970
-  `last_seen_time` INTEGER,           -- the seen time, as the server last sent it, in seconds since 1970. Notes after it are new to the user
+  `last_seen_time` INTEGER,           -- the seen time, as the server last sent it, in seconds since 1970. Apps set it to the time of the newest note the user has seen
 
   FOREIGN KEY (account_id) REFERENCES wordpress_com_accounts(rowid) ON DELETE CASCADE
 ) STRICT;

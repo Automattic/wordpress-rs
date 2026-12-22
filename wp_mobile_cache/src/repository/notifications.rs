@@ -1,12 +1,13 @@
 //! An account's WordPress.com notifications (notes), stored as the API sent them, and how far their
 //! sync has got.
 //!
-//! A sync lists the notes' IDs and hashes, then downloads the notes whose hash isn't the stored one.
+//! The server keeps a hash for each note, which changes when the note does. A sync lists the notes'
+//! IDs and hashes, then downloads the notes whose hash isn't the stored one.
 //! Some listed notes can't be stored: the API doesn't send them when asked, or they can't be parsed.
 //! Those are kept as listed only, with the hash they were listed with, so that a sync doesn't ask for
 //! them again until their hash changes.
 //!
-//! Every time here is in seconds since 1970. A note with no date has the time 0, so it sorts last.
+//! Times are in seconds since 1970. A note with no date has the time 0, so it sorts last.
 
 use crate::{
     RowId, SqliteDbError,
@@ -122,11 +123,13 @@ impl DbNotificationWindow {
 pub struct DbNotificationSyncState {
     /// When the newest notes were last synced.
     pub last_synced_at: Option<i64>,
-    /// The seen time, as the server last sent it.
+    /// The account's seen time, as the server last sent it. Apps set it to the time of the newest
+    /// note the user has seen.
     pub last_seen_time: Option<i64>,
 }
 
-/// Where one tab of an account's notifications is up to in loading older notes.
+/// Where one tab of an account's notifications is up to in loading older notes. `before` and `number`
+/// are the parameters of [`NotificationsQuery`](wp_api::wp_com::notifications::NotificationsQuery).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DbNotificationTabState {
     /// The `before` of the next older page. `None` to start from the newest notes.
