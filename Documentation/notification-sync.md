@@ -46,4 +46,4 @@ The API leaves out a note that it fails to build, and doesn't say so. It does th
 
 - **A stored note that stops coming** stays for a day, and every sync that lists it asks for it again. So a passing failure on the server doesn't take a note out of the list. A note that the user can't see any more stays for that day too.
 - **A note that was never stored** isn't shown. The service asks for it again after a day, or sooner when its hash changes.
-- **A note deleted on the server** goes at the next sync whose list should have had it. The service asks the server whether the note exists before it deletes it. If the answer has no notes at all, it may be because of a failure on the server, so the note stays, as one that doesn't come does.
+- **A note deleted on the server** goes at the next sync whose list should have had it. The service asks the server whether the note exists before it deletes it. An answer with no notes at all can mean that the server failed, so the service doesn't delete anything then. It treats the note as one that stopped coming.

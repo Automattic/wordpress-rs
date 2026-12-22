@@ -31,6 +31,9 @@
 //! about the notes that didn't come, because the server deletes some notes when it finds, while building
 //! them, that they're no longer valid, such as one about a comment that's in the trash.
 //!
+//! **When the server fails.** If a query fails on the server, the API answers as if it found no notes. So
+//! an empty answer never deletes a note.
+//!
 //! [`NotificationRepository`] says more about hashes, times and languages.
 
 use futures::future::try_join;
@@ -66,7 +69,7 @@ const DOWNLOAD_AT_A_TIME: usize = 100;
 /// The most notes the API lists in one request.
 const MAX_LIST_SIZE: usize = 200;
 
-/// The most notes [`NotificationService::existing`] asks about at once: it adds one more to them.
+/// The most notes [`NotificationService::hashes_of_existing`] asks about at once: it adds one more to them.
 const MAX_CHECKED: usize = MAX_LIST_SIZE - 1;
 
 const DAY: i64 = 86_400;
@@ -108,7 +111,7 @@ impl From<SqliteDbError> for NotificationServiceError {
 pub struct NotificationSyncResult {
     /// How many notes were downloaded, counting the newest ones that every sync downloads.
     pub downloaded_count: u64,
-    /// How many notes were asked for and didn't come, or couldn't be parsed.
+    /// How many notes didn't come or couldn't be parsed, without the deleted ones.
     pub missing_count: u64,
     /// How many notes were deleted from the cache because the server doesn't have them any more.
     pub deleted_count: u64,
@@ -121,8 +124,8 @@ pub enum NotificationRefreshResult {
     Stored,
     /// The server doesn't have the note any more, and neither does the cache.
     Deleted,
-    /// The server has the note and it didn't come, or it couldn't be parsed. If the cache has an older
-    /// copy, it stays for up to a day, in case the note comes again.
+    /// The note didn't come or couldn't be parsed, and the server didn't say that it's gone. If the cache
+    /// has an older copy, it stays for up to a day, in case the note comes again.
     Unavailable,
 }
 
@@ -621,7 +624,7 @@ impl NotificationService {
         progress: &mut Progress,
     ) -> Result<(), NotificationServiceError> {
         for ids in ids.chunks(MAX_CHECKED) {
-            let Some(hashes) = self.existing(ids, language).await? else {
+            let Some(hashes) = self.hashes_of_existing(ids, language).await? else {
                 self.record_all_missing(ids, &HashMap::new())?;
                 progress.missing_count += ids.len() as u64;
                 continue;
@@ -643,7 +646,7 @@ impl NotificationService {
     ) -> Result<(), NotificationServiceError> {
         let did_not_come = std::mem::take(&mut progress.did_not_come);
         for ids in did_not_come.chunks(MAX_CHECKED) {
-            let Some(hashes) = self.existing(ids, language).await? else {
+            let Some(hashes) = self.hashes_of_existing(ids, language).await? else {
                 continue;
             };
             let gone: Vec<NotificationId> = ids
@@ -661,7 +664,7 @@ impl NotificationService {
     ///
     /// When a query fails on the server, the API answers as if it found no notes. So this also asks for a
     /// note that the server should have, and an answer with no notes says nothing.
-    async fn existing(
+    async fn hashes_of_existing(
         &self,
         ids: &[NotificationId],
         language: WPComLanguage,
