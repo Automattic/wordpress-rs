@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NotificationsResponse.incomplete`, which is `true` when WordPress.com ran low on time or memory and left notes off the end of the page. `NotificationsWithJsonResponse` has it too.
 - **Internal:** `wp_mobile_cache` has tables for WordPress.com notifications, and `NotificationRepository` to read and write them. For each account, they keep its notes, as the JSON the API sent, and how far each tab has loaded older ones. Removing the account with `remove_wordpress_com_account` deletes all of it.
 
+### Changed
+
+- **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added
