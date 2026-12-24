@@ -445,11 +445,11 @@ impl WpApiCache {
         self.execute(|connection| WordPressComAccountRepository::delete(connection, user_id))
     }
 
-    /// Remove everything cached for a reader, such as their Reader posts and streams. For an
+    /// Remove everything cached for a Reader user, such as their Reader posts and streams. For an
     /// account it's the same as [`Self::remove_wordpress_com_account`]. For
     /// [`ReaderOwner::SignedOut`] it removes what was kept while nobody was signed in.
     ///
-    /// Returns `true` if anything was cached for the reader.
+    /// Returns `true` if anything was cached for them.
     pub fn remove_reader_data(&self, owner: ReaderOwner) -> Result<bool, SqliteDbError> {
         self.execute(|connection| WordPressComAccountRepository::delete_owner(connection, owner))
     }

@@ -2,8 +2,8 @@ use crate::{RowId, SqliteDbError, repository::QueryExecutor};
 use rusqlite::OptionalExtension;
 use wp_api::wp_com::me::WpComUserId;
 
-/// Who Reader data in the cache belongs to: a WordPress.com account, or the reader who isn't signed
-/// in. The Reader works without an account, so its posts, streams and followed tags need an owner
+/// Who Reader data in the cache belongs to: a WordPress.com account, or whoever uses the Reader
+/// without signing in. The Reader works without an account, so its posts and streams need an owner
 /// then too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum ReaderOwner {

@@ -94,6 +94,16 @@ public final class WordPressApiCache: Sendable {
         try self.cache.removeWordpressComAccount(userId: userId)
     }
 
+    /// Remove everything cached for a Reader user, such as their Reader posts and streams. For an account it's the
+    /// same as `removeWordpressComAccount(userId:)`. For `.signedOut` it removes what was kept while nobody was
+    /// signed in.
+    ///
+    /// Returns `true` if anything was cached for them.
+    @discardableResult
+    public func removeReaderData(owner: ReaderOwner) throws -> Bool {
+        try self.cache.removeReaderData(owner: owner)
+    }
+
     deinit {
         self.cache.stopListeningForUpdates()
 

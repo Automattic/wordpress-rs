@@ -434,6 +434,7 @@ public typealias ReaderSavedListInfo = WordPressAPIInternal.ReaderSavedListInfo
 public typealias ReaderSavedPageResult = WordPressAPIInternal.ReaderSavedPageResult
 public typealias ReaderLocalSave = WordPressAPIInternal.ReaderLocalSave
 public typealias ReaderSavedImportReport = WordPressAPIInternal.ReaderSavedImportReport
+public typealias ReaderOwner = WordPressAPIInternal.ReaderOwner
 public typealias ReaderPostRecord = WordPressAPIInternal.ReaderPostRecord
 public typealias ListState = WordPressAPIInternal.ListState
 public typealias ReaderSavedStatus = WordPressAPIInternal.ReaderSavedStatus
