@@ -94,3 +94,9 @@ parse_api_root_failure_reason_wordfence_blocking_access = Wordfence is blocking 
 already_logged_in = You are already logged in as {$username}.
 
 database_generic_message = There was a problem loading your data: {$reason}.
+
+notification_tab_all = All
+notification_tab_unread = Unread
+notification_tab_comments = Comments
+notification_tab_subscribers = Subscribers
+notification_tab_likes = Likes
