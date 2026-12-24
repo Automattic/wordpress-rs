@@ -1541,7 +1541,8 @@ mod stream_pages {
         fixture.page(None, &[(9, 20), (8, 19)]);
         assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
 
-        // The page has post 3, and can't read it. It has everything between posts 8 and 2.
+        // The page has post 3 too, but it couldn't be read. The page covers everything from post 8
+        // down to post 2, so nothing is missing there.
         let kept = fixture.row(3);
         ReaderStreamRepository::apply_dated_page(
             &fixture.conn,

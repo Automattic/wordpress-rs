@@ -76,9 +76,10 @@ const POST_FIELDS: &[&str] = &[
     "card_type",
 ];
 
-/// The `reader_posts` columns that are worked out from a post's content. A source that sends the
-/// content replaces them, even with nothing: a post edited down to an image has no summary.
-const WORKED_OUT_FROM_CONTENT: [&str; 3] = ["summary", "reading_time_minutes", "card_type"];
+/// The `reader_posts` columns that are worked out from the rest of the post when it's stored. A
+/// source that sends the post's content has what they need, so it replaces them, even with nothing:
+/// a post edited down to an image has no summary.
+const WORKED_OUT_COLUMNS: [&str; 3] = ["summary", "reading_time_minutes", "card_type"];
 
 /// A `reader_posts` column, and the value to store in it.
 fn column<'a>(name: &'static str, value: impl ToSql + 'a) -> (&'static str, Box<dyn ToSql + 'a>) {
@@ -215,7 +216,7 @@ enum Prefer {
 impl ReaderPostRepository {
     /// Stores a post under its key. A field the post doesn't have keeps what's stored, so a source
     /// that sends part of a post doesn't erase what another sent. The summary, reading time and
-    /// card type are worked out from the content, so they're replaced when the post has content.
+    /// card type are worked out from the post, so they're replaced whenever it has its content.
     pub fn upsert(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -340,7 +341,7 @@ impl ReaderPostRepository {
         }
         for (column, _) in &optional {
             updates.push(match prefer {
-                Prefer::Incoming if WORKED_OUT_FROM_CONTENT.contains(column) => format!(
+                Prefer::Incoming if WORKED_OUT_COLUMNS.contains(column) => format!(
                     "{column} = CASE WHEN excluded.content IS NULL
                         THEN COALESCE(excluded.{column}, {column}) ELSE excluded.{column} END"
                 ),
@@ -452,7 +453,24 @@ impl ReaderPostRepository {
     }
 }
 
-/// Reader streams, such as the saved list, and the posts in them.
+/// Reader streams, such as Following or a tag's posts, and the posts in them.
+///
+/// A stream keeps its posts in one of two ways:
+///
+/// - **Ordered by date**, such as Following. A page of it is asked for by date, so it can go
+///   anywhere in the stream: [`Self::apply_dated_page`] merges it in. Such a stream can have gaps,
+///   which are places where posts may be missing because no page covered them. A gap is recorded on
+///   the post just below it, as [`DbReaderStreamItem::gap_before`].
+/// - **In the server's order**, such as a tag's posts. A page of it is asked for with a handle that
+///   the page before it gave. The first page replaces the stream, with [`Self::replace_entries`],
+///   and a later one goes at its end, with [`Self::append_entries`]. Such a stream can also have
+///   cards that aren't posts, such as Discover's recommended sites.
+///
+/// A post's sort key is its place in the stream, and the highest is shown first. It's the date as
+/// text in a stream ordered by date, and a number that counts down in the other kind.
+///
+/// The saved list has a stream too, but only to keep where the list is up to. Its posts are in
+/// [`ReaderSavedRepository`].
 pub struct ReaderStreamRepository;
 
 impl ReaderStreamRepository {
@@ -712,14 +730,13 @@ impl ReaderStreamRepository {
     /// - A post the stream has there that isn't on the page was deleted, or left the stream, and is
     ///   removed. An empty page means there is nothing older than `before`. `keep` are posts to
     ///   leave alone, such as ones the page had and that couldn't be read.
-    /// - No post there has a gap before it.
-    /// - The page reaches the older posts the stream has if the stream had a post there. If it had
-    ///   none, posts may be missing below the page, and the next post down is marked as having a
-    ///   gap before it.
+    /// - There are no gaps between them.
+    /// - If the stream had no post between them, nothing says that the page continues into the older
+    ///   posts the stream has. There's a gap below the page then, before the next post down.
     ///
     /// A post the stream had somewhere else, such as an old post liked again, moves to its place on
-    /// the page. That doesn't make the page reach the older posts, and a gap before the post's old
-    /// place stays where it was, before the next post down.
+    /// the page. It doesn't count as a post the stream had between the two ends. If there was a gap
+    /// before its old place, the gap stays there, before the next post down.
     ///
     /// A post dated the same as the page's oldest is left as it is: the page may have ended
     /// between two posts with one date. A post the page has twice is placed by its first copy.
@@ -1031,8 +1048,9 @@ impl ReaderStreamRepository {
     ///
     /// `has_more` is whether the stream has posts past its last one, or `None` to leave what's
     /// recorded, which a page that didn't reach the end can't say. `next_page_handle` is kept for
-    /// a stream that pages with one. `refreshed_at` is the time, when the page was the first. That
-    /// also bumps the version: a later page that was asked for before it read the old handle.
+    /// a stream that pages with one. For a first page, `refreshed_at` is the time. That also raises
+    /// the stream's version, which tells a later page that was asked for with the old handle that
+    /// the stream has been replaced since.
     pub fn finish_page(
         executor: &impl QueryExecutor,
         stream: RowId,

@@ -290,7 +290,8 @@ pub struct DbReaderStreamItem {
     pub post: ReaderPostRecord,
     pub post_row_id: RowId,
     pub sort_key: String,
-    /// Posts may be missing between this one and the one above it.
+    /// Posts may be missing between this one and the one above it, because no page covered what's
+    /// between them.
     pub gap_before: bool,
 }
 
@@ -302,6 +303,7 @@ pub struct DbReaderPageItem {
     /// Where the post sorts in a stream ordered by date: [`reader_date_text`] of the date the
     /// stream orders by. Not used by a stream kept in the order the server sent.
     pub sort_key: String,
+    /// The analytics context the stream sent with the post. See [`ReaderPost::railcar`].
     pub railcar: Option<String>,
 }
 
