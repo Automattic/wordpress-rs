@@ -1,6 +1,6 @@
 # WordPress.com notification endpoints
 
-Every WordPress.com notification endpoint the library has: what it's for, the parameters it sends, what comes back, and the traps a caller must know. `WPCOM_REST_API_CHECKLIST.md` lists the notification endpoints that aren't built yet.
+Every WordPress.com notification endpoint the library has: what it's for, the parameters it sends, what comes back, and the traps a caller must know. `WPCOM_REST_API_CHECKLIST.md` lists the notification endpoints that aren't built yet. To show a list of notes that works offline, use the service in [notification-sync.md](notification-sync.md) instead: it takes care of the traps about hashes, languages and notes that don't come.
 
 The most common task is fetching the newest page of notes, with who each is from:
 

@@ -1,7 +1,7 @@
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::Action;
 use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput};
-use rusqlite::{Connection, Result as SqliteResult, params};
+use rusqlite::{Connection, Result as SqliteResult, Transaction, TransactionBehavior, params};
 use std::sync::{Arc, Mutex};
 
 use crate::repository::entity_state::EntityStateRepository;
@@ -500,6 +500,25 @@ impl WpApiCache {
     {
         let mut conn = self.inner.connection.lock().unwrap();
         f(&mut conn)
+    }
+
+    /// Runs `change` in a transaction, and commits it unless `change` fails.
+    ///
+    /// The transaction takes the write lock at its start. Use it to write something worked out from
+    /// what's stored: when another connection to the same file is writing, this waits for it, up to the
+    /// connection's busy timeout. A transaction that only locks at its first write can fail after its
+    /// reads, without waiting.
+    pub fn write<R>(
+        &self,
+        change: impl FnOnce(&Transaction) -> Result<R, SqliteDbError>,
+    ) -> Result<R, SqliteDbError> {
+        self.execute(|connection| {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let result = change(&transaction)?;
+            transaction.commit()?;
+            Ok(result)
+        })
     }
 }
 
@@ -1216,6 +1235,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining_item, 100);
+    }
+
+    #[test]
+    fn test_a_write_that_fails_leaves_nothing_behind() {
+        let cache = WpApiCache::new(None).expect("the cache opens");
+        cache.perform_migrations().expect("the migrations run");
+        let user = WpComUserId(1);
+        let failed: Result<(), _> = cache.write(|transaction| {
+            WordPressComAccountRepository::get_or_create(transaction, user)?;
+            Err(SqliteDbError::SqliteError(
+                "a later step failed".to_string(),
+            ))
+        });
+        assert!(failed.is_err());
+        let account = || cache.execute(|conn| WordPressComAccountRepository::select(conn, user));
+        assert_eq!(account(), Ok(None));
+
+        let stored = cache
+            .write(|transaction| WordPressComAccountRepository::get_or_create(transaction, user))
+            .expect("the write succeeds");
+        assert_eq!(account(), Ok(Some(stored)));
+    }
+
+    /// Another connection can't write from the start of the change, before it has written anything.
+    #[test]
+    fn test_a_write_locks_the_file_before_its_first_write() {
+        let path = std::env::temp_dir().join(format!("wp_cache_write_{}.db", std::process::id()));
+        let cache = WpApiCache::new(path.to_str().map(str::to_string)).expect("the cache opens");
+        cache.perform_migrations().expect("the migrations run");
+        let other = Connection::open(&path).expect("the file opens again");
+        other
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("the timeout is set");
+        let add = || WordPressComAccountRepository::get_or_create(&other, WpComUserId(1));
+
+        cache
+            .write(|_| {
+                assert!(add().is_err(), "The change has the lock");
+                Ok(())
+            })
+            .expect("the write succeeds");
+        assert!(add().is_ok(), "The lock is gone");
+
+        drop((cache, other));
+        std::fs::remove_file(&path).expect("the file is removed");
     }
 
     #[test]
