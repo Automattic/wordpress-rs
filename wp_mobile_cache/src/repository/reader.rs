@@ -4,11 +4,11 @@
 use crate::{
     RowId, SqliteDbError,
     db_types::reader::{
-        DbReaderPageEntry, DbReaderPageItem, DbReaderPageOutcome, DbReaderSavedKey,
-        DbReaderSavedListItem, DbReaderSavedRow, DbReaderSavedState, DbReaderStream,
-        DbReaderStreamCard, DbReaderStreamItem, DbReaderUnreadablePost, ReaderPostRecord,
-        reader_card_type_from_number, reader_card_type_number, reader_date_from_text,
-        reader_date_text, reader_saved_key_from_text, reader_saved_key_text,
+        DbReaderPageEntry, DbReaderPageItem, DbReaderSavedKey, DbReaderSavedListItem,
+        DbReaderSavedRow, DbReaderSavedState, DbReaderStream, DbReaderStreamCard,
+        DbReaderStreamItem, DbReaderUnreadablePost, ReaderPostRecord, reader_card_type_from_number,
+        reader_card_type_number, reader_date_from_text, reader_date_text,
+        reader_saved_key_from_text, reader_saved_key_text,
     },
     list_metadata::ListState,
     repository::QueryExecutor,
@@ -723,14 +723,15 @@ impl ReaderStreamRepository {
     ///
     /// A post dated the same as the page's oldest is left as it is: the page may have ended
     /// between two posts with one date. A post the page has twice is placed by its first copy.
-    /// Call it inside a transaction.
+    ///
+    /// Returns how many of the page's posts the stream didn't have. Call it inside a transaction.
     pub fn apply_dated_page(
         executor: &impl QueryExecutor,
         stream: RowId,
         before: Option<&str>,
         items: &[DbReaderPageItem],
         keep: &[RowId],
-    ) -> Result<DbReaderPageOutcome, SqliteDbError> {
+    ) -> Result<u64, SqliteDbError> {
         let mut placed: Vec<&DbReaderPageItem> = Vec::new();
         for item in items {
             if !placed.iter().any(|first| first.post == item.post) {
@@ -751,10 +752,7 @@ impl ReaderStreamRepository {
         // The old places of posts that had a gap before them, and that the page moves.
         let mut left_gaps: Vec<String> = Vec::new();
 
-        let mut outcome = DbReaderPageOutcome {
-            overlapped: reached,
-            ..Default::default()
-        };
+        let mut added = 0;
         for item in &items {
             match Self::select_item_place(executor, stream, item.post)? {
                 Some((sort_key, gap_before)) => {
@@ -764,7 +762,7 @@ impl ReaderStreamRepository {
                         left_gaps.push(sort_key);
                     }
                 }
-                None => outcome.added += 1,
+                None => added += 1,
             }
             executor.execute(
                 "INSERT INTO reader_stream_items (stream_id, post_id, sort_key, railcar, gap_before)
@@ -779,14 +777,14 @@ impl ReaderStreamRepository {
 
         let page = Self::rows_json(items.iter().map(|item| &item.post));
         let protected = Self::rows_json(items.iter().map(|item| &item.post).chain(keep.iter()));
-        outcome.removed = executor.execute(
+        executor.execute(
             "DELETE FROM reader_stream_items
             WHERE stream_id = ?1
                 AND (?2 IS NULL OR sort_key < ?2)
                 AND (?3 IS NULL OR sort_key > ?3)
                 AND post_id NOT IN (SELECT value FROM json_each(?4))",
             params![stream, before, oldest, protected],
-        )? as u64;
+        )?;
         // Only posts to keep can still have a gap before them there.
         executor.execute(
             "UPDATE reader_stream_items SET gap_before = 0
@@ -804,7 +802,7 @@ impl ReaderStreamRepository {
         for sort_key in &left_gaps {
             Self::mark_gap_at(executor, stream, sort_key, "[]")?;
         }
-        Ok(outcome)
+        Ok(added)
     }
 
     /// Marks the stream's first post at or below `sort_key` as having a gap before it, passing over
@@ -834,39 +832,37 @@ impl ReaderStreamRepository {
 
     /// Makes a stream kept in the order the server sent hold exactly `entries`, in that order. For
     /// the first page of such a stream: its later pages follow from it, so what the stream had
-    /// past it can't be kept. Call it inside a transaction.
+    /// past it can't be kept. Returns how many of the posts the stream didn't have. Call it inside a
+    /// transaction.
     pub fn replace_entries(
         executor: &impl QueryExecutor,
         stream: RowId,
         entries: &[DbReaderPageEntry],
-    ) -> Result<DbReaderPageOutcome, SqliteDbError> {
+    ) -> Result<u64, SqliteDbError> {
         let posts = entries.iter().filter_map(|entry| match entry {
             DbReaderPageEntry::Post(item) => Some(&item.post),
             DbReaderPageEntry::Card(_) => None,
         });
-        let mut outcome = DbReaderPageOutcome {
-            removed: executor.execute(
-                "DELETE FROM reader_stream_items
-                WHERE stream_id = ?1 AND post_id NOT IN (SELECT value FROM json_each(?2))",
-                params![stream, Self::rows_json(posts)],
-            )? as u64,
-            ..Default::default()
-        };
+        executor.execute(
+            "DELETE FROM reader_stream_items
+            WHERE stream_id = ?1 AND post_id NOT IN (SELECT value FROM json_each(?2))",
+            params![stream, Self::rows_json(posts)],
+        )?;
         executor.execute(
             "DELETE FROM reader_stream_cards WHERE stream_id = ?1",
             [stream],
         )?;
-        Self::place_entries(executor, stream, entries, 0, &mut outcome)?;
-        Ok(outcome)
+        Self::place_entries(executor, stream, entries, 0)
     }
 
     /// Adds a later page to a stream kept in the order the server sent, after what it has. A post
-    /// the stream already has stays where it is. Call it inside a transaction.
+    /// the stream already has stays where it is. Returns how many of the posts the stream didn't
+    /// have. Call it inside a transaction.
     pub fn append_entries(
         executor: &impl QueryExecutor,
         stream: RowId,
         entries: &[DbReaderPageEntry],
-    ) -> Result<DbReaderPageOutcome, SqliteDbError> {
+    ) -> Result<u64, SqliteDbError> {
         // One past the lowest place taken, by a post or a card. Places aren't reused, so this is
         // past everything.
         let mut statement = executor.prepare(
@@ -884,21 +880,20 @@ impl ReaderStreamRepository {
             }
             None => 0,
         };
-        let mut outcome = DbReaderPageOutcome::default();
-        Self::place_entries(executor, stream, entries, position, &mut outcome)?;
-        Ok(outcome)
+        Self::place_entries(executor, stream, entries, position)
     }
 
     /// Gives each entry the next place from `position`. A post the stream has keeps its place on a
-    /// later page, and takes its new one on a first page, where the places start again.
+    /// later page, and takes its new one on a first page, where the places start again. Returns how
+    /// many of the posts the stream didn't have.
     fn place_entries(
         executor: &impl QueryExecutor,
         stream: RowId,
         entries: &[DbReaderPageEntry],
         mut position: u64,
-        outcome: &mut DbReaderPageOutcome,
-    ) -> Result<(), SqliteDbError> {
+    ) -> Result<u64, SqliteDbError> {
         let first_page = position == 0;
+        let mut added = 0;
         let mut placed: Vec<RowId> = Vec::new();
         for entry in entries {
             match entry {
@@ -909,12 +904,11 @@ impl ReaderStreamRepository {
                     }
                     placed.push(item.post);
                     if Self::has_item(executor, stream, item.post)? {
-                        outcome.overlapped = true;
                         if !first_page {
                             continue;
                         }
                     } else {
-                        outcome.added += 1;
+                        added += 1;
                     }
                     executor.execute(
                         "INSERT INTO reader_stream_items
@@ -942,7 +936,7 @@ impl ReaderStreamRepository {
             }
             position += 1;
         }
-        Ok(())
+        Ok(added)
     }
 
     /// The stream's cards that aren't posts, in the stream's order, each with the post it comes
@@ -1148,25 +1142,30 @@ impl ReaderPostRepository {
 pub struct ReaderUnreadablePostRepository;
 
 impl ReaderUnreadablePostRepository {
-    /// Records that a page of the stream had a post it couldn't read, or that it still can't. `now`
-    /// is when, which is kept for a post that wasn't recorded yet.
+    /// Records that a page of the stream had a post that couldn't be read, and why. For a post
+    /// that's recorded already, only `error` and `sort_key` are updated.
+    ///
+    /// `sort_key` is where the post goes in a stream ordered by date: the sort key of the post
+    /// above it on the page. A post fetched on its own later can't say, because it doesn't have
+    /// the date that some streams are ordered by, such as when the user liked it.
     pub fn record(
         executor: &impl QueryExecutor,
-        account: RowId,
         stream: RowId,
         key: &ReaderSavedKey,
         identity: &ReaderPostSaveIdentity,
+        sort_key: Option<&str>,
         error: &str,
         now: &WpGmtDateTime,
     ) -> Result<(), SqliteDbError> {
         executor.execute(
             "INSERT INTO reader_unreadable_posts (
-                account_id, stream_id, identity_key, post_id, site_id, feed_id, feed_item_id,
-                is_external, url, error, first_seen_at
+                stream_id, identity_key, post_id, site_id, feed_id, feed_item_id, is_external, url,
+                sort_key, error, first_seen_at
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-            ON CONFLICT(stream_id, identity_key) DO UPDATE SET error = excluded.error",
+            ON CONFLICT(stream_id, identity_key) DO UPDATE SET
+                sort_key = COALESCE(excluded.sort_key, sort_key),
+                error = excluded.error",
             params![
-                account,
                 stream,
                 reader_saved_key_text(key),
                 identity.id,
@@ -1175,6 +1174,7 @@ impl ReaderUnreadablePostRepository {
                 identity.feed_item_id.map(|id| id.0),
                 identity.is_external,
                 identity.url,
+                sort_key,
                 error,
                 reader_date_text(now),
             ],
@@ -1209,7 +1209,7 @@ impl ReaderUnreadablePostRepository {
     ) -> Result<Vec<DbReaderUnreadablePost>, SqliteDbError> {
         let mut statement = executor.prepare(
             "SELECT rowid, stream_id, post_id, site_id, feed_id, feed_item_id, is_external, url,
-                error, attempts, last_attempt_at, first_seen_at
+                error, attempts, last_attempt_at, first_seen_at, sort_key
             FROM reader_unreadable_posts WHERE stream_id = ?1 ORDER BY rowid",
         )?;
         let rows = statement.query_map([stream], |row| {
@@ -1225,6 +1225,7 @@ impl ReaderUnreadablePostRepository {
                         is_external: row.get(6)?,
                         url: row.get(7)?,
                     },
+                    sort_key: row.get(12)?,
                     error: row.get(8)?,
                     attempts: row.get(9)?,
                     first_seen_at: reader_date_from_text(&row.get::<_, String>(11)?)?,

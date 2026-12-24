@@ -322,23 +322,16 @@ pub struct DbReaderStreamCard {
     pub after_post: Option<ReaderSavedKey>,
 }
 
-/// What adding a page to a stream did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DbReaderPageOutcome {
-    /// Posts the stream didn't have.
-    pub added: u64,
-    /// Posts the stream had that the server no longer returns.
-    pub removed: u64,
-    /// Whether the page reached posts the stream already had.
-    pub overlapped: bool,
-}
-
 /// A post a stream's page had that couldn't be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbReaderUnreadablePost {
     pub row_id: RowId,
     pub stream_row_id: RowId,
     pub identity: ReaderPostSaveIdentity,
+    /// Where the post goes in a stream ordered by date, as [`DbReaderPageItem::sort_key`]. `None`
+    /// when its page couldn't tell, and in a stream kept in the server's order.
+    pub sort_key: Option<String>,
+    /// Why it couldn't be read, the last time a page had it or it was asked for on its own.
     pub error: String,
     /// How many times it's been asked for on its own since.
     pub attempts: u32,

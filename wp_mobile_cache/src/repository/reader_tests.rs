@@ -1397,7 +1397,7 @@ fn test_deleting_an_account_deletes_its_reader_data() {
 
 mod stream_pages {
     use super::*;
-    use crate::db_types::reader::{DbReaderPageEntry, DbReaderPageItem, DbReaderPageOutcome};
+    use crate::db_types::reader::{DbReaderPageEntry, DbReaderPageItem};
 
     /// A stream with `(post ID, hour)` posts added as pages. Each post is dated at that hour of one
     /// day, so a larger hour is a newer post.
@@ -1441,7 +1441,7 @@ mod stream_pages {
         }
 
         /// Applies a page of posts older than hour `before`.
-        fn page(&self, before: Option<u32>, posts: &[(u64, u32)]) -> DbReaderPageOutcome {
+        fn page(&self, before: Option<u32>, posts: &[(u64, u32)]) -> u64 {
             ReaderStreamRepository::apply_dated_page(
                 &self.conn,
                 self.stream,
@@ -1468,15 +1468,8 @@ mod stream_pages {
     #[test]
     fn test_a_first_page_fills_an_empty_stream() {
         let fixture = Fixture::new();
-        let outcome = fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
-        assert_eq!(
-            outcome,
-            DbReaderPageOutcome {
-                added: 3,
-                removed: 0,
-                overlapped: false
-            }
-        );
+        let added = fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        assert_eq!(added, 3);
         assert_eq!(fixture.shown(), ["3", "2", "1"]);
     }
 
@@ -1484,15 +1477,8 @@ mod stream_pages {
     fn test_a_refresh_that_reaches_what_the_stream_has_adds_on_top() {
         let fixture = Fixture::new();
         fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
-        let outcome = fixture.page(None, &[(5, 14), (4, 13), (3, 12)]);
-        assert_eq!(
-            outcome,
-            DbReaderPageOutcome {
-                added: 2,
-                removed: 0,
-                overlapped: true
-            }
-        );
+        let added = fixture.page(None, &[(5, 14), (4, 13), (3, 12)]);
+        assert_eq!(added, 2);
         assert_eq!(fixture.shown(), ["5", "4", "3", "2", "1"]);
     }
 
@@ -1500,8 +1486,7 @@ mod stream_pages {
     fn test_a_refresh_that_does_not_reach_what_the_stream_has_leaves_a_gap() {
         let fixture = Fixture::new();
         fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
-        let outcome = fixture.page(None, &[(9, 20), (8, 19), (7, 18)]);
-        assert!(!outcome.overlapped);
+        fixture.page(None, &[(9, 20), (8, 19), (7, 18)]);
         assert_eq!(fixture.shown(), ["9", "8", "7", "*3", "2", "1"]);
     }
 
@@ -1510,15 +1495,8 @@ mod stream_pages {
         let fixture = Fixture::new();
         fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
         // The server sent 8 twice, the second time with another date. The page doesn't reach 3.
-        let outcome = fixture.page(None, &[(9, 20), (8, 19), (8, 15), (7, 18)]);
-        assert_eq!(
-            outcome,
-            DbReaderPageOutcome {
-                added: 3,
-                removed: 0,
-                overlapped: false
-            }
-        );
+        let added = fixture.page(None, &[(9, 20), (8, 19), (8, 15), (7, 18)]);
+        assert_eq!(added, 3);
         assert_eq!(fixture.shown(), ["9", "8", "7", "*3", "2", "1"]);
     }
 
@@ -1528,8 +1506,7 @@ mod stream_pages {
         fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
         // Post 1 was the stream's oldest, and is now its newest, such as a post liked again. The
         // page ends at 18:00, so nothing says what's between it and post 3.
-        let outcome = fixture.page(None, &[(1, 20), (9, 19), (8, 18)]);
-        assert!(!outcome.overlapped);
+        fixture.page(None, &[(1, 20), (9, 19), (8, 18)]);
         assert_eq!(fixture.shown(), ["1", "9", "8", "*3", "2"]);
     }
 
@@ -1581,8 +1558,7 @@ mod stream_pages {
         let fixture = Fixture::new();
         fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
         // 3 was deleted, and 4 is gone too: the page is the newest posts, and has neither.
-        let outcome = fixture.page(None, &[(5, 14), (2, 11)]);
-        assert_eq!(outcome.removed, 2);
+        fixture.page(None, &[(5, 14), (2, 11)]);
         assert_eq!(fixture.shown(), ["5", "2", "1"]);
     }
 
@@ -1591,8 +1567,7 @@ mod stream_pages {
         let fixture = Fixture::new();
         fixture.page(None, &[(3, 12), (2, 11), (1, 11)]);
         // The page ends between two posts dated the same.
-        let outcome = fixture.page(None, &[(4, 13), (3, 12), (2, 11)]);
-        assert_eq!(outcome.removed, 0);
+        fixture.page(None, &[(4, 13), (3, 12), (2, 11)]);
         assert_eq!(fixture.shown(), ["4", "3", "2", "1"]);
     }
 
@@ -1600,8 +1575,8 @@ mod stream_pages {
     fn test_an_older_page_goes_after_what_the_stream_has() {
         let fixture = Fixture::new();
         fixture.page(None, &[(6, 15), (5, 14), (4, 13)]);
-        let outcome = fixture.page(Some(13), &[(3, 12), (2, 11)]);
-        assert_eq!(outcome.added, 2);
+        let added = fixture.page(Some(13), &[(3, 12), (2, 11)]);
+        assert_eq!(added, 2);
         assert_eq!(fixture.shown(), ["6", "5", "4", "3", "2"]);
     }
 
@@ -1628,8 +1603,7 @@ mod stream_pages {
     fn test_an_empty_older_page_means_nothing_is_older() {
         let fixture = Fixture::new();
         fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
-        let outcome = fixture.page(Some(12), &[]);
-        assert_eq!(outcome.removed, 2);
+        fixture.page(Some(12), &[]);
         assert_eq!(fixture.shown(), ["4", "3"]);
     }
 
@@ -1801,25 +1775,17 @@ mod stream_pages {
         assert_eq!(fixture.shown(), ["1", "2", "3"]);
 
         let more = entries(&fixture, &["4", "2", "5"]);
-        let outcome =
+        let added =
             ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more).unwrap();
-        assert_eq!(outcome.added, 2);
-        assert!(outcome.overlapped);
+        assert_eq!(added, 2);
         assert_eq!(fixture.shown(), ["1", "2", "3", "4", "5"]);
 
         // A refresh: the server's first page is now different.
         let refreshed = entries(&fixture, &["6", "2", "6", "1"]);
-        let outcome =
+        let added =
             ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &refreshed)
                 .unwrap();
-        assert_eq!(
-            outcome,
-            DbReaderPageOutcome {
-                added: 1,
-                removed: 3,
-                overlapped: true
-            }
-        );
+        assert_eq!(added, 1);
         assert_eq!(fixture.shown(), ["6", "2", "1"]);
 
         // The next page goes after it, though earlier pages took later places.
@@ -1938,6 +1904,30 @@ mod stream_pages {
     }
 
     #[test]
+    fn test_the_keys_of_saved_posts() {
+        let fixture = Fixture::new();
+        let feed_item = ReaderSavedKey::FeedItem {
+            feed_item_id: ReaderFeedItemId(789),
+        };
+        for key in [post_key(1), post_key(2), feed_item.clone()] {
+            ReaderSavedRepository::import_save(&fixture.conn, fixture.account, &key, None, None)
+                .expect("the save is stored");
+        }
+        ReaderSavedRepository::tap_unsave(&fixture.conn, fixture.account, &[post_key(2)])
+            .expect("the unsave is stored");
+
+        let keys = ReaderSavedRepository::select_saved_key_texts(&fixture.conn, fixture.account)
+            .expect("the keys are read");
+        assert_eq!(
+            keys,
+            [post_key(1), feed_item]
+                .iter()
+                .map(reader_saved_key_text)
+                .collect()
+        );
+    }
+
+    #[test]
     fn test_stale_streams_are_deleted_except_the_one_to_keep() {
         let fixture = Fixture::new();
         fixture.page(None, &[(1, 10)]);
@@ -1963,20 +1953,20 @@ mod stream_pages {
     #[test]
     fn test_unreadable_posts_are_recorded_once_and_resolved() {
         let fixture = Fixture::new();
-        let record = |error: &str| {
+        let record = |sort_key: Option<String>, error: &str| {
             ReaderUnreadablePostRepository::record(
                 &fixture.conn,
-                fixture.account,
                 fixture.stream,
                 &post_key(9),
                 &identity(9),
+                sort_key.as_deref(),
                 error,
                 &"2026-11-18T09:00:00Z".parse().unwrap(),
             )
             .unwrap()
         };
-        record("a date that can't be read");
-        record("still a date that can't be read");
+        record(Some(hour(12)), "a date that can't be read");
+        record(None, "still a date that can't be read");
         assert_eq!(
             ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream).unwrap(),
             1
@@ -1985,6 +1975,8 @@ mod stream_pages {
         let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream).unwrap();
         assert_eq!(posts[0].identity, identity(9));
         assert_eq!(posts[0].error, "still a date that can't be read");
+        // The second page didn't say where the post goes, so what the first said is kept.
+        assert_eq!(posts[0].sort_key, Some(hour(12)));
         assert_eq!(posts[0].attempts, 0);
 
         let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().unwrap();
