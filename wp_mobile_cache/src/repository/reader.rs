@@ -708,18 +708,23 @@ impl ReaderStreamRepository {
     /// Adds a page to a stream ordered by date, and makes the stream agree with it.
     ///
     /// The page is the server's posts older than `before` (`None` for the newest), down to its
-    /// oldest post. So between those two ends the page is the whole truth:
+    /// oldest post. The server has nothing else between those two ends, so:
     ///
-    /// - A post the stream has there that the page doesn't was deleted, or left the stream, and is
+    /// - A post the stream has there that isn't on the page was deleted, or left the stream, and is
     ///   removed. An empty page means there is nothing older than `before`. `keep` are posts to
-    ///   leave alone, such as ones the page had and couldn't read.
-    /// - Each of the page's posts follows the one above it, so none has a gap before it.
-    /// - If the stream had none of the page's posts, nothing says the page reaches the older posts
-    ///   the stream has. The newest of those is marked as having a gap before it.
+    ///   leave alone, such as ones the page had and that couldn't be read.
+    /// - No post there has a gap before it.
+    /// - The page reaches the older posts the stream has if the stream had a post there. If it had
+    ///   none, posts may be missing below the page, and the next post down is marked as having a
+    ///   gap before it.
+    ///
+    /// A post the stream had somewhere else, such as an old post liked again, moves to its place on
+    /// the page. That doesn't make the page reach the older posts, and a gap before the post's old
+    /// place stays where it was, before the next post down.
     ///
     /// A post dated the same as the page's oldest is left as it is: the page may have ended
-    /// between two posts with one date. A post the page has twice is placed by its first copy, and
-    /// the second isn't one the stream already had. Call it inside a transaction.
+    /// between two posts with one date. A post the page has twice is placed by its first copy.
+    /// Call it inside a transaction.
     pub fn apply_dated_page(
         executor: &impl QueryExecutor,
         stream: RowId,
@@ -734,13 +739,33 @@ impl ReaderStreamRepository {
             }
         }
         let items = placed;
+        let oldest = items.iter().map(|item| item.sort_key.as_str()).min();
 
-        let mut outcome = DbReaderPageOutcome::default();
+        // What the stream had, read before the page changes it.
+        let mut statement = executor.prepare(
+            "SELECT EXISTS(
+                SELECT 1 FROM reader_stream_items
+                WHERE stream_id = ?1 AND sort_key >= ?3 AND (?2 IS NULL OR sort_key < ?2))",
+        )?;
+        let reached: bool =
+            statement.query_row(params![stream, before, oldest], |row| row.get(0))?;
+        // The old places of posts that had a gap before them, and that the page moves.
+        let mut left_gaps: Vec<String> = Vec::new();
+
+        let mut outcome = DbReaderPageOutcome {
+            overlapped: reached,
+            ..Default::default()
+        };
         for item in &items {
-            if Self::has_item(executor, stream, item.post)? {
-                outcome.overlapped = true;
-            } else {
-                outcome.added += 1;
+            match Self::select_item_place(executor, stream, item.post)? {
+                Some((sort_key, gap_before)) => {
+                    let is_on_page = before.is_none_or(|before| sort_key.as_str() < before)
+                        && oldest.is_none_or(|oldest| sort_key.as_str() >= oldest);
+                    if gap_before && !is_on_page {
+                        left_gaps.push(sort_key);
+                    }
+                }
+                None => outcome.added += 1,
             }
             executor.execute(
                 "INSERT INTO reader_stream_items (stream_id, post_id, sort_key, railcar, gap_before)
@@ -753,7 +778,6 @@ impl ReaderStreamRepository {
             )?;
         }
 
-        let oldest = items.iter().map(|item| item.sort_key.as_str()).min();
         let page = Self::rows_json(items.iter().map(|item| &item.post));
         let protected = Self::rows_json(items.iter().map(|item| &item.post).chain(keep.iter()));
         outcome.removed = executor.execute(
@@ -764,20 +788,43 @@ impl ReaderStreamRepository {
                 AND post_id NOT IN (SELECT value FROM json_each(?4))",
             params![stream, before, oldest, protected],
         )? as u64;
+        // Only posts to keep can still have a gap before them there.
+        executor.execute(
+            "UPDATE reader_stream_items SET gap_before = 0
+            WHERE stream_id = ?1 AND gap_before != 0
+                AND (?2 IS NULL OR sort_key < ?2)
+                AND (?3 IS NULL OR sort_key > ?3)",
+            params![stream, before, oldest],
+        )?;
 
         if let Some(oldest) = oldest
-            && !outcome.overlapped
+            && !reached
         {
-            executor.execute(
-                "UPDATE reader_stream_items SET gap_before = 1 WHERE rowid = (
-                    SELECT rowid FROM reader_stream_items
-                    WHERE stream_id = ?1 AND sort_key <= ?2
-                        AND post_id NOT IN (SELECT value FROM json_each(?3))
-                    ORDER BY sort_key DESC, rowid ASC LIMIT 1)",
-                params![stream, oldest, page],
-            )?;
+            Self::mark_gap_at(executor, stream, oldest, &page)?;
+        }
+        for sort_key in &left_gaps {
+            Self::mark_gap_at(executor, stream, sort_key, "[]")?;
         }
         Ok(outcome)
+    }
+
+    /// Marks the stream's first post at or below `sort_key` as having a gap before it, passing over
+    /// the posts in `except`, a JSON array of post rows.
+    fn mark_gap_at(
+        executor: &impl QueryExecutor,
+        stream: RowId,
+        sort_key: &str,
+        except: &str,
+    ) -> Result<(), SqliteDbError> {
+        executor.execute(
+            "UPDATE reader_stream_items SET gap_before = 1 WHERE rowid = (
+                SELECT rowid FROM reader_stream_items
+                WHERE stream_id = ?1 AND sort_key <= ?2
+                    AND post_id NOT IN (SELECT value FROM json_each(?3))
+                ORDER BY sort_key DESC, rowid ASC LIMIT 1)",
+            params![stream, sort_key, except],
+        )?;
+        Ok(())
     }
 
     /// Where a post sorts in a stream kept in the order the server sent: the first post sorts

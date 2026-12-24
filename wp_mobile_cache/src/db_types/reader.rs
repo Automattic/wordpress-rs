@@ -329,7 +329,7 @@ pub struct DbReaderPageOutcome {
     pub added: u64,
     /// Posts the stream had that the server no longer returns.
     pub removed: u64,
-    /// Whether the stream already had one of the page's posts.
+    /// Whether the page reached posts the stream already had.
     pub overlapped: bool,
 }
 
