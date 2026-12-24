@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal:** `wp_serde_helper` has three more helpers for the shapes WordPress.com sends: `deserialize_u64_or_string_or_none_with_negative_as_none` (a count or ID that can be a string, negative, `false` or empty), `deserialize_f64_or_string_or_none` (a number that can be a string or `false`), and `deserialize_object_or_empty_as_none` (an object that can be `null`, `false`, `[]`, `{}` or `""`). Each returns an error for anything else.
 - **Internal:** `wp_com_e2e` has trials for the Reader streams, single posts, and menu and tags.
 
+### Fixed
+
+- A media upload file that exists but can't be read is now reported as `MediaFileUnreadable` on both platforms, and `MediaFileNotFound` is reserved for a path with nothing at it. Swift reported every field-construction failure (including permission and sandbox denials) as `MediaFileNotFound`, and Kotlin did the same for a directory or a file without read permission, while the other platform reported `MediaFileUnreadable` for the same input. The rustdoc for both variants now describes this split, which is by what's at the path rather than by when the read failed.
+
 ### Changed
 
 - **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
