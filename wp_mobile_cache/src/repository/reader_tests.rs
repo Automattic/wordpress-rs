@@ -6,6 +6,7 @@ use crate::{
 use rusqlite::Connection;
 use wp_api::posts::PostId;
 use wp_api::wp_com::me::WpComUserId;
+use wp_api::wp_com::reader_post_display::ReaderPostCardType;
 use wp_api::wp_com::reader_posts::{ReaderCrossPost, ReaderPostTag};
 
 fn conn() -> Connection {
@@ -91,7 +92,7 @@ fn test_a_post_keeps_what_a_stream_sends() {
         word_count: Some(321),
         summary: Some("A summary".to_string()),
         reading_time_minutes: Some(2),
-        card_type: Some(wp_api::wp_com::reader_post_display::ReaderPostCardType::Gallery),
+        card_type: Some(ReaderPostCardType::Gallery),
         ..post(456)
     };
     ReaderPostRepository::upsert(&conn, account, &stored).unwrap();
@@ -107,6 +108,51 @@ fn test_a_post_keeps_what_a_stream_sends() {
         .unwrap()
         .unwrap();
     assert_eq!(read, stored);
+}
+
+#[test]
+fn test_new_content_replaces_what_was_worked_out_from_the_old() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let read = || {
+        ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
+            .expect("the post is read")
+            .expect("the post is stored")
+            .1
+    };
+    let with_text = ReaderPostRecord {
+        content: Some("<p>Some words</p>".to_string()),
+        summary: Some("Some words".to_string()),
+        reading_time_minutes: Some(1),
+        card_type: Some(ReaderPostCardType::Default),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &with_text).expect("the post is stored");
+
+    // A source without the content can't say that there's no summary.
+    ReaderPostRepository::upsert(&conn, account, &post(456)).expect("the post is stored");
+    assert_eq!(read(), with_text);
+
+    // The post was edited, and is now an image with no text.
+    let image_only = ReaderPostRecord {
+        content: Some("<img src=\"https://example.com/a.jpg\">".to_string()),
+        card_type: Some(ReaderPostCardType::Photo),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &image_only).expect("the post is stored");
+    assert_eq!(read(), image_only);
+}
+
+#[test]
+fn test_a_number_the_database_cant_hold_is_an_error() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let too_large = ReaderPostRecord {
+        like_count: Some(u64::MAX),
+        ..post(456)
+    };
+    assert!(ReaderPostRepository::upsert(&conn, account, &too_large).is_err());
+    assert_eq!(count(&conn, "reader_posts"), 0);
 }
 
 #[test]

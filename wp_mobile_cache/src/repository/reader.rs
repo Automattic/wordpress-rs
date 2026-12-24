@@ -13,7 +13,7 @@ use crate::{
     list_metadata::ListState,
     repository::QueryExecutor,
 };
-use rusqlite::{OptionalExtension, Row, params, types::Value};
+use rusqlite::{OptionalExtension, Row, ToSql, params, params_from_iter};
 use wp_api::date::WpGmtDateTime;
 use wp_api::wp_com::WpComSiteId;
 use wp_api::wp_com::reader_posts::ReaderCrossPost;
@@ -75,6 +75,15 @@ const POST_FIELDS: &[&str] = &[
     "reading_time_minutes",
     "card_type",
 ];
+
+/// The `reader_posts` columns that are worked out from a post's content. A source that sends the
+/// content replaces them, even with nothing: a post edited down to an image has no summary.
+const WORKED_OUT_FROM_CONTENT: [&str; 3] = ["summary", "reading_time_minutes", "card_type"];
+
+/// A `reader_posts` column, and the value to store in it.
+fn column<'a>(name: &'static str, value: impl ToSql + 'a) -> (&'static str, Box<dyn ToSql + 'a>) {
+    (name, Box::new(value))
+}
 
 /// What to read of each post.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,7 +214,8 @@ enum Prefer {
 
 impl ReaderPostRepository {
     /// Stores a post under its key. A field the post doesn't have keeps what's stored, so a source
-    /// that sends part of a post doesn't erase what another sent.
+    /// that sends part of a post doesn't erase what another sent. The summary, reading time and
+    /// card type are worked out from the content, so they're replaced when the post has content.
     pub fn upsert(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -259,85 +269,68 @@ impl ReaderPostRepository {
             .map_err(|error| {
                 SqliteDbError::SqliteError(format!("Couldn't store Reader post tags: {error}"))
             })?;
-        let text = |value: &Option<String>| Value::from(value.clone());
-        let date =
-            |value: &Option<WpGmtDateTime>| Value::from(value.as_ref().map(reader_date_text));
-        let number = |value: Option<u64>| Value::from(value.map(|value| value as i64));
-        let flag = |value: Option<bool>| Value::from(value);
         let cross_post = post.cross_post.as_ref();
         // The columns a source may leave out, with the post's value for each.
-        let optional: Vec<(&str, Value)> = vec![
-            ("site_id", number(post.identity.site_id.map(|id| id.0))),
-            ("feed_id", number(post.identity.feed_id.map(|id| id.0))),
-            (
-                "feed_item_id",
-                number(post.identity.feed_item_id.map(|id| id.0)),
-            ),
-            ("url", text(&post.identity.url)),
-            ("global_id", text(&post.global_id)),
-            ("short_url", text(&post.short_url)),
-            ("title", text(&post.title)),
-            ("excerpt", text(&post.excerpt)),
-            ("content", text(&post.content)),
-            ("use_excerpt", flag(post.use_excerpt)),
-            ("date", date(&post.date)),
-            ("modified", date(&post.modified)),
-            ("author_id", number(post.author_id)),
-            ("author_name", text(&post.author_name)),
-            ("author_avatar_url", text(&post.author_avatar_url)),
-            ("author_url", text(&post.author_url)),
-            ("featured_image", text(&post.featured_image)),
-            ("display_image_url", text(&post.display_image_url)),
-            ("editorial_image_url", text(&post.editorial_image_url)),
-            ("site_name", text(&post.site_name)),
-            ("site_url", text(&post.site_url)),
-            ("feed_url", text(&post.feed_url)),
-            ("site_icon_url", text(&post.site_icon_url)),
-            ("site_locale", text(&post.site_locale)),
-            ("site_is_private", flag(post.site_is_private)),
-            ("site_is_atomic", flag(post.site_is_atomic)),
-            ("is_jetpack", flag(post.is_jetpack)),
-            ("organization_id", number(post.organization_id)),
-            ("tags", Value::from(tags)),
-            (
+        let optional = vec![
+            column("site_id", post.identity.site_id.map(|id| id.0)),
+            column("feed_id", post.identity.feed_id.map(|id| id.0)),
+            column("feed_item_id", post.identity.feed_item_id.map(|id| id.0)),
+            column("url", &post.identity.url),
+            column("global_id", &post.global_id),
+            column("short_url", &post.short_url),
+            column("title", &post.title),
+            column("excerpt", &post.excerpt),
+            column("content", &post.content),
+            column("use_excerpt", post.use_excerpt),
+            column("date", post.date.as_ref().map(reader_date_text)),
+            column("modified", post.modified.as_ref().map(reader_date_text)),
+            column("author_id", post.author_id),
+            column("author_name", &post.author_name),
+            column("author_avatar_url", &post.author_avatar_url),
+            column("author_url", &post.author_url),
+            column("featured_image", &post.featured_image),
+            column("display_image_url", &post.display_image_url),
+            column("editorial_image_url", &post.editorial_image_url),
+            column("site_name", &post.site_name),
+            column("site_url", &post.site_url),
+            column("feed_url", &post.feed_url),
+            column("site_icon_url", &post.site_icon_url),
+            column("site_locale", &post.site_locale),
+            column("site_is_private", post.site_is_private),
+            column("site_is_atomic", post.site_is_atomic),
+            column("is_jetpack", post.is_jetpack),
+            column("organization_id", post.organization_id),
+            column("tags", tags),
+            column(
                 "xpost_site_id",
-                number(cross_post.and_then(|post| post.site_id).map(|id| id.0)),
+                cross_post.and_then(|post| post.site_id).map(|id| id.0),
             ),
-            (
-                "xpost_post_id",
-                number(cross_post.and_then(|post| post.post_id)),
-            ),
-            (
+            column("xpost_post_id", cross_post.and_then(|post| post.post_id)),
+            column(
                 "xpost_post_url",
-                Value::from(cross_post.and_then(|post| post.post_url.clone())),
+                cross_post.and_then(|post| post.post_url.as_ref()),
             ),
-            (
+            column(
                 "xpost_comment_url",
-                Value::from(cross_post.and_then(|post| post.comment_url.clone())),
+                cross_post.and_then(|post| post.comment_url.as_ref()),
             ),
-            ("like_count", number(post.like_count)),
-            ("i_like", flag(post.i_like)),
-            ("likes_enabled", flag(post.likes_enabled)),
-            ("is_following", flag(post.is_following)),
-            ("comment_count", number(post.comment_count)),
-            ("comments_open", flag(post.comments_open)),
-            ("can_subscribe_comments", flag(post.can_subscribe_comments)),
-            ("is_subscribed_comments", flag(post.is_subscribed_comments)),
-            (
+            column("like_count", post.like_count),
+            column("i_like", post.i_like),
+            column("likes_enabled", post.likes_enabled),
+            column("is_following", post.is_following),
+            column("comment_count", post.comment_count),
+            column("comments_open", post.comments_open),
+            column("can_subscribe_comments", post.can_subscribe_comments),
+            column("is_subscribed_comments", post.is_subscribed_comments),
+            column(
                 "receives_comment_notifications",
-                flag(post.receives_comment_notifications),
+                post.receives_comment_notifications,
             ),
-            ("is_seen", flag(post.is_seen)),
-            ("word_count", number(post.word_count)),
-            ("summary", text(&post.summary)),
-            (
-                "reading_time_minutes",
-                number(post.reading_time_minutes.map(u64::from)),
-            ),
-            (
-                "card_type",
-                Value::from(post.card_type.map(reader_card_type_number)),
-            ),
+            column("is_seen", post.is_seen),
+            column("word_count", post.word_count),
+            column("summary", &post.summary),
+            column("reading_time_minutes", post.reading_time_minutes),
+            column("card_type", post.card_type.map(reader_card_type_number)),
         ];
 
         let mut updates: Vec<String> = Vec::new();
@@ -347,6 +340,10 @@ impl ReaderPostRepository {
         }
         for (column, _) in &optional {
             updates.push(match prefer {
+                Prefer::Incoming if WORKED_OUT_FROM_CONTENT.contains(column) => format!(
+                    "{column} = CASE WHEN excluded.content IS NULL
+                        THEN COALESCE(excluded.{column}, {column}) ELSE excluded.{column} END"
+                ),
                 Prefer::Incoming => format!("{column} = COALESCE(excluded.{column}, {column})"),
                 Prefer::Stored => format!("{column} = COALESCE({column}, excluded.{column})"),
             });
@@ -366,14 +363,16 @@ impl ReaderPostRepository {
             placeholders.join(", "),
             updates.join(", ")
         );
-        let mut values: Vec<Value> = vec![
-            Value::from(account.0),
-            Value::from(identity_key.clone()),
-            Value::from(post.identity.id as i64),
-            Value::from(post.identity.is_external),
+        let required: [&dyn ToSql; 4] = [
+            &account,
+            &identity_key,
+            &post.identity.id,
+            &post.identity.is_external,
         ];
-        values.extend(optional.into_iter().map(|(_, value)| value));
-        executor.execute(&sql, rusqlite::params_from_iter(values))?;
+        let values = required
+            .into_iter()
+            .chain(optional.iter().map(|(_, value)| value.as_ref()));
+        executor.execute(&sql, params_from_iter(values))?;
         let mut statement = executor.prepare(
             "SELECT rowid FROM reader_posts WHERE account_id = ?1 AND identity_key = ?2",
         )?;
