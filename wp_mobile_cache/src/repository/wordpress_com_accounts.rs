@@ -87,7 +87,7 @@ impl WordPressComAccountRepository {
         Self::select(executor, owner.user_id())
     }
 
-    /// Deletes everything cached for a reader. Returns whether there was anything.
+    /// Deletes a reader's row, and everything cached for them with it. Returns whether they had one.
     pub fn delete_owner(
         executor: &impl QueryExecutor,
         owner: ReaderOwner,

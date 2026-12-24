@@ -449,7 +449,7 @@ impl WpApiCache {
     /// account it's the same as [`Self::remove_wordpress_com_account`]. For
     /// [`ReaderOwner::SignedOut`] it removes what was kept while nobody was signed in.
     ///
-    /// Returns `true` if anything was cached for them.
+    /// Returns `false` if the cache had nothing for them.
     pub fn remove_reader_data(&self, owner: ReaderOwner) -> Result<bool, SqliteDbError> {
         self.execute(|connection| WordPressComAccountRepository::delete_owner(connection, owner))
     }

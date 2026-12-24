@@ -1660,7 +1660,7 @@ mod stream_pages {
     }
 
     /// Runs a stream against a server whose posts are added, moved to the top and deleted at random,
-    /// and checks after each page that no post is missing from the stream without a gap to show it.
+    /// and checks after each step that no post is missing from the stream without a gap to show it.
     #[test]
     fn test_no_post_is_missing_without_a_gap() {
         const PAGE_SIZE: usize = 4;

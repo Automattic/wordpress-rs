@@ -90,8 +90,7 @@ fn column<'a>(name: &'static str, value: impl ToSql + 'a) -> (&'static str, Box<
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PostContent {
     Included,
-    /// The content is read as `NULL`. It's most of a post's size, and a list of posts doesn't show
-    /// it.
+    /// The content is read as `NULL`. It can be long, and a list of posts doesn't show it.
     LeftOut,
 }
 
@@ -461,9 +460,9 @@ impl ReaderPostRepository {
 ///   anywhere in the stream: [`Self::apply_dated_page`] merges it in. Such a stream can have gaps,
 ///   which are places where posts may be missing because no page covered them. A gap is recorded on
 ///   the post just below it, as [`DbReaderStreamItem::gap_before`].
-/// - **In the server's order**, such as a tag's posts. A page of it is asked for with a handle that
-///   the page before it gave. The first page replaces the stream, with [`Self::replace_entries`],
-///   and a later one goes at its end, with [`Self::append_entries`]. Such a stream can also have
+/// - **In the server's order**, such as a tag's posts. The first page replaces the stream, with
+///   [`Self::replace_entries`]. A later page is asked for with a handle that the page before it
+///   gave, and goes at the stream's end, with [`Self::append_entries`]. Such a stream can also have
 ///   cards that aren't posts, such as Discover's recommended sites.
 ///
 /// A post's sort key is its place in the stream, and the highest is shown first. It's the date as
@@ -634,7 +633,7 @@ impl ReaderStreamRepository {
     }
 
     /// The stream's posts, newest first, each without its content. For a list of posts, which
-    /// doesn't show it: a post's content is most of its size.
+    /// doesn't show it: the content can be long.
     pub fn select_items_without_content(
         executor: &impl QueryExecutor,
         stream: RowId,
@@ -725,11 +724,11 @@ impl ReaderStreamRepository {
     /// Adds a page to a stream ordered by date, and makes the stream agree with it.
     ///
     /// The page is the server's posts older than `before` (`None` for the newest), down to its
-    /// oldest post. The server has nothing else between those two ends, so:
+    /// oldest post. It's taken to have everything the server has between those two ends, so:
     ///
-    /// - A post the stream has there that isn't on the page was deleted, or left the stream, and is
-    ///   removed. An empty page means there is nothing older than `before`. `keep` are posts to
-    ///   leave alone, such as ones the page had and that couldn't be read.
+    /// - A post the stream has there that isn't on the page is removed. An empty page is taken to
+    ///   mean that there is nothing older than `before`, so everything older is removed. `keep` are
+    ///   posts to leave alone, such as ones the page had and that couldn't be read.
     /// - There are no gaps between them.
     /// - If the stream had no post between them, nothing says that the page continues into the older
     ///   posts the stream has. There's a gap below the page then, before the next post down.
@@ -880,8 +879,7 @@ impl ReaderStreamRepository {
         stream: RowId,
         entries: &[DbReaderPageEntry],
     ) -> Result<u64, SqliteDbError> {
-        // One past the lowest place taken, by a post or a card. Places aren't reused, so this is
-        // past everything.
+        // One past the lowest place taken, by a post or a card.
         let mut statement = executor.prepare(
             "SELECT MIN(sort_key) FROM (
                 SELECT sort_key FROM reader_stream_items WHERE stream_id = ?1

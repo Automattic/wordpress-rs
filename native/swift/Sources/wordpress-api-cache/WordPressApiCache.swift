@@ -98,7 +98,7 @@ public final class WordPressApiCache: Sendable {
     /// same as `removeWordpressComAccount(userId:)`. For `.signedOut` it removes what was kept while nobody was
     /// signed in.
     ///
-    /// Returns `true` if anything was cached for them.
+    /// Returns `false` if the cache had nothing for them.
     @discardableResult
     public func removeReaderData(owner: ReaderOwner) throws -> Bool {
         try self.cache.removeReaderData(owner: owner)
