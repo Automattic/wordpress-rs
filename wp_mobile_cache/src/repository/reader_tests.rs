@@ -95,18 +95,18 @@ fn test_a_post_keeps_what_a_stream_sends() {
         card_type: Some(ReaderPostCardType::Gallery),
         ..post(456)
     };
-    ReaderPostRepository::upsert(&conn, account, &stored).unwrap();
+    ReaderPostRepository::upsert(&conn, account, &stored).expect("the post is stored");
 
     let (_, read) = ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
-        .unwrap()
-        .unwrap();
+        .expect("the post is read")
+        .expect("the post is stored");
     assert_eq!(read, stored);
 
     // A source that sends less leaves them as they are.
-    ReaderPostRepository::upsert(&conn, account, &post(456)).unwrap();
+    ReaderPostRepository::upsert(&conn, account, &post(456)).expect("the post is stored");
     let (_, read) = ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
-        .unwrap()
-        .unwrap();
+        .expect("the post is read")
+        .expect("the post is stored");
     assert_eq!(read, stored);
 }
 
@@ -159,10 +159,10 @@ fn test_a_number_the_database_cant_hold_is_an_error() {
 fn test_a_post_that_is_not_a_cross_post_has_none() {
     let conn = conn();
     let account = account(&conn, 1);
-    ReaderPostRepository::upsert(&conn, account, &post(456)).unwrap();
+    ReaderPostRepository::upsert(&conn, account, &post(456)).expect("the post is stored");
     let (_, read) = ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
-        .unwrap()
-        .unwrap();
+        .expect("the post is read")
+        .expect("the post is stored");
     assert_eq!(read.cross_post, None);
 }
 
@@ -1416,7 +1416,7 @@ mod stream_pages {
             let conn = conn();
             let account = account(&conn, 1);
             let stream = ReaderStreamRepository::get_or_create(&conn, account, "following")
-                .unwrap()
+                .expect("the stream is stored")
                 .row_id;
             Self {
                 conn,
@@ -1426,7 +1426,8 @@ mod stream_pages {
         }
 
         fn row(&self, post_id: u64) -> RowId {
-            ReaderPostRepository::upsert(&self.conn, self.account, &post(post_id)).unwrap()
+            ReaderPostRepository::upsert(&self.conn, self.account, &post(post_id))
+                .expect("the post is stored")
         }
 
         fn items(&self, posts: &[(u64, u32)]) -> Vec<DbReaderPageItem> {
@@ -1449,13 +1450,13 @@ mod stream_pages {
                 &self.items(posts),
                 &[],
             )
-            .unwrap()
+            .expect("the page is stored")
         }
 
         /// The stream's post IDs in order, each with `*` in front if it has a gap before it.
         fn shown(&self) -> Vec<String> {
             ReaderStreamRepository::select_items_without_content(&self.conn, self.stream)
-                .unwrap()
+                .expect("the stream is read")
                 .iter()
                 .map(|item| {
                     let gap = if item.gap_before { "*" } else { "" };
@@ -1549,7 +1550,7 @@ mod stream_pages {
             &fixture.items(&[(7, 18), (2, 11)]),
             &[kept],
         )
-        .unwrap();
+        .expect("the page is stored");
         assert_eq!(fixture.shown(), ["9", "8", "7", "3", "2", "1"]);
     }
 
@@ -1627,7 +1628,7 @@ mod stream_pages {
             &fixture.items(&[(3, 12), (1, 10)]),
             &[kept],
         )
-        .unwrap();
+        .expect("the page is stored");
         assert_eq!(fixture.shown(), ["3", "2", "1"]);
     }
 
@@ -1649,7 +1650,7 @@ mod stream_pages {
                 fixture.stream,
                 fixture.row(post_id),
             )
-            .unwrap()
+            .expect("the place is read")
         };
         assert_eq!(above(3), None);
         assert_eq!(above(2), Some(hour(12)));
@@ -1761,7 +1762,7 @@ mod stream_pages {
     /// The stream's cards, each with the post it comes after.
     fn cards(fixture: &Fixture) -> Vec<(String, Option<ReaderSavedKey>)> {
         ReaderStreamRepository::select_cards(&fixture.conn, fixture.stream)
-            .unwrap()
+            .expect("the cards are read")
             .into_iter()
             .map(|card| (card.card, card.after_post))
             .collect()
@@ -1771,12 +1772,13 @@ mod stream_pages {
     fn test_a_first_page_replaces_a_stream_kept_in_the_servers_order() {
         let fixture = Fixture::new();
         let first = entries(&fixture, &["1", "2", "3"]);
-        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &first).unwrap();
+        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &first)
+            .expect("the first page is stored");
         assert_eq!(fixture.shown(), ["1", "2", "3"]);
 
         let more = entries(&fixture, &["4", "2", "5"]);
-        let added =
-            ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more).unwrap();
+        let added = ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more)
+            .expect("the later page is stored");
         assert_eq!(added, 2);
         assert_eq!(fixture.shown(), ["1", "2", "3", "4", "5"]);
 
@@ -1784,13 +1786,14 @@ mod stream_pages {
         let refreshed = entries(&fixture, &["6", "2", "6", "1"]);
         let added =
             ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &refreshed)
-                .unwrap();
+                .expect("the first page is stored");
         assert_eq!(added, 1);
         assert_eq!(fixture.shown(), ["6", "2", "1"]);
 
         // The next page goes after it, though earlier pages took later places.
         let more = entries(&fixture, &["7"]);
-        ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more).unwrap();
+        ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more)
+            .expect("the later page is stored");
         assert_eq!(fixture.shown(), ["6", "2", "1", "7"]);
     }
 
@@ -1798,7 +1801,8 @@ mod stream_pages {
     fn test_cards_keep_their_place_among_the_posts() {
         let fixture = Fixture::new();
         let first = entries(&fixture, &["sites", "1", "2", "tags", "3"]);
-        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &first).unwrap();
+        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &first)
+            .expect("the first page is stored");
         assert_eq!(fixture.shown(), ["1", "2", "3"]);
         assert_eq!(
             cards(&fixture),
@@ -1810,7 +1814,8 @@ mod stream_pages {
 
         // A later page's card goes after everything, and a post the stream has doesn't move.
         let more = entries(&fixture, &["2", "4", "more sites"]);
-        ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more).unwrap();
+        ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more)
+            .expect("the later page is stored");
         assert_eq!(fixture.shown(), ["1", "2", "3", "4"]);
         assert_eq!(
             cards(&fixture)[2],
@@ -1819,7 +1824,8 @@ mod stream_pages {
 
         // A refresh starts the cards again.
         let refreshed = entries(&fixture, &["5", "new tags"]);
-        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &refreshed).unwrap();
+        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &refreshed)
+            .expect("the first page is stored");
         assert_eq!(fixture.shown(), ["5"]);
         assert_eq!(
             cards(&fixture),
@@ -1831,11 +1837,13 @@ mod stream_pages {
     fn test_trim_removes_the_oldest_posts() {
         let fixture = Fixture::new();
         fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
-        let removed = ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 3).unwrap();
+        let removed = ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 3)
+            .expect("the stream is trimmed");
         assert_eq!(removed, 1);
         assert_eq!(fixture.shown(), ["4", "3", "2"]);
         assert_eq!(
-            ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 3).unwrap(),
+            ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 3)
+                .expect("the stream is trimmed"),
             0
         );
     }
@@ -1845,12 +1853,12 @@ mod stream_pages {
         let fixture = Fixture::new();
         let stream = || {
             ReaderStreamRepository::select(&fixture.conn, fixture.account, "following")
-                .unwrap()
-                .unwrap()
+                .expect("the stream is read")
+                .expect("the stream is stored")
         };
         assert_eq!(stream().has_more, None);
 
-        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().unwrap();
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
         ReaderStreamRepository::finish_page(
             &fixture.conn,
             fixture.stream,
@@ -1858,14 +1866,14 @@ mod stream_pages {
             None,
             Some(&now),
         )
-        .unwrap();
+        .expect("the page is recorded");
         assert_eq!(stream().has_more, Some(false));
         assert_eq!(stream().last_refreshed_at, Some(now));
         let version = stream().version;
 
         // A page that can't say whether there's more leaves it, and a later page isn't a refresh.
         ReaderStreamRepository::finish_page(&fixture.conn, fixture.stream, None, None, None)
-            .unwrap();
+            .expect("the page is recorded");
         assert_eq!(stream().has_more, Some(false));
         assert_eq!(stream().last_refreshed_at, Some(now));
         assert_eq!(stream().version, version);
@@ -1884,19 +1892,21 @@ mod stream_pages {
             Some(saved),
             None,
         )
-        .unwrap();
+        .expect("the save is stored");
 
         // Nothing is old enough yet.
-        let long_ago: WpGmtDateTime = "2020-01-01T00:00:00Z".parse().unwrap();
+        let long_ago: WpGmtDateTime = "2020-01-01T00:00:00Z".parse().expect("the date is valid");
         assert_eq!(
-            ReaderPostRepository::delete_unused(&fixture.conn, fixture.account, &long_ago).unwrap(),
+            ReaderPostRepository::delete_unused(&fixture.conn, fixture.account, &long_ago)
+                .expect("the unused posts are deleted"),
             0
         );
 
         // Post 3 is in no stream and isn't saved.
-        let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().unwrap();
+        let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().expect("the date is valid");
         assert_eq!(
-            ReaderPostRepository::delete_unused(&fixture.conn, fixture.account, &later).unwrap(),
+            ReaderPostRepository::delete_unused(&fixture.conn, fixture.account, &later)
+                .expect("the unused posts are deleted"),
             1
         );
         assert_eq!(count(&fixture.conn, "reader_posts"), 3);
@@ -1931,21 +1941,22 @@ mod stream_pages {
     fn test_stale_streams_are_deleted_except_the_one_to_keep() {
         let fixture = Fixture::new();
         fixture.page(None, &[(1, 10)]);
-        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().unwrap();
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
         ReaderStreamRepository::finish_page(&fixture.conn, fixture.stream, None, None, Some(&now))
-            .unwrap();
-        ReaderStreamRepository::get_or_create(&fixture.conn, fixture.account, "saved").unwrap();
+            .expect("the page is recorded");
+        ReaderStreamRepository::get_or_create(&fixture.conn, fixture.account, "saved")
+            .expect("the stream is stored");
 
-        let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().unwrap();
+        let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().expect("the date is valid");
         assert_eq!(
             ReaderStreamRepository::delete_stale(&fixture.conn, fixture.account, &later, "saved")
-                .unwrap(),
+                .expect("the stale streams are deleted"),
             1
         );
         assert_eq!(count(&fixture.conn, "reader_stream_items"), 0);
         assert!(
             ReaderStreamRepository::select(&fixture.conn, fixture.account, "saved")
-                .unwrap()
+                .expect("the stream is stored")
                 .is_some()
         );
     }
@@ -1961,42 +1972,46 @@ mod stream_pages {
                 &identity(9),
                 sort_key.as_deref(),
                 error,
-                &"2026-11-18T09:00:00Z".parse().unwrap(),
+                &"2026-11-18T09:00:00Z".parse().expect("the date is valid"),
             )
-            .unwrap()
+            .expect("the unreadable post is recorded")
         };
         record(Some(hour(12)), "a date that can't be read");
         record(None, "still a date that can't be read");
         assert_eq!(
-            ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream).unwrap(),
+            ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream)
+                .expect("the unreadable posts are counted"),
             1
         );
 
-        let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream).unwrap();
+        let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream)
+            .expect("the unreadable posts are read");
         assert_eq!(posts[0].identity, identity(9));
         assert_eq!(posts[0].error, "still a date that can't be read");
         // The second page didn't say where the post goes, so what the first said is kept.
         assert_eq!(posts[0].sort_key, Some(hour(12)));
         assert_eq!(posts[0].attempts, 0);
 
-        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().unwrap();
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
         ReaderUnreadablePostRepository::record_attempt(
             &fixture.conn,
             posts[0].row_id,
             &now,
             "no better",
         )
-        .unwrap();
-        let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream).unwrap();
+        .expect("the attempt is recorded");
+        let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream)
+            .expect("the unreadable posts are read");
         assert_eq!(posts[0].attempts, 1);
         assert_eq!(posts[0].last_attempt_at, Some(now));
 
         assert!(
             ReaderUnreadablePostRepository::resolve(&fixture.conn, fixture.stream, &post_key(9))
-                .unwrap()
+                .expect("the unreadable post is forgotten")
         );
         assert_eq!(
-            ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream).unwrap(),
+            ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream)
+                .expect("the unreadable posts are counted"),
             0
         );
     }

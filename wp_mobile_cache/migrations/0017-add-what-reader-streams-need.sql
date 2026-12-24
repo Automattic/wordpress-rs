@@ -41,3 +41,6 @@ CREATE INDEX idx_reader_stream_cards_order ON reader_stream_cards(stream_id, sor
 ALTER TABLE `reader_posts` ADD COLUMN `summary` TEXT;
 ALTER TABLE `reader_posts` ADD COLUMN `reading_time_minutes` INTEGER;
 ALTER TABLE `reader_posts` ADD COLUMN `card_type` INTEGER;
+
+-- For deleting posts: each deleted post is looked for among the saved posts.
+CREATE INDEX idx_reader_saved_posts_post ON reader_saved_posts(post_id);

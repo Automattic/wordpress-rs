@@ -141,16 +141,17 @@ mod tests {
         };
         let signed_out =
             WordPressComAccountRepository::get_or_create_owner(&conn, ReaderOwner::SignedOut)
-                .unwrap();
+                .expect("the owner's row is stored");
         let again =
             WordPressComAccountRepository::get_or_create_owner(&conn, ReaderOwner::SignedOut)
-                .unwrap();
-        let account_row =
-            WordPressComAccountRepository::get_or_create_owner(&conn, account).unwrap();
+                .expect("the owner's row is stored");
+        let account_row = WordPressComAccountRepository::get_or_create_owner(&conn, account)
+            .expect("the owner's row is stored");
         assert_eq!(signed_out, again);
         assert_ne!(signed_out, account_row);
         assert_eq!(
-            WordPressComAccountRepository::get_or_create(&conn, WpComUserId(7)).unwrap(),
+            WordPressComAccountRepository::get_or_create(&conn, WpComUserId(7))
+                .expect("the row is stored"),
             account_row,
             "An account's owner row is the account's row"
         );
@@ -164,24 +165,32 @@ mod tests {
         };
         let signed_out =
             WordPressComAccountRepository::get_or_create_owner(&conn, ReaderOwner::SignedOut)
-                .unwrap();
-        WordPressComAccountRepository::get_or_create_owner(&conn, account).unwrap();
+                .expect("the owner's row is stored");
+        WordPressComAccountRepository::get_or_create_owner(&conn, account)
+            .expect("the owner's row is stored");
 
-        assert!(WordPressComAccountRepository::delete_owner(&conn, account).unwrap());
+        assert!(
+            WordPressComAccountRepository::delete_owner(&conn, account)
+                .expect("the owner's data is deleted")
+        );
         assert_eq!(
-            WordPressComAccountRepository::select_owner(&conn, ReaderOwner::SignedOut).unwrap(),
+            WordPressComAccountRepository::select_owner(&conn, ReaderOwner::SignedOut)
+                .expect("the owner's row is read"),
             Some(signed_out)
         );
         assert_eq!(
-            WordPressComAccountRepository::select_owner(&conn, account).unwrap(),
+            WordPressComAccountRepository::select_owner(&conn, account)
+                .expect("the owner's row is read"),
             None
         );
 
         assert!(
-            WordPressComAccountRepository::delete_owner(&conn, ReaderOwner::SignedOut).unwrap()
+            WordPressComAccountRepository::delete_owner(&conn, ReaderOwner::SignedOut)
+                .expect("the owner's data is deleted")
         );
         assert!(
-            !WordPressComAccountRepository::delete_owner(&conn, ReaderOwner::SignedOut).unwrap()
+            !WordPressComAccountRepository::delete_owner(&conn, ReaderOwner::SignedOut)
+                .expect("the owner's data is deleted")
         );
     }
 
