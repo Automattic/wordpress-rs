@@ -18,16 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ReaderPostSaveIdentity::site_post` gives a Reader post's site and post IDs, or `None` for a feed item or a post missing either ID.
 - **Internal:** `wp_serde_helper` has three more helpers for the shapes WordPress.com sends: `deserialize_u64_or_string_or_none_with_negative_as_none` (a count or ID that can be a string, negative, `false` or empty), `deserialize_f64_or_string_or_none` (a number that can be a string or `false`), and `deserialize_object_or_empty_as_none` (an object that can be `null`, `false`, `[]`, `{}` or `""`). Each returns an error for anything else.
 - **Internal:** `wp_com_e2e` has trials for the Reader streams, single posts, and menu and tags.
-
-### Changed
-
-- **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
-- A post that a page of the Following, site or feed stream, or of the saved list, can't read no longer fails the page. It's listed in the page's `unreadable_posts`, with its IDs and date when those can be read. A date that can't be read is kept as text in `ReaderUnreadablePost.unreadable_date`. A date in a page's `date_range` that can't be read is kept as text in `ReaderDateRange.unreadable_before` or `unreadable_after`.
-- A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
-- **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.
-- A Reader post tag's `slug` is percent-decoded. The API sends a slug that isn't ASCII percent-encoded, as `%e5%86%99%e7%9c%9f` for `写真`.
-### Added
-
 - `NotificationTab`, the tabs of WordPress.com's web notifications panel: All, Unread, Comments, Subscribers and Likes. Each has a name to show: `localizedText` in Swift and `localizedDescription()` in Kotlin. The names are in English until they're translated.
 - `WpComApiClient::notifications().list_with_json`, which returns the same page of notes as `list`, each with its JSON as the API sent it. An app that stores the JSON can parse its notes again with a later version of the library, which may read fields this one doesn't.
 - `NotificationsResponse.incomplete`, which is `true` when WordPress.com ran low on time or memory and left notes off the end of the page. `NotificationsWithJsonResponse` has it too.
@@ -36,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
+- A post that a page of the Following, site or feed stream, or of the saved list, can't read no longer fails the page. It's listed in the page's `unreadable_posts`, with its IDs and date when those can be read. A date that can't be read is kept as text in `ReaderUnreadablePost.unreadable_date`. A date in a page's `date_range` that can't be read is kept as text in `ReaderDateRange.unreadable_before` or `unreadable_after`.
+- A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
+- **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.
+- A Reader post tag's `slug` is percent-decoded. The API sends a slug that isn't ASCII percent-encoded, as `%e5%86%99%e7%9c%9f` for `写真`.
 
 ## [0.14.0] - 2026-12-17
 
