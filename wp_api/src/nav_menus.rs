@@ -1,5 +1,5 @@
 use crate::{
-    WpApiParamOrder, impl_as_query_value_from_to_string,
+    JsonValue, WpApiParamOrder, impl_as_query_value_from_to_string,
     posts::PostId,
     url_query::{
         AppendUrlQueryPairs, FromUrlQueryPairs, QueryPairs, QueryPairsExtension, UrlQueryPairsMap,
@@ -7,6 +7,7 @@ use crate::{
     wp_content_i64_id,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use wp_contextual::WpContextual;
 use wp_derive::WpDeriveParamsField;
 
@@ -109,7 +110,10 @@ pub struct NavMenuCreateParams {
     #[uniffi(default = None)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_add: Option<bool>,
-    // meta field is omitted for now: https://github.com/Automattic/wordpress-rs/issues/925
+    /// Meta fields.
+    #[uniffi(default = None)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Arc<NavMenuMeta>>,
 }
 
 #[derive(Debug, Default, Serialize, uniffi::Record)]
@@ -130,10 +134,60 @@ pub struct NavMenuUpdateParams {
     #[uniffi(default = None)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_add: Option<bool>,
-    // meta field is omitted for now: https://github.com/Automattic/wordpress-rs/issues/925
+    /// Meta fields.
+    #[uniffi(default = None)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Arc<NavMenuMeta>>,
     //
     // Note that even though the documentation states `slug` is updatable, it's not:
     // https://github.com/WordPress/WordPress/blob/b27e369cb25445784bc014d6fa731558beaf320d/wp-includes/nav-menu.php#L325
+}
+
+/// Lossless wrapper around a nav menu's `meta` JSON payload.
+///
+/// WordPress term meta can contain heterogeneous values registered by plugins
+/// and themes. Wrapping `serde_json::Value` preserves the wire payload without
+/// coupling this crate to specific meta keys.
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize, uniffi::Object)]
+#[uniffi::export(Eq, Hash)]
+#[serde(transparent)]
+pub struct NavMenuMeta {
+    pub(crate) inner: serde_json::Value,
+}
+
+#[uniffi::export]
+impl NavMenuMeta {
+    /// Constructs an empty `NavMenuMeta` with no keys held. The serialized form
+    /// is `{}`.
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(NavMenuMeta {
+            inner: serde_json::Value::Object(serde_json::Map::new()),
+        })
+    }
+
+    /// Returns a new `NavMenuMeta` with `key` set to `value`. The receiver
+    /// `Arc` is not mutated.
+    ///
+    /// If `inner` is not a JSON object (for example when WordPress sends `[]`
+    /// for unregistered term meta), the result is a fresh object containing
+    /// only `(key, value)`.
+    pub fn with_value(self: Arc<Self>, key: String, value: JsonValue) -> Arc<Self> {
+        let mut new_map = match &self.inner {
+            serde_json::Value::Object(map) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        new_map.insert(key, value.into());
+        Arc::new(NavMenuMeta {
+            inner: serde_json::Value::Object(new_map),
+        })
+    }
+
+    /// Returns the value at `key`, or `None` if `key` is absent or the inner
+    /// value is not a JSON object.
+    pub fn value_for_key(&self, key: &str) -> Option<JsonValue> {
+        self.inner.get(key).map(JsonValue::from)
+    }
 }
 
 wp_content_i64_id!(NavMenuId);
@@ -158,5 +212,118 @@ pub struct SparseNavMenu {
     /// Whether to automatically add top level pages to this menu.
     #[WpContext(edit, view)]
     pub auto_add: Option<bool>,
-    // meta field is omitted for now: https://github.com/Automattic/wordpress-rs/issues/925
+    /// Meta fields.
+    #[WpContext(edit, view)]
+    #[WpContextualOption]
+    pub meta: Option<Arc<NavMenuMeta>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_menu_meta_new_serializes_to_empty_object() {
+        let meta = NavMenuMeta::new();
+        assert_eq!(serde_json::to_string(&*meta).unwrap(), "{}");
+    }
+
+    #[test]
+    fn nav_menu_meta_round_trips_object_and_empty_array() {
+        let empty_array: NavMenuMeta = serde_json::from_str("[]").unwrap();
+        assert_eq!(empty_array.value_for_key("custom"), None);
+
+        let updated = Arc::new(empty_array)
+            .with_value("custom".to_string(), JsonValue::String("value".to_string()));
+        assert_eq!(
+            updated.value_for_key("custom"),
+            Some(JsonValue::String("value".to_string()))
+        );
+        assert_eq!(
+            serde_json::to_string(&*updated).unwrap(),
+            r#"{"custom":"value"}"#
+        );
+    }
+
+    #[test]
+    fn nav_menu_meta_with_value_does_not_mutate_original() {
+        let original = NavMenuMeta::new();
+        let updated = original
+            .clone()
+            .with_value("enabled".to_string(), JsonValue::Bool(true));
+
+        assert_eq!(original.value_for_key("enabled"), None);
+        assert_eq!(
+            updated.value_for_key("enabled"),
+            Some(JsonValue::Bool(true))
+        );
+    }
+
+    #[test]
+    fn nav_menu_params_serialize_meta_optionally() {
+        let without_meta = NavMenuCreateParams {
+            name: "Primary".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&without_meta).unwrap(),
+            r#"{"name":"Primary"}"#
+        );
+
+        let with_meta = NavMenuCreateParams {
+            name: "Primary".to_string(),
+            meta: Some(
+                NavMenuMeta::new()
+                    .with_value("note".to_string(), JsonValue::String("header".to_string())),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&with_meta).unwrap(),
+            r#"{"name":"Primary","meta":{"note":"header"}}"#
+        );
+
+        let update_without_meta = NavMenuUpdateParams::default();
+        assert_eq!(serde_json::to_string(&update_without_meta).unwrap(), "{}");
+
+        let update_with_empty_meta = NavMenuUpdateParams {
+            meta: Some(NavMenuMeta::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&update_with_empty_meta).unwrap(),
+            r#"{"meta":{}}"#
+        );
+    }
+
+    #[test]
+    fn sparse_nav_menu_deserializes_meta_in_edit_context() {
+        let json = r#"{
+            "id": 7,
+            "description": "",
+            "name": "Primary",
+            "slug": "primary",
+            "locations": [],
+            "auto_add": false,
+            "meta": {"theme_slot": "top"}
+        }"#;
+        let menu: NavMenuWithEditContext = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            menu.meta
+                .as_deref()
+                .and_then(|m| m.value_for_key("theme_slot")),
+            Some(JsonValue::String("top".to_string()))
+        );
+
+        let json_without_meta = r#"{
+            "id": 7,
+            "description": "",
+            "name": "Primary",
+            "slug": "primary",
+            "locations": [],
+            "auto_add": false
+        }"#;
+        let menu_no_meta: NavMenuWithEditContext = serde_json::from_str(json_without_meta).unwrap();
+        assert_eq!(menu_no_meta.meta, None);
+    }
 }
