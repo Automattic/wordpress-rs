@@ -283,7 +283,9 @@ impl Placed {
 /// An attachment that covers no text goes before the text at its position. One at the end of a
 /// block that it names as its parent, or as a parent of its parent, goes at the end of that
 /// block's last paragraph with text, even when the next block starts at the same position.
-/// One inside a list item with no text goes in the item's paragraph.
+/// One inside a list item with no text goes in the item's paragraph. An image or icon gets a
+/// paragraph of its own when the block it's in has no text, or when another block starts at its
+/// position, such as a figure's caption.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. A mark with a position between
@@ -398,7 +400,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .map(|window| Span {
             start: window[0],
             end: window[1],
-            empty_item: None,
+            owner: None,
         })
         .collect();
 
@@ -406,7 +408,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         .iter()
         .filter(|placed| {
             let mark = &marks[placed.order];
-            placed.len() > 0 && (mark.style.is_some() || mark.link.is_some())
+            mark.style.is_some() || mark.link.is_some()
         })
         .collect();
 
@@ -421,36 +423,6 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
     points.sort_by_key(|(position, placed)| (*position, placed.order));
-    // A list item with no span of text in it, such as one that covers no text, gets an empty
-    // span of its own at its start, so its marker has a paragraph.
-    let empty_items: Vec<&Placed> = placed
-        .iter()
-        .filter(|item| {
-            marks[item.order].block == Some(TextBlock::ListItem)
-                && !spans.iter().any(|span| {
-                    item.start <= span.start && span.start < span.end && span.end <= item.end
-                })
-        })
-        .collect();
-    spans.extend(empty_items.iter().map(|item| Span {
-        start: item.start,
-        end: item.start,
-        empty_item: Some(item.order),
-    }));
-    // A point outside every span, such as one in empty text, gets a span of its own.
-    let orphans: Vec<u32> = points
-        .iter()
-        .map(|(position, _)| *position)
-        .filter(|position| span_of(&spans, *position).is_none())
-        .collect();
-    spans.extend(orphans.into_iter().map(|position| Span {
-        start: position,
-        end: position,
-        empty_item: None,
-    }));
-    spans.sort_unstable();
-    spans.dedup();
-
     let ids: HashMap<&str, usize> = marks
         .iter()
         .enumerate()
@@ -465,13 +437,80 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                 .is_some_and(|block| block != TextBlock::Separator)
         })
         .collect();
+    // A list item with no span of text in it, such as one that covers no text, gets an empty
+    // span of its own at its start, so its marker has a paragraph.
+    let empty_items: Vec<&Placed> = placed
+        .iter()
+        .filter(|item| {
+            marks[item.order].block == Some(TextBlock::ListItem)
+                && !spans.iter().any(|span| {
+                    item.start <= span.start && span.start < span.end && span.end <= item.end
+                })
+        })
+        .collect();
+    spans.extend(empty_items.iter().map(|item| Span {
+        start: item.start,
+        end: item.start,
+        owner: Some(item.order),
+    }));
+    // An image or icon beside a block it isn't in gets a span of its own.
+    let own_blocks: Vec<Option<usize>> = points
+        .iter()
+        .map(|(position, point)| {
+            if marks[point.order].attachment == Some(TextRunAttachment::LineBreak) {
+                return None;
+            }
+            let own = parent_block(&marks, &ids, point.order)?;
+            let has_no_text = !spans.iter().any(|span| {
+                placed[own].start <= span.start
+                    && span.start < span.end
+                    && span.end <= placed[own].end
+            });
+            let is_before_a_block = blocks.iter().any(|block| {
+                block.start == *position
+                    && block.len() > 0
+                    && is_inside(&marks, &ids, block.order, own)
+            });
+            (has_no_text || is_before_a_block).then_some(own)
+        })
+        .collect();
+    spans.extend(
+        points
+            .iter()
+            .zip(&own_blocks)
+            .filter(|(_, own)| own.is_some())
+            .map(|((position, _), own)| Span {
+                start: *position,
+                end: *position,
+                owner: *own,
+            }),
+    );
+    // A point outside every span, such as one in empty text, gets a span of its own.
+    let orphans: Vec<u32> = points
+        .iter()
+        .map(|(position, _)| *position)
+        .filter(|position| span_of(&spans, *position).is_none())
+        .collect();
+    spans.extend(orphans.into_iter().map(|position| Span {
+        start: position,
+        end: position,
+        owner: None,
+    }));
+    spans.sort_unstable();
+    spans.dedup();
+
     let markers = list_item_markers(&marks, &ids, &blocks);
 
     // Each point's span. A point inside a block that ends at its position goes in that block's
     // last span with text, though the next paragraph starts there too. A point inside a list item
     // with no text goes in the item's empty span.
     let mut points_by_span: Vec<Vec<(u32, &Placed)>> = vec![Vec::new(); spans.len()];
-    for &(position, point) in &points {
+    for (&(position, point), own) in points.iter().zip(&own_blocks) {
+        let its_own = own.and_then(|own| {
+            spans.iter().position(|span| {
+                span.owner == Some(own) && span.start == position && span.end == position
+            })
+        });
         let its_block = blocks
             .iter()
             .filter(|block| {
@@ -486,18 +525,17 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                     && is_inside(&marks, &ids, point.order, item.order)
             })
             .min_by_key(|item| (item.len(), usize::MAX - item.order));
-        let span = its_block
-            .and_then(|block| {
-                spans.iter().rposition(|span| {
-                    block.start <= span.start && span.start < span.end && span.end <= position
+        let span = its_own
+            .or_else(|| {
+                its_block.and_then(|block| {
+                    spans.iter().rposition(|span| {
+                        block.start <= span.start && span.start < span.end && span.end <= position
+                    })
                 })
             })
             .or_else(|| {
-                its_empty_item.and_then(|item| {
-                    spans
-                        .iter()
-                        .position(|span| span.empty_item == Some(item.order))
-                })
+                its_empty_item
+                    .and_then(|item| spans.iter().position(|span| span.owner == Some(item.order)))
             })
             .or_else(|| span_of(&spans, position));
         if let Some(span) = span {
@@ -510,15 +548,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
 
     // Each paragraph with where it goes, and the list item it's the start of, if any.
     let mut paragraphs: Vec<((u32, u8), StyledParagraph, Option<usize>)> = Vec::new();
-    for (
-        span,
-        &Span {
-            start,
-            end,
-            empty_item,
-        },
-    ) in spans.iter().enumerate()
-    {
+    for (span, &Span { start, end, owner }) in spans.iter().enumerate() {
         let span_points = &points_by_span[span];
         let runs = span_runs(SpanRuns {
             text,
@@ -539,12 +569,12 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                 .filter(|block| block.covers(start, end))
                 .collect()
         } else {
-            // An empty span is inside the blocks strictly around its position. An empty list
-            // item's span is also inside the item, and the blocks the item names as its parents.
+            // An empty span is inside the blocks strictly around its position. One with an owner
+            // is also inside the owner, and the blocks the owner names as its parents.
             // Any other empty span is also inside the blocks there that cover no text, and their
             // parents. A block that only starts or ends at the position doesn't count.
-            let empty_here: Vec<usize> = match empty_item {
-                Some(item) => vec![item],
+            let empty_here: Vec<usize> = match owner {
+                Some(owner) => vec![owner],
                 None => blocks
                     .iter()
                     .filter(|block| block.len() == 0 && block.start == start)
@@ -672,8 +702,9 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
 struct Span {
     start: u32,
     end: u32,
-    /// The list item with no text this empty span is for, by its place in the list of marks.
-    empty_item: Option<usize>,
+    /// The block this empty span is for, by its place in the list of marks: a list item with no
+    /// text, or the block of an image or icon beside another block.
+    owner: Option<usize>,
 }
 
 /// The span a point at `position` goes in: the span with text that starts there, else the one
@@ -772,7 +803,9 @@ fn span_runs(
                 .copied()
                 .filter(|placed| {
                     (placed.start < position && position < placed.end)
-                        || ((placed.start == position || placed.end == position)
+                        || ((placed.start == position
+                            || placed.end == position
+                            || placed.len() == 0)
                             && is_inside(marks, ids, point.order, placed.order))
                 })
                 .collect();
@@ -868,6 +901,23 @@ fn is_inside(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize, outer
 /// The first list in the chain of parents of the mark at `inner`, by its place in the list of
 /// marks.
 fn parent_list(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize) -> Option<usize> {
+    first_parent(marks, ids, inner, |block| {
+        matches!(block, TextBlock::List(_))
+    })
+}
+
+/// The first block in the chain of parents of the mark at `inner`, by its place in the list of
+/// marks.
+fn parent_block(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize) -> Option<usize> {
+    first_parent(marks, ids, inner, |block| block != TextBlock::Separator)
+}
+
+fn first_parent(
+    marks: &[TextMark],
+    ids: &HashMap<&str, usize>,
+    inner: usize,
+    wanted: fn(TextBlock) -> bool,
+) -> Option<usize> {
     let mut current = inner;
     // A chain of parents longer than the list of marks has gone round in a circle.
     for _ in 0..marks.len() {
@@ -875,7 +925,7 @@ fn parent_list(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize) -> 
             .parent
             .as_deref()
             .and_then(|id| ids.get(id))?;
-        if matches!(marks[parent].block, Some(TextBlock::List(_))) {
+        if marks[parent].block.is_some_and(wanted) {
             return Some(parent);
         }
         current = parent;
@@ -1706,6 +1756,94 @@ mod tests {
                 item("b", 1, number(3)),
             ]
         );
+    }
+
+    fn element(id: &str, parent: Option<&str>, mark: TextMark) -> TextMark {
+        TextMark {
+            id: Some(id.to_string()),
+            parent: parent.map(str::to_string),
+            ..mark
+        }
+    }
+
+    /// `<figure><img><figcaption>cap</figcaption></figure>`: an image without alternative text
+    /// covers no text, so its caption starts at its position. The image isn't in the caption.
+    #[test]
+    fn test_an_image_is_not_in_its_caption() {
+        let marks = [
+            element("1", None, block(0, 3, TextBlock::Paragraph)),
+            element("2", Some("1"), attachment(0, 0, icon("x"))),
+            element("3", Some("1"), block(0, 3, TextBlock::Paragraph)),
+        ];
+        assert_eq!(summary("cap", &marks), [body("x"), body("cap")]);
+    }
+
+    /// The Media & Text block: a figure with only an image, before or after the block with the
+    /// text.
+    #[test]
+    fn test_an_image_beside_a_block_of_text_is_a_paragraph_of_its_own() {
+        let text = [
+            element("4", Some("1"), block(0, 3, TextBlock::Heading(2))),
+            element("1", None, block(0, 3, TextBlock::Paragraph)),
+        ];
+        for (at, expected) in [(0, ["x", "one"]), (3, ["one", "x"])] {
+            let mut marks = text.to_vec();
+            marks.push(element("2", Some("1"), block(at, at, TextBlock::Paragraph)));
+            marks.push(element("3", Some("2"), attachment(at, at, icon("x"))));
+            let paragraphs = styled_paragraphs("one", &marks);
+            assert_eq!(paragraphs.iter().map(shown).collect::<Vec<_>>(), expected);
+            let image = paragraphs.iter().find(|paragraph| shown(paragraph) == "x");
+            assert_eq!(
+                image.map(|image| image.kind),
+                Some(StyledParagraphKind::Body),
+                "The image isn't in the heading"
+            );
+        }
+    }
+
+    /// `<p><img>hi</p>`: an image at the start of its own block's text, such as an emoji, stays
+    /// in the paragraph.
+    #[test]
+    fn test_an_image_at_the_start_of_its_blocks_text_stays_in_it() {
+        let marks = [
+            element("1", None, block(0, 2, TextBlock::Paragraph)),
+            element("2", Some("1"), attachment(0, 0, icon("x"))),
+        ];
+        assert_eq!(summary("hi", &marks), [body("xhi")]);
+    }
+
+    /// `a<a href><img></a>b`: a link around only an image without alternative text covers no
+    /// text either. The image is still a link, and the text beside it isn't.
+    #[test]
+    fn test_a_link_that_covers_only_an_image_links_it() {
+        let marks = [
+            element("1", None, web(1, 1, "https://example.com")),
+            element("2", Some("1"), attachment(1, 1, icon("x"))),
+        ];
+        let linked: Vec<_> = runs("ab", &marks)
+            .into_iter()
+            .map(|run| (run.text, run.link.is_some()))
+            .collect();
+        assert_eq!(
+            linked,
+            [
+                ("a".to_string(), false),
+                (String::new(), true),
+                ("b".to_string(), false)
+            ]
+        );
+
+        // `<blockquote><p>q</p><a href><img></a></blockquote>`: the image goes in the quote's last
+        // paragraph, before the link's position.
+        let marks = [
+            element("1", None, block(0, 2, TextBlock::Quote)),
+            element("2", Some("1"), block(0, 1, TextBlock::Paragraph)),
+            element("3", Some("1"), web(2, 2, "https://example.com")),
+            element("4", Some("3"), attachment(2, 2, icon("x"))),
+        ];
+        let paragraphs = styled_paragraphs("q\nafter", &marks);
+        assert_eq!(shown(&paragraphs[0]), "qx");
+        assert!(paragraphs[0].runs[1].link.is_some());
     }
 
     /// An attachment over text with a `\n` in it isn't split into two paragraphs.
