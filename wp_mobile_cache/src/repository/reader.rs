@@ -145,6 +145,7 @@ fn post_columns(content: PostContent) -> String {
 /// to find it, and with this many columns that takes longer than reading the post.
 fn post_from_row(row: &Row) -> Result<(RowId, ReaderPostRecord), SqliteDbError> {
     let first = row.as_ref().column_index("p_rowid")?;
+    // Where a column of the post is in the row.
     macro_rules! at {
         ($field:literal) => {
             first + const { post_field($field) }
