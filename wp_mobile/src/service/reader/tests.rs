@@ -216,7 +216,9 @@ async fn liked_is_ordered_and_paged_by_when_each_post_was_liked() {
 #[tokio::test]
 async fn an_excerpt_liked_sends_as_the_content_does_not_replace_the_content() {
     let (service, executor) = service_for(ACCOUNT);
-    executor.push(page(&[(1, 10)]));
+    let mut post = post_json(1, 10);
+    post["use_excerpt"] = json!(false);
+    executor.push(page_of(vec![post]));
     service
         .stream(ReaderStream::Following)
         .refresh()
@@ -237,6 +239,7 @@ async fn an_excerpt_liked_sends_as_the_content_does_not_replace_the_content() {
         Some("<p>The content of post 1.</p>")
     );
     assert_eq!(stored.excerpt.as_deref(), Some("<p>An excerpt.</p>"));
+    assert_eq!(stored.use_excerpt, Some(false));
 }
 
 #[tokio::test]
@@ -485,6 +488,37 @@ async fn a_stream_whose_last_post_is_gone_from_below_a_gap_has_more() {
 }
 
 #[tokio::test]
+async fn a_stream_cut_between_two_posts_with_one_date_has_more() {
+    let (stream, executor) = following();
+    let post = |id: u64, second: u64| {
+        let mut post = post_json(id, 0);
+        post["date"] = json!(format!(
+            "2026-11-18T10:{:02}:{:02}+00:00",
+            second / 60,
+            second % 60
+        ));
+        post
+    };
+    // As many posts as a stream keeps. The last two share a date, and nothing is older.
+    let mut posts: Vec<Value> = (2..=500).map(|id| post(id, 1000 - id)).collect();
+    posts.push(post(501, 500));
+    executor.push(page_of(posts));
+    stream.refresh().await.unwrap();
+    executor.push(page_of(vec![post(500, 500), post(501, 500)]));
+    executor.push(page(&[]));
+    assert!(!stream.load_more().await.unwrap().has_more);
+
+    // A new post takes the place of one of them.
+    executor.push(page_of(vec![post(1, 999), post(2, 998)]));
+    let result = stream.refresh().await.unwrap();
+
+    let items = shown(&stream).await;
+    assert_eq!(items.len(), 500);
+    assert_eq!(items.last().map(String::as_str), Some("500"));
+    assert!(result.has_more);
+}
+
+#[tokio::test]
 async fn load_more_on_a_stream_that_has_not_loaded_refreshes_it() {
     let (stream, executor) = following();
     executor.push(page(&[(2, 11), (1, 10)]));
@@ -502,13 +536,18 @@ async fn a_stream_the_server_has_no_posts_for_is_emptied() {
     executor.push(page(&[(2, 11), (1, 10)]));
     stream.refresh().await.unwrap();
     executor.push(page(&[]));
-    executor.push(page(&[]));
+    // A feed whose site was deleted answers with an empty list where the page would be.
+    executor.push(Step::Respond(200, json!([])));
 
     let result = stream.refresh().await.unwrap();
 
     assert!(!result.has_more);
     assert!(shown(&stream).await.is_empty());
     assert_eq!(asked(&executor)[1..], ["newest 20", "newest 40"]);
+
+    // It's known to be empty, so only a refresh asks again.
+    assert!(!stream.load_more().await.unwrap().has_more);
+    assert_eq!(executor.sent().len(), 3);
 }
 
 #[tokio::test]
@@ -623,23 +662,76 @@ async fn a_stream_whose_oldest_post_cannot_be_read_ends() {
 }
 
 #[tokio::test]
-async fn a_page_that_cannot_be_read_and_has_no_dates_changes_nothing_and_ends_load_more() {
+async fn full_pages_that_cannot_be_read_and_have_no_dates_change_nothing_and_end_load_more() {
     let (stream, executor) = following();
     executor.push(page(&[(2, 11), (1, 10)]));
     stream.refresh().await.unwrap();
-    executor.push(page_of(vec![unreadable_json(3)]));
-    executor.push(page_of(vec![unreadable_json(3)]));
+    let push_full_pages = || {
+        for number in [20, 40] {
+            executor.push(page_of((101..=100 + number).map(unreadable_json).collect()));
+        }
+    };
 
+    push_full_pages();
     let result = stream.refresh().await.unwrap();
     assert_eq!(result.post_count, 0);
     assert!(result.has_more);
     assert_eq!(shown(&stream).await, ["2", "1"]);
 
-    // There's no date to go on from, so asking again would only get the same page.
-    executor.push(page_of(vec![unreadable_json(3)]));
-    executor.push(page_of(vec![unreadable_json(3)]));
+    // There's no date to go on from, so asking again would only get the same pages.
+    push_full_pages();
     assert!(!stream.load_more().await.unwrap().has_more);
     assert_eq!(shown(&stream).await, ["2", "1"]);
+}
+
+#[tokio::test]
+async fn a_gap_closes_when_only_posts_that_cannot_be_read_are_left_below_it() {
+    let (stream, executor) = following();
+    executor.push(page(&[(1, 5)]));
+    stream.refresh().await.unwrap();
+    executor.push(page(&[(9, 20)]));
+    stream.refresh().await.unwrap();
+    assert_eq!(shown(&stream).await, ["9", "*1"]);
+
+    // Post 1 was deleted. The answer to a request for 40 has one post, so it's all there is.
+    executor.push(page_of(vec![post_json(9, 20), unreadable_json(8)]));
+    executor.push(page_of(vec![unreadable_json(8)]));
+    let result = stream.fill_gap(key(1)).await.unwrap();
+
+    assert_eq!(asked(&executor)[2..], ["20:00:01 20", "20:00:00 40"]);
+    assert_eq!(shown(&stream).await, ["9"]);
+    assert!(!result.has_more);
+}
+
+#[tokio::test]
+async fn load_more_gives_up_after_eight_requests_with_nothing_to_show() {
+    let (stream, executor) = following();
+    executor.push(page(&[(9, 20)]));
+    stream.refresh().await.unwrap();
+    for hour in 12..20 {
+        let mut unreadable = post_json(u64::from(hour), 31 - hour);
+        unreadable["modified"] = json!("2026-11-18T11:00:00+91:00");
+        executor.push(page_of(vec![unreadable]));
+    }
+
+    let result = stream.load_more().await.unwrap();
+
+    // Another call would send the same requests, so an app has to be told to stop.
+    assert_eq!(executor.sent().len(), 1 + 8);
+    assert!(!result.has_more);
+    assert_eq!(shown(&stream).await, ["9"]);
+}
+
+#[tokio::test]
+async fn a_post_without_ids_is_counted_as_unreadable() {
+    let (stream, executor) = following();
+    executor.push(page(&[(3, 12), (0, 11)]));
+
+    let result = stream.refresh().await.unwrap();
+
+    assert_eq!(result.post_count, 1);
+    assert_eq!(result.unreadable_post_count, 1);
+    assert_eq!(shown(&stream).await, ["3"]);
 }
 
 #[tokio::test]
@@ -713,6 +805,14 @@ async fn each_reader_has_its_own_streams() {
     assert!(shown(&signed_out).await.is_empty());
 
     assert!(cache.remove_reader_data(ACCOUNT).unwrap());
+    // The old service has nowhere to store what it fetches, so it sends nothing.
+    let sent = executor.sent().len();
+    assert!(matches!(
+        account.refresh().await,
+        Err(ReaderError::Database(_))
+    ));
+    assert_eq!(executor.sent().len(), sent);
+    assert!(shown(&account).await.is_empty());
     assert!(shown(&new(ACCOUNT).stream(site)).await.is_empty());
 }
 

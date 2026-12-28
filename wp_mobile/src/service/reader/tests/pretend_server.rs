@@ -14,6 +14,8 @@ enum Kind {
     LeftOut,
     /// It has a date that can't be read, but not the one the stream is ordered by.
     Unreadable,
+    /// It has no date, so it can't be placed, and doesn't say how far a page reaches.
+    Undated,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +69,9 @@ impl RequestExecutor for PretendServer {
                 if post.kind == Kind::Unreadable {
                     json["modified"] = json!("2026-11-18T11:00:00+91:00");
                 }
+                if post.kind == Kind::Undated {
+                    json["date"] = json!(null);
+                }
                 json
             })
             .collect();
@@ -109,21 +114,18 @@ async fn load_everything(stream: &ReaderStreamCollection, seed: u64) {
 }
 
 /// The largest page looks at 45 posts, so a stream seems to end at a longer run of posts that are left
-/// out. This keeps every run to 40.
-fn show_some_of_a_long_run(posts: &mut [ServerPost]) {
+/// out or have no date. This deletes what's past 40 in every run. Showing them instead would put posts
+/// where the stream has already loaded, which it can't notice.
+fn shorten_long_runs(posts: &mut Vec<ServerPost>) {
     posts.sort_by_key(|post| std::cmp::Reverse((post.seconds, post.id)));
     let mut run = 0;
-    for post in posts {
-        run = if post.kind == Kind::LeftOut {
-            run + 1
-        } else {
-            0
+    posts.retain(|post| {
+        run = match post.kind {
+            Kind::LeftOut | Kind::Undated => run + 1,
+            Kind::Shown | Kind::Unreadable => 0,
         };
-        if run > 40 {
-            post.kind = Kind::Shown;
-            run = 0;
-        }
-    }
+        run <= 40
+    });
 }
 
 /// Posts are added, moved to the top, deleted, left out and made unreadable between calls. Up to 12
@@ -159,11 +161,17 @@ async fn no_post_is_missing_once_everything_is_loaded() {
                     let kind = match random(8) {
                         0 => Kind::LeftOut,
                         1 => Kind::Unreadable,
+                        2 => Kind::Undated,
                         _ => Kind::Shown,
                     };
                     // A batch with one date, or one of posts that come one after another.
                     let same_date = random(2) == 0;
-                    let count = 1 + random(if kind == Kind::LeftOut { 30 } else { 12 });
+                    let count = 1 + random(match kind {
+                        Kind::LeftOut => 30,
+                        // A page with nothing else can't be passed.
+                        Kind::Undated => 3,
+                        Kind::Shown | Kind::Unreadable => 12,
+                    });
                     for _ in 0..count {
                         if !same_date {
                             seconds += 1;
@@ -191,7 +199,7 @@ async fn no_post_is_missing_once_everything_is_loaded() {
                     let deleted = random(posts.len());
                     posts.remove(deleted);
                 }
-                show_some_of_a_long_run(&mut posts);
+                shorten_long_runs(&mut posts);
             }
             let items = stream.load_items().await.expect("the stream is read");
             let gap = items.iter().rfind(|item| item.gap_before);

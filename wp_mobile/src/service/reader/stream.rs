@@ -148,8 +148,12 @@ impl ReaderStream {
         for post in response.posts {
             let sort_date = self.sort_date(&post);
             reaches(sort_date);
+            let has_key = reader_saved_key_for_post(post.identity.clone()).is_some();
             match sort_date {
-                Some(sort_date) => page.posts.push(StreamPost { post, sort_date }),
+                Some(sort_date) if has_key => page.posts.push(StreamPost { post, sort_date }),
+                Some(_) => page
+                    .unreadable
+                    .push((None, "The post has no IDs to keep it by.".to_string())),
                 None => page.unreadable.push((
                     Some(post.identity),
                     "The post has no date to order it by.".to_string(),
@@ -160,11 +164,13 @@ impl ReaderStream {
     }
 }
 
-/// For some sites' posts, the Liked stream sends the excerpt as the content. It's removed, so that it
-/// doesn't replace the whole content that another stream may have stored.
+/// For some sites' posts, the Liked stream sends the excerpt as the content, and says that the site
+/// asks for the excerpt to be shown, whether it does or not. Both are removed, so that they don't
+/// replace what another stream may have stored.
 fn drop_excerpt_as_content(post: &mut ReaderPost) {
     if post.use_excerpt == Some(true) && post.content == post.excerpt {
         post.content = None;
+        post.use_excerpt = None;
     }
 }
 
@@ -173,8 +179,8 @@ fn drop_excerpt_as_content(post: &mut ReaderPost) {
 pub(super) struct StreamPage {
     /// The posts that can be shown, in the order the server sent.
     pub(super) posts: Vec<StreamPost>,
-    /// The posts that couldn't be read, or that have no date to order them by: each one's IDs, where
-    /// they could be read, and why.
+    /// The posts that couldn't be read, or that have no date to order them by or no IDs to keep them
+    /// by: each one's IDs, where they could be read, and why.
     pub(super) unreadable: Vec<(Option<ReaderPostSaveIdentity>, String)>,
     /// The oldest date the page is known to reach. It can be older than each of [`Self::posts`].
     pub(super) oldest: Option<WpGmtDateTime>,

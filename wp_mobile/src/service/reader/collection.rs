@@ -6,10 +6,11 @@
 //! - **Posts can share a date.** The posts older than the last post's date leave out any others with
 //!   that date. So a later page is asked for from just past the date, and starts with posts the
 //!   stream may already have.
-//! - **An empty page isn't always the end.** The server leaves out posts it can't show, such as those
-//!   of a site that was deleted, and a page can lose all of its posts that way. So an empty page is
-//!   asked for again with the most posts the server gives, and only an empty answer to that is the end.
-//!   When the server leaves out more posts in a row than that page covers, it still looks like the end.
+//! - **A page with nothing older isn't always the end.** The server leaves out posts it can't show, such
+//!   as those of a site that was deleted, and a page can lose all of its posts that way. So the page is
+//!   asked for again with the most posts the server gives. If that has no post to show either, and isn't
+//!   full of ones that couldn't be read, it's the end. When the server leaves out more posts in a row
+//!   than that page covers, it still looks like the end.
 //! - **A page can end at the date of the post below a gap, without that post.** Posts with that date may
 //!   still be missing, so the call goes on from the date before it closes the gap.
 //! - **A page's older posts can all be ones that couldn't be read.** If the page says how far it
@@ -193,13 +194,14 @@ struct Fetched {
 /// Why a call stopped fetching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stopped {
-    /// It has posts to show, or sent [`MAX_REQUESTS`].
+    /// It has posts to show.
     MayHaveMore,
     /// The server has nothing older.
     AtEnd,
-    /// The last page has only posts that couldn't be read, and doesn't say how far it reaches, so
-    /// there's no date to go on from.
-    AtUnreadable,
+    /// Asking again would get the same pages. Either the last page is full of posts that couldn't be
+    /// read and doesn't say how far it reaches, so there's no date to go on from, or
+    /// [`MAX_REQUESTS`] brought nothing to show.
+    Stuck,
 }
 
 /// A Reader stream's posts, as the cache has them.
@@ -297,8 +299,8 @@ impl ReaderStreamCollection {
         self.refresh_in_turn(&mut turn).await
     }
 
-    /// Fetches the posts after the stream's last one. Refreshes the stream if it hasn't loaded yet or
-    /// has no posts, and does nothing when it has no more.
+    /// Fetches the posts after the stream's last one. Refreshes the stream if it hasn't loaded yet, and
+    /// does nothing when it has no more.
     pub async fn load_more(&self) -> Result<ReaderStreamPageResult, ReaderError> {
         self.check_account()?;
         let mut turn = self.turns.last_refresh.lock().await;
@@ -308,13 +310,9 @@ impl ReaderStreamCollection {
             Ok::<_, SqliteDbError>((stream, last))
         })?;
         match last {
-            Some(last) if stream.last_refreshed_at.is_some() => {
-                if stream.has_more == Some(false) {
-                    return Ok(nothing_loaded(&stream));
-                }
-                self.load(Part::Older(reader_date_from_text(&last)?)).await
-            }
-            _ => self.refresh_in_turn(&mut turn).await,
+            _ if stream.has_more == Some(false) => Ok(nothing_loaded(&stream)),
+            Some(last) => self.load(Part::Older(reader_date_from_text(&last)?)).await,
+            None => self.refresh_in_turn(&mut turn).await,
         }
     }
 
@@ -322,7 +320,8 @@ impl ReaderStreamCollection {
     /// post's [`ReaderPostRecord::key`].
     ///
     /// One call loads about 20 posts, from the top of the gap. Until they reach the post, it keeps
-    /// `gap_before`, and they go above it. Does nothing if the post has no gap before it.
+    /// `gap_before`, and they go above it. The gap also stays when the posts that came couldn't be read.
+    /// Does nothing if the post has no gap before it.
     pub async fn fill_gap(
         &self,
         below: ReaderSavedKey,
@@ -473,7 +472,7 @@ impl ReaderStreamCollection {
             // A page can start with posts the stream has, so only older ones are progress.
             let is_older = |other: &WpGmtDateTime| start.date().is_none_or(|date| other.0 < date.0);
             let has_older = page.posts.iter().any(|post| is_older(&post.sort_date));
-            let has_unreadable = !page.unreadable.is_empty();
+            let is_full = page.posts.len() + page.unreadable.len() >= number as usize;
             let reached = page.oldest.filter(is_older);
             let ends_at_gap = match &part {
                 Part::Gap {
@@ -486,8 +485,11 @@ impl ReaderStreamCollection {
                 _ => false,
             };
             pages.push((start, page));
-            if (has_older && !ends_at_gap) || pages.len() == MAX_REQUESTS {
+            if has_older && !ends_at_gap {
                 break Stopped::MayHaveMore;
+            }
+            if pages.len() == MAX_REQUESTS {
+                break Stopped::Stuck;
             }
             match reached {
                 Some(reached) => {
@@ -500,7 +502,7 @@ impl ReaderStreamCollection {
                     }
                     number = LARGEST_PAGE_SIZE;
                 }
-                None if has_unreadable => break Stopped::AtUnreadable,
+                None if is_full => break Stopped::Stuck,
                 None => break Stopped::AtEnd,
             }
         };
@@ -569,16 +571,16 @@ impl ReaderStreamCollection {
                     }
                 }
             }
-            if part == Part::Newest {
-                ReaderStreamRepository::trim(&transaction, stream, MAX_POSTS)?;
-            }
+            let trimmed = part == Part::Newest
+                && ReaderStreamRepository::trim(&transaction, stream, MAX_POSTS)? > 0;
 
             let last_after = last_sort_key()?;
             let has_more = match (fetched.stopped, &part) {
                 // Nothing is older than where the call started. If the post there is gone, the new
                 // last post is further up, and there may have been a gap in between.
                 (Stopped::AtEnd, _) => Some(started_at.is_some() && last_after > started_at),
-                // The last post was trimmed, or moved up, and nothing says what's past the new one.
+                _ if trimmed => Some(true),
+                // The last post moved up, and nothing says what's past the new one.
                 _ if last_before.is_some() && last_after > last_before => Some(true),
                 (stopped, Part::Older(_)) => Some(stopped == Stopped::MayHaveMore),
                 (_, Part::Newest) if last_before.is_none() => {
