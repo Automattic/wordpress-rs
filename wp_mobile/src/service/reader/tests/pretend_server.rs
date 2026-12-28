@@ -141,7 +141,7 @@ impl RequestExecutor for PretendServer {
         let mut posts = self.posts.lock().expect("posts lock poisoned").clone();
         let request_count = self.requests.fetch_add(1, Ordering::SeqCst);
         posts.sort_by_key(|post| {
-            // Freshly Pressed gives posts with one date in any order, which can change.
+            // Freshly Pressed doesn't say which of the posts with one date comes first, so it can change.
             let order = match self.stream {
                 ReaderStream::FreshlyPressed => {
                     (post.id ^ request_count).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -216,8 +216,8 @@ fn shorten_long_runs(posts: &mut Vec<ServerPost>, longest: usize) {
 }
 
 /// Posts are added, moved to the top, deleted, left out and made unreadable between calls. Up to 35
-/// share a date. After a refresh, filling every gap and loading to the end has to give every post the
-/// server shows.
+/// posts that can be shown share a date. After a refresh, filling every gap and loading to the end has
+/// to give every post the server shows.
 #[rstest]
 #[case::following(ReaderStream::Following)]
 #[case::liked(ReaderStream::Liked)]
@@ -264,7 +264,7 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
                         Kind::LeftOut => 30,
                         // A page full of them can't be passed.
                         Kind::Undated => 3,
-                        // More than the largest page has, so only their dates say how far it reaches.
+                        // More than the largest page has, so a page can have no post to show.
                         Kind::Unreadable if is_large => 60,
                         // More than the 20 posts of a page can have one date.
                         Kind::Shown if is_large => 35,

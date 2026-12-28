@@ -324,9 +324,9 @@ impl ReaderStreamCollection {
     /// Fetches posts missing before a post that has [`ReaderStreamItem::gap_before`]. `below` is the
     /// post's [`ReaderPostRecord::key`].
     ///
-    /// One call loads about 20 posts, from the top of the gap. Until they reach the post, it keeps
-    /// `gap_before`, and they go above it. The gap can also stay when the posts that came couldn't be read.
-    /// Does nothing if the post has no gap before it.
+    /// One call usually loads about 20 posts, from the top of the gap. Until they reach the post, it
+    /// keeps `gap_before`, and they go above it. The gap can also stay when the posts that came
+    /// couldn't be read. Does nothing if the post has no gap before it.
     pub async fn fill_gap(
         &self,
         below: ReaderSavedKey,
