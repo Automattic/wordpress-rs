@@ -3,6 +3,7 @@
 use super::*;
 use async_trait::async_trait;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use wp_api::prelude::*;
 use wp_api::request::{RequestContext, WpMultipartFormRequest};
 
@@ -21,15 +22,95 @@ enum Kind {
 #[derive(Debug, Clone, Copy)]
 struct ServerPost {
     id: u64,
+    /// The date the stream is ordered by.
     seconds: i64,
     kind: Kind,
 }
 
-/// Answers for the Following stream as WordPress.com does: `before` leaves out posts with that very
-/// date, and the server looks at 5 posts more than it was asked for, in case it has to leave some out.
-#[derive(Debug, Default)]
+/// Answers for one stream as WordPress.com does. `before` leaves out posts with that very date. The
+/// streams differ in which date orders them, in how many posts the server looks at in case it has to
+/// leave some out, and in what `date_range` says.
+#[derive(Debug)]
 struct PretendServer {
+    stream: ReaderStream,
     posts: Mutex<Vec<ServerPost>>,
+    requests: AtomicU64,
+}
+
+impl PretendServer {
+    fn new(stream: ReaderStream) -> Self {
+        Self {
+            stream,
+            posts: Mutex::default(),
+            requests: AtomicU64::new(0),
+        }
+    }
+
+    /// How many posts the server looks at to find `number` it can show.
+    fn looked_at(&self, number: usize) -> usize {
+        match self.stream {
+            ReaderStream::Following | ReaderStream::Liked => number + 5,
+            _ => number,
+        }
+    }
+
+    /// The most posts in a row that can be left out or have no date before the stream seems to end:
+    /// one fewer than the largest page looks at. Freshly Pressed says how far a page reaches even when
+    /// it leaves out all of its posts, so only the number of requests limits it.
+    fn longest_run(&self) -> usize {
+        match self.stream {
+            ReaderStream::FreshlyPressed => 100,
+            _ => self.looked_at(40) - 1,
+        }
+    }
+
+    fn json(&self, post: &ServerPost) -> Value {
+        let mut json = post_json(post.id, 0);
+        let date = match post.kind {
+            Kind::Undated => json!(null),
+            _ => sent_date(post.seconds),
+        };
+        // When the post was published says nothing about when it was liked or featured.
+        let published = sent_date((post.id * 7919 % 2000) as i64 - 1000);
+        match self.stream {
+            ReaderStream::Liked => {
+                json["date"] = published;
+                json["date_liked"] = date;
+            }
+            ReaderStream::FreshlyPressed => {
+                json["date"] = published;
+                json["editorial"] = json!({ "displayed_on": date });
+            }
+            _ => json["date"] = date,
+        }
+        if post.kind == Kind::Unreadable {
+            json["modified"] = json!("2026-11-18T11:00:00+91:00");
+        }
+        json
+    }
+
+    /// `looked_at` are the posts the server found, and `sent` the ones of them that it can show.
+    fn date_range(&self, looked_at: &[ServerPost], sent: &[ServerPost]) -> Option<Value> {
+        let posts = match self.stream {
+            ReaderStream::Site { .. } => return None,
+            ReaderStream::FreshlyPressed => looked_at,
+            _ => sent,
+        };
+        // Freshly Pressed has a date for each of its picks, whatever became of the post.
+        let has_date = |post: &ServerPost| {
+            post.kind != Kind::Undated || self.stream == ReaderStream::FreshlyPressed
+        };
+        let date = |post: Option<&ServerPost>| match post {
+            Some(post) if !has_date(post) => json!(null),
+            Some(post) => sent_date(post.seconds),
+            None => json!(""),
+        };
+        Some(json!({ "before": date(posts.first()), "after": date(posts.last()) }))
+    }
+}
+
+fn sent_date(seconds: i64) -> Value {
+    json!(server_date(seconds).0.to_rfc3339())
 }
 
 fn server_date(seconds: i64) -> WpGmtDateTime {
@@ -56,27 +137,31 @@ impl RequestExecutor for PretendServer {
             value("before").map(|before| before.parse().expect("the date is valid"));
 
         let mut posts = self.posts.lock().expect("posts lock poisoned").clone();
-        posts.sort_by_key(|post| std::cmp::Reverse((post.seconds, post.id)));
-        let sent: Vec<Value> = posts
-            .iter()
-            .filter(|post| before.is_none_or(|before| server_date(post.seconds).0 < before.0))
-            .take(number + 5)
-            .filter(|post| post.kind != Kind::LeftOut)
-            .take(number)
-            .map(|post| {
-                let mut json = post_json(post.id, 0);
-                json["date"] = json!(server_date(post.seconds).0.to_rfc3339());
-                if post.kind == Kind::Unreadable {
-                    json["modified"] = json!("2026-11-18T11:00:00+91:00");
+        let request_count = self.requests.fetch_add(1, Ordering::SeqCst);
+        posts.sort_by_key(|post| {
+            // Freshly Pressed gives posts with one date in any order, which can change.
+            let order = match self.stream {
+                ReaderStream::FreshlyPressed => {
+                    (post.id ^ request_count).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 }
-                if post.kind == Kind::Undated {
-                    json["date"] = json!(null);
-                }
-                json
-            })
-            .collect();
+                _ => post.id,
+            };
+            std::cmp::Reverse((post.seconds, order))
+        });
+        posts.retain(|post| before.is_none_or(|before| server_date(post.seconds).0 < before.0));
+        posts.truncate(self.looked_at(number));
+        let mut sent = posts.clone();
+        sent.retain(|post| post.kind != Kind::LeftOut);
+        sent.truncate(number);
+
+        let mut body = json!({
+            "posts": sent.iter().map(|post| self.json(post)).collect::<Vec<_>>(),
+        });
+        if let Some(range) = self.date_range(&posts, &sent) {
+            body["date_range"] = range;
+        }
         Ok(WpNetworkResponse {
-            body: json!({ "posts": sent }).to_string().into_bytes(),
+            body: body.to_string().into_bytes(),
             status_code: 200,
             response_header_map: Default::default(),
             request_url: request.url(),
@@ -113,10 +198,10 @@ async fn load_everything(stream: &ReaderStreamCollection, seed: u64) {
     panic!("seed {seed}: the stream never ends");
 }
 
-/// The largest page looks at 45 posts, so a stream seems to end at a longer run of posts that are left
-/// out or have no date. This deletes what's past 40 in every run. Showing them instead would put posts
-/// where the stream has already loaded, which it can't notice.
-fn shorten_long_runs(posts: &mut Vec<ServerPost>) {
+/// A stream seems to end at a run of posts that are left out or have no date, when it's longer than
+/// `longest`. This deletes what's past that in every run. Showing them instead would put posts where the
+/// stream has already loaded, which it can't notice.
+fn shorten_long_runs(posts: &mut Vec<ServerPost>, longest: usize) {
     posts.sort_by_key(|post| std::cmp::Reverse((post.seconds, post.id)));
     let mut run = 0;
     posts.retain(|post| {
@@ -124,24 +209,29 @@ fn shorten_long_runs(posts: &mut Vec<ServerPost>) {
             Kind::LeftOut | Kind::Undated => run + 1,
             Kind::Shown | Kind::Unreadable => 0,
         };
-        run <= 40
+        run <= longest
     });
 }
 
-/// Posts are added, moved to the top, deleted, left out and made unreadable between calls. Up to 12
-/// share a date, and up to 40 in a row are left out or have no date. After a refresh, filling every gap
-/// and loading to the end has to give every post the server shows.
+/// Posts are added, moved to the top, deleted, left out and made unreadable between calls. Up to 35
+/// share a date. After a refresh, filling every gap and loading to the end has to give every post the
+/// server shows.
+#[rstest]
+#[case::following(ReaderStream::Following)]
+#[case::liked(ReaderStream::Liked)]
+#[case::freshly_pressed(ReaderStream::FreshlyPressed)]
+#[case::site(ReaderStream::Site { site_id: WpComSiteId(123) })]
 #[tokio::test]
-async fn no_post_is_missing_once_everything_is_loaded() {
+async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStream) {
     // `READER_SEEDS=1000..2000` runs other seeds than the usual ones.
     let seeds = std::env::var("READER_SEEDS").unwrap_or("1..41".to_string());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let seed = |text: &str| text.parse::<u64>().expect("a seed is a number");
     for seed in seed(from)..seed(to) {
-        let server = Arc::new(PretendServer::default());
+        let server = Arc::new(PretendServer::new(stream.clone()));
         let service = ReaderService::new(delegate(server.clone()), cache(), ACCOUNT)
             .expect("the service is created");
-        let stream = service.stream(ReaderStream::Following);
+        let stream = service.stream(stream.clone());
         // xorshift, so that a seed always gives the same run.
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut random = |below: usize| {
@@ -166,10 +256,16 @@ async fn no_post_is_missing_once_everything_is_loaded() {
                     };
                     // A batch with one date, or one of posts that come one after another.
                     let same_date = random(2) == 0;
+                    let is_large = random(6) == 0;
                     let count = 1 + random(match kind {
+                        Kind::LeftOut if is_large => server.longest_run(),
                         Kind::LeftOut => 30,
                         // A page full of them can't be passed.
                         Kind::Undated => 3,
+                        // More than the largest page has, so only their dates say how far it reaches.
+                        Kind::Unreadable if is_large => 60,
+                        // More than the 20 posts of a page can have one date.
+                        Kind::Shown if is_large => 35,
                         Kind::Shown | Kind::Unreadable => 12,
                     });
                     for _ in 0..count {
@@ -183,6 +279,8 @@ async fn no_post_is_missing_once_everything_is_loaded() {
                             last_id += 1;
                             last_id
                         };
+                        // Some of a batch can be left out, so a page of one date isn't always full.
+                        let kind = if random(6) == 0 { Kind::LeftOut } else { kind };
                         posts.push(ServerPost { id, seconds, kind });
                     }
                     // A shown post between two batches.
@@ -199,7 +297,7 @@ async fn no_post_is_missing_once_everything_is_loaded() {
                     let deleted = random(posts.len());
                     posts.remove(deleted);
                 }
-                shorten_long_runs(&mut posts);
+                shorten_long_runs(&mut posts, server.longest_run());
             }
             let items = stream.load_items().await.expect("the stream is read");
             let gap = items.iter().rfind(|item| item.gap_before);
