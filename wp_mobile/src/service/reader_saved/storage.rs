@@ -18,7 +18,7 @@ use wp_mobile_cache::repository::reader::{
 use wp_mobile_cache::{DbTable, SqliteDbError, UpdateHook};
 
 /// The saved list's key in `reader_streams`, which keeps where the list is up to.
-const SAVED_STREAM: &str = "saved";
+pub(in crate::service) const SAVED_STREAM: &str = "saved";
 
 /// The tables the saved list is read from.
 const SAVED_LIST_TABLES: [DbTable; 4] = [

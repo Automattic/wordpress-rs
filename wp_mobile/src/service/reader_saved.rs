@@ -55,6 +55,7 @@ use wp_mobile_cache::{RowId, SqliteDbError, WpApiCache};
 
 mod storage;
 
+pub(super) use storage::SAVED_STREAM;
 pub use storage::{
     ReaderLocalSave, ReaderSavedImportReport, ReaderSavedListInfo, ReaderSavedListItem,
     ReaderSavedPageResult, ReaderSavedPostsCollection,

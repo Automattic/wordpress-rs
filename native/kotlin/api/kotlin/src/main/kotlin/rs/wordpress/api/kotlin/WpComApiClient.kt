@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
+import rs.wordpress.cache.kotlin.WordPressApiCache
 import uniffi.wp_api.RequestExecutor
 import uniffi.wp_api.UniffiWpComApiClient
 import uniffi.wp_api.WpApiClientDelegate
@@ -12,6 +13,8 @@ import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAppNotifier
 import uniffi.wp_api.WpAuthenticationProvider
 import uniffi.wp_api.WpComLanguageProvider
+import uniffi.wp_mobile.ReaderService
+import uniffi.wp_mobile_cache.ReaderOwner
 
 class WpComApiClient(
     authProvider: WpAuthenticationProvider,
@@ -49,18 +52,34 @@ class WpComApiClient(
         languageProvider
     )
 
-    // Don't expose `WpRequestBuilder` directly so we can control how it's used
-    private val requestBuilder by lazy {
-        UniffiWpComApiClient(
-            WpApiClientDelegate(
-                authProvider,
-                requestExecutor = requestExecutor,
-                middlewarePipeline = WpApiMiddlewarePipeline(emptyList()),
-                appNotifier,
-                languageProvider = languageProvider
-            )
+    private val delegate by lazy {
+        WpApiClientDelegate(
+            authProvider,
+            requestExecutor = requestExecutor,
+            middlewarePipeline = WpApiMiddlewarePipeline(emptyList()),
+            appNotifier,
+            languageProvider = languageProvider
         )
     }
+
+    // Don't expose `WpRequestBuilder` directly so we can control how it's used
+    private val requestBuilder by lazy { UniffiWpComApiClient(delegate) }
+
+    /**
+     * Creates the service that keeps one person's Reader streams in [cache], so an app can show them
+     * offline and as soon as it opens.
+     *
+     * [owner] is the account, or [ReaderOwner.SignedOut] for whoever uses the app without signing in.
+     * For [ReaderOwner.SignedOut], use a client whose `authProvider` sends no authentication.
+     *
+     * The cache's migrations must have run. Call `cache.cache.removeReaderData(owner)` to delete what it
+     * stores, such as on sign-out.
+     *
+     * Create one per owner and share it: two calls for the same stream take turns, and a second
+     * instance would send alongside it.
+     */
+    fun makeReaderService(cache: WordPressApiCache, owner: ReaderOwner): ReaderService =
+        ReaderService(delegate, cache.cache, owner)
 
     // Provides the _only_ way to execute authenticated requests using our Kotlin wrapper.
     //

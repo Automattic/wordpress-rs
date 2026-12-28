@@ -420,6 +420,15 @@ public typealias ReaderUnfollowTagResponse = WordPressAPIInternal.ReaderUnfollow
 public typealias ReaderUnreadableMenuItem = WordPressAPIInternal.ReaderUnreadableMenuItem
 public typealias ReaderUnreadableTag = WordPressAPIInternal.ReaderUnreadableTag
 
+// MARK: Reader Service
+public typealias ReaderError = WordPressAPIInternal.ReaderError
+public typealias ReaderService = WordPressAPIInternal.ReaderService
+public typealias ReaderStream = WordPressAPIInternal.ReaderStream
+public typealias ReaderStreamCollection = WordPressAPIInternal.ReaderStreamCollection
+public typealias ReaderStreamInfo = WordPressAPIInternal.ReaderStreamInfo
+public typealias ReaderStreamItem = WordPressAPIInternal.ReaderStreamItem
+public typealias ReaderStreamPageResult = WordPressAPIInternal.ReaderStreamPageResult
+
 // MARK: Reader Saved Posts
 public typealias ReaderFeedId = WordPressAPIInternal.ReaderFeedId
 public typealias ReaderFeedItemId = WordPressAPIInternal.ReaderFeedItemId
