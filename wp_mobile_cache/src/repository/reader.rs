@@ -740,13 +740,22 @@ impl ReaderStreamRepository {
     /// - There are no gaps between them.
     /// - If the stream had no post between them, nothing says that the page continues into the older
     ///   posts the stream has. There's a gap below the page then, before the next post down.
+    /// - If the stream has a post dated `before`, the page continues from it. Otherwise posts may be
+    ///   missing between `before` and the post above it. A gap the stream had there stays, before the
+    ///   first post older than `before`. If the stream had nothing older than `before`, such as when
+    ///   it was trimmed while the page was on its way, there's a new gap there.
     ///
     /// A post the stream had somewhere else, such as an old post liked again, moves to its place on
     /// the page. It doesn't count as a post the stream had between the two ends. If there was a gap
     /// before its old place, the gap stays there, before the next post down.
     ///
-    /// A post dated the same as the page's oldest is left as it is: the page may have ended
-    /// between two posts with one date. A post the page has twice is placed by its first copy.
+    /// The page may have ended between two posts with one date. So a post the stream has that's
+    /// dated the same as the page's oldest, and isn't on the page, is left as it is, and doesn't
+    /// count as a post the stream had between the two ends. A post the page has twice is placed by
+    /// its first copy.
+    ///
+    /// Posts dated exactly `before` aren't on the page. To get the ones that share a date with the
+    /// stream's last post, ask for the posts older than a time just past that date.
     ///
     /// Returns how many of the page's posts the stream didn't have. Call it inside a transaction.
     pub fn apply_dated_page(
@@ -764,15 +773,29 @@ impl ReaderStreamRepository {
         }
         let items = placed;
         let oldest = items.iter().map(|item| item.sort_key.as_str()).min();
+        let page = Self::rows_json(items.iter().map(|item| &item.post));
 
         // What the stream had, read before the page changes it.
         let mut statement = executor.prepare(
             "SELECT EXISTS(
                 SELECT 1 FROM reader_stream_items
-                WHERE stream_id = ?1 AND sort_key >= ?3 AND (?2 IS NULL OR sort_key < ?2))",
+                WHERE stream_id = ?1 AND (?2 IS NULL OR sort_key < ?2)
+                    AND (sort_key > ?3 OR (sort_key = ?3
+                        AND post_id IN (SELECT value FROM json_each(?4)))))",
         )?;
         let reached: bool =
-            statement.query_row(params![stream, before, oldest], |row| row.get(0))?;
+            statement.query_row(params![stream, before, oldest, page], |row| row.get(0))?;
+        // Whether posts may be missing between `before` and the post above it.
+        let mut statement = executor.prepare(
+            "SELECT EXISTS(SELECT 1 FROM reader_stream_items
+                    WHERE stream_id = ?1 AND sort_key > ?2)
+                AND NOT EXISTS(SELECT 1 FROM reader_stream_items
+                    WHERE stream_id = ?1 AND sort_key = ?2)
+                AND COALESCE((SELECT gap_before FROM reader_stream_items
+                    WHERE stream_id = ?1 AND sort_key < ?2
+                    ORDER BY sort_key DESC, rowid ASC LIMIT 1), 1)",
+        )?;
+        let gap_above: bool = statement.query_row(params![stream, before], |row| row.get(0))?;
         // The old places of posts that had a gap before them, and that the page moves.
         let mut left_gaps: Vec<String> = Vec::new();
 
@@ -799,7 +822,6 @@ impl ReaderStreamRepository {
             )?;
         }
 
-        let page = Self::rows_json(items.iter().map(|item| &item.post));
         let protected = Self::rows_json(items.iter().map(|item| &item.post).chain(keep.iter()));
         executor.execute(
             "DELETE FROM reader_stream_items
@@ -825,6 +847,11 @@ impl ReaderStreamRepository {
         }
         for sort_key in &left_gaps {
             Self::mark_gap_at(executor, stream, sort_key, "[]")?;
+        }
+        if let Some(before) = before
+            && gap_above
+        {
+            Self::mark_gap_at(executor, stream, before, "[]")?;
         }
         Ok(added)
     }

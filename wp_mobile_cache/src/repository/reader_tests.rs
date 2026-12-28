@@ -1610,6 +1610,43 @@ mod stream_pages {
     }
 
     #[test]
+    fn test_a_post_dated_as_the_oldest_on_the_page_does_not_hide_a_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        // The page ends at a post dated the same as post 3. There can be more posts with that date
+        // that neither the page nor the stream has.
+        fixture.page(None, &[(9, 20), (8, 12)]);
+        assert_eq!(fixture.shown(), ["9", "*3", "8", "2", "1"]);
+
+        // Filling the gap asks for the posts older than post 9, and finds one.
+        fixture.page(Some(20), &[(8, 12), (7, 12), (3, 12), (2, 11)]);
+        assert_eq!(fixture.shown(), ["9", "3", "8", "7", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_page_that_starts_below_a_gap_does_not_close_it() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+
+        // The page has the posts older than 13:00, so it can't say what's between 13:00 and post 8.
+        fixture.page(Some(13), &[(3, 12), (2, 11)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_an_older_page_that_no_longer_follows_the_stream_leaves_a_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(5, 14), (4, 13), (3, 12)]);
+        // The posts older than post 3 are asked for, and the stream is trimmed before they come.
+        ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 1)
+            .expect("the stream is trimmed");
+        fixture.page(Some(12), &[(2, 11), (1, 10)]);
+        assert_eq!(fixture.shown(), ["5", "*2", "1"]);
+    }
+
+    #[test]
     fn test_an_older_page_goes_after_what_the_stream_has() {
         let fixture = Fixture::new();
         fixture.page(None, &[(6, 15), (5, 14), (4, 13)]);
@@ -1697,9 +1734,12 @@ mod stream_pages {
 
     /// Runs a stream against a server whose posts are added, moved to the top and deleted at random,
     /// and checks after each step that no post is missing from the stream without a gap to show it.
+    /// Up to 3 posts share a date, and a later page can come after the stream has changed.
     #[test]
     fn test_no_post_is_missing_without_a_gap() {
         const PAGE_SIZE: usize = 4;
+        // One fewer than a page, so that a page always gets past a date.
+        const MAX_POSTS_PER_DATE: usize = 3;
 
         for seed in 1..=15u64 {
             let fixture = Fixture::new();
@@ -1711,14 +1751,21 @@ mod stream_pages {
                 state ^= state << 17;
                 (state % below as u64) as usize
             };
-            // The server's posts as `(date, post ID)`, oldest first. Each date is used once.
+            // The server's posts as `(date, post ID)`. Dates are even, so that the odd number after
+            // one is just past it.
             let mut server: Vec<(u32, u64)> = Vec::new();
             let mut clock = 0;
+            let mut last_post = 0;
             let key = |date: u32| format!("{date:08}");
-            let page = |server: &[(u32, u64)], before: Option<&str>| {
-                let items: Vec<DbReaderPageItem> = server
+            let just_past = |sort_key: &str| {
+                let date: u32 = sort_key.parse().expect("the sort key is a number");
+                key(date + 1)
+            };
+            let fetch = |server: &[(u32, u64)], before: Option<&str>| -> Vec<DbReaderPageItem> {
+                let mut posts = server.to_vec();
+                posts.sort_unstable_by(|a, b| b.cmp(a));
+                posts
                     .iter()
-                    .rev()
                     .filter(|(date, _)| before.is_none_or(|before| key(*date).as_str() < before))
                     .take(PAGE_SIZE)
                     .map(|(date, post_id)| DbReaderPageItem {
@@ -1726,15 +1773,21 @@ mod stream_pages {
                         sort_key: key(*date),
                         railcar: None,
                     })
-                    .collect();
+                    .collect()
+            };
+            let store = |before: Option<&str>, items: &[DbReaderPageItem]| {
                 ReaderStreamRepository::apply_dated_page(
                     &fixture.conn,
                     fixture.stream,
                     before,
-                    &items,
+                    items,
                     &[],
                 )
                 .expect("the page is stored");
+            };
+            let trim = |keep: u64| {
+                ReaderStreamRepository::trim(&fixture.conn, fixture.stream, keep)
+                    .expect("the stream is trimmed");
             };
             let cached = || {
                 ReaderStreamRepository::select_items_without_content(&fixture.conn, fixture.stream)
@@ -1742,11 +1795,18 @@ mod stream_pages {
             };
 
             for step in 0..60 {
+                clock += 2;
                 for _ in 0..random(7) {
-                    clock += 1;
+                    let same_date = server.iter().filter(|(date, _)| *date == clock).count();
+                    if random(2) == 0 || same_date == MAX_POSTS_PER_DATE {
+                        clock += 2;
+                    }
                     let post = match random(6) {
                         0 | 1 if !server.is_empty() => server.remove(random(server.len())).1,
-                        _ => u64::from(clock),
+                        _ => {
+                            last_post += 1;
+                            last_post
+                        }
                     };
                     server.push((clock, post));
                 }
@@ -1756,29 +1816,49 @@ mod stream_pages {
 
                 let items = cached();
                 let gap = items.iter().rposition(|item| item.gap_before);
-                match (random(4), gap, items.last()) {
-                    (0, Some(gap), _) => page(&server, Some(&items[gap - 1].sort_key)),
-                    (1, _, Some(last)) => page(&server, Some(&last.sort_key)),
+                // A later page is asked for from just past the post above it.
+                let above = match (random(4), gap, items.last()) {
+                    (0, Some(gap), _) => Some(&items[gap - 1]),
+                    (1, _, Some(last)) => Some(last),
                     (2, _, Some(_)) => {
-                        ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 20)
-                            .expect("the stream is trimmed");
+                        trim(20);
+                        continue;
                     }
-                    _ => page(&server, None),
+                    _ => None,
+                };
+                let before = above.map(|above| just_past(&above.sort_key));
+                let page = fetch(&server, before.as_deref());
+                if before.is_some() && random(3) == 0 {
+                    // A refresh finishes while the page is on its way.
+                    store(None, &fetch(&server, None));
+                    trim(6);
                 }
+                store(before.as_deref(), &page);
 
                 let items = cached();
-                for pair in items.windows(2) {
-                    let missing = server.iter().find(|(date, post_id)| {
-                        key(*date) < pair[0].sort_key
-                            && key(*date) > pair[1].sort_key
-                            && !items.iter().any(|item| item.post.identity.id == *post_id)
-                    });
-                    assert!(
-                        pair[1].gap_before || missing.is_none(),
-                        "seed {seed}, step {step}: {missing:?} is missing before post {}",
-                        pair[1].post.identity.id
-                    );
-                }
+                let (Some(first), Some(last)) = (items.first(), items.last()) else {
+                    continue;
+                };
+                assert!(!first.gap_before, "seed {seed}, step {step}");
+                let missing = server.iter().find(|(date, post_id)| {
+                    let date = key(*date);
+                    let is_shown = items.iter().any(|item| item.post.identity.id == *post_id);
+                    if is_shown || date >= first.sort_key || date <= last.sort_key {
+                        return false;
+                    }
+                    // Its gap is before a post with its date, or before the next post down.
+                    let next = items
+                        .iter()
+                        .position(|item| item.sort_key < date)
+                        .expect("the last post is older");
+                    !items[..=next]
+                        .iter()
+                        .any(|item| item.sort_key <= date && item.gap_before)
+                });
+                assert_eq!(
+                    missing, None,
+                    "seed {seed}, step {step}: a post is missing with no gap"
+                );
             }
         }
     }
