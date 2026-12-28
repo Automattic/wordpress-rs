@@ -161,10 +161,22 @@ pub(crate) struct TextMark {
     /// preformatted text.
     pub attachment: Option<TextRunAttachment>,
     pub block: Option<TextBlock>,
-    /// The range's ID, which only means something inside the same text.
+    /// The range's ID, which only means something inside the same text. IDs that are numbers are in
+    /// document order: a range's is lower than those of the ranges inside it and after it.
     pub id: Option<String>,
     /// The [`Self::id`] of the range this one is inside.
     pub parent: Option<String>,
+}
+
+impl TextMark {
+    /// The key that sorts marks into document order, from the numbers in their IDs. A mark without
+    /// one comes right after its parent, or first when its parent has none either.
+    fn document_order(&self) -> Option<(u64, bool)> {
+        let number = |id: &Option<String>| id.as_deref().and_then(|id| id.parse::<u64>().ok());
+        number(&self.id)
+            .map(|id| (id, false))
+            .or_else(|| number(&self.parent).map(|parent| (parent, true)))
+    }
 }
 
 /// What a mark makes of the paragraphs it covers.
@@ -255,7 +267,7 @@ impl Utf16Index {
 struct Placed {
     start: u32,
     end: u32,
-    /// Where it was in the list of marks, which breaks ties.
+    /// Its place in the list of marks, which is in document order and breaks ties.
     order: usize,
 }
 
@@ -281,11 +293,14 @@ impl Placed {
 /// runs, for its marker.
 ///
 /// An attachment that covers no text is in the first block in its chain of parents, or in no block.
-/// That decides which paragraph it goes in, because blocks can start and end at its position:
+/// That decides which paragraph it goes in, because blocks can start and end at its position. So
+/// does the document order of what's at the same position, which comes from the marks' IDs:
 ///
 /// - At the end of a block with text, it goes at the end of the block's last paragraph with text.
 /// - Anywhere else, it goes with the text right after it, or else the text right before it. Text of
 ///   another block doesn't count, even when that block is inside the attachment's block.
+/// - Neither of these reaches across a separator, or a block that covers no text, at the same
+///   position.
 /// - With no such text, as for an image before its figure's caption or in a block with no text, it
 ///   gets a paragraph of its own.
 ///
@@ -297,6 +312,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     let index = Utf16Index::new(text);
     let length = index.len();
     let mut marks = marks.to_vec();
+    marks.sort_by_key(TextMark::document_order);
     let mut placed: Vec<Placed> = marks
         .iter()
         .enumerate()
@@ -405,6 +421,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             start: window[0],
             end: window[1],
             owner: None,
+            follows: None,
         })
         .collect();
 
@@ -452,16 +469,32 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             start: item.start,
             end: item.start,
             owner: Some(item.order),
+            follows: None,
         })
         .collect();
 
     // The span each point goes in: one with text, or an empty one.
     let point_span = |position: u32, point: &Placed| {
         let its_block = parent_block(&marks, &ids, point.order);
+        // Separators, and blocks that cover no text, at the point's position. They keep the point
+        // apart from what's on their other side.
+        let empty_blocks = || {
+            placed
+                .iter()
+                .filter(|other| {
+                    marks[other.order].block.is_some()
+                        && other.len() == 0
+                        && other.start == position
+                })
+                .map(|block| block.order)
+        };
+        let follows = empty_blocks().filter(|block| *block < point.order).max();
+        let is_before_an_empty_block = empty_blocks().any(|block| block > point.order);
         let empty_span = Span {
             start: position,
             end: position,
             owner: its_block,
+            follows,
         };
         // The line break of a `\n` in preformatted text has no parent to say which block it's in.
         // It goes where the `\n` is.
@@ -472,7 +505,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             |span: &Span| its_block.is_none_or(|block| placed[block].covers(span.start, span.end));
         // At the end of its block, a point goes in the block's last span, though the next
         // paragraph starts there too.
-        if its_block.is_some_and(|block| placed[block].end == position) {
+        if follows.is_none() && its_block.is_some_and(|block| placed[block].end == position) {
             return spans
                 .iter()
                 .rfind(|span| its_block_covers(span))
@@ -494,8 +527,11 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
                     })
         };
         let around = |span: &&Span| span.start < position && position < span.end;
-        let after = |span: &&Span| span.start == position && is_in_its_block(span);
-        let before = |span: &&Span| span.end == position && is_in_its_block(span);
+        let after = |span: &&Span| {
+            span.start == position && !is_before_an_empty_block && is_in_its_block(span)
+        };
+        let before =
+            |span: &&Span| span.end == position && follows.is_none() && is_in_its_block(span);
         spans
             .iter()
             .find(around)
@@ -530,9 +566,16 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
 
-    // Each paragraph with where it goes, and the list item it's the start of, if any.
-    let mut paragraphs: Vec<((u32, u8), StyledParagraph, Option<usize>)> = Vec::new();
-    for (span, &Span { start, end, owner }) in spans.iter().enumerate() {
+    // Each paragraph with where it goes, and the list item it's the start of, if any. Paragraphs
+    // that cover no text go before the text at their position, in document order.
+    let mut paragraphs: Vec<((u32, usize), StyledParagraph, Option<usize>)> = Vec::new();
+    for (
+        span,
+        &Span {
+            start, end, owner, ..
+        },
+    ) in spans.iter().enumerate()
+    {
         let span_points = &points_by_span[span];
         let runs = span_runs(SpanRuns {
             text,
@@ -598,8 +641,17 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             })
             .min_by_key(|item| (item.len(), usize::MAX - item.order))
             .map(|item| item.order);
+        let order = if start < end {
+            usize::MAX
+        } else {
+            span_points
+                .first()
+                .map(|(_, point)| point.order)
+                .or(owner)
+                .unwrap_or_default()
+        };
         paragraphs.push((
-            (start, 1),
+            (start, order),
             StyledParagraph {
                 kind,
                 quote_depth: count(&covering, &marks, TextBlock::Quote),
@@ -626,7 +678,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             })
             .collect();
         paragraphs.push((
-            (separator.start, 0),
+            (separator.start, separator.order),
             StyledParagraph {
                 kind: StyledParagraphKind::Separator,
                 quote_depth: count(&covering, &marks, TextBlock::Quote),
@@ -681,6 +733,9 @@ struct Span {
     /// text, or the block an attachment is in. A span with text has none, and neither does the span
     /// of an attachment in no block.
     owner: Option<usize>,
+    /// For an attachment's empty span, the last separator or block with no text that comes before
+    /// the attachment at the same position.
+    follows: Option<usize>,
 }
 
 /// The span with text for `position`: the one that starts there, else the one around it, else the
@@ -924,7 +979,8 @@ fn list_item_markers(
         .copied()
         .filter(|placed| marks[placed.order].block == Some(TextBlock::ListItem))
         .collect();
-    items.sort_by_key(|placed| (placed.start, placed.order));
+    // An item that covers no text comes before the next one, though both start at its position.
+    items.sort_by_key(|placed| (placed.start, placed.end, placed.order));
 
     let mut counts: HashMap<usize, u32> = HashMap::new();
     items
@@ -1909,6 +1965,57 @@ mod tests {
         ];
         let quoted = |text: &str| (text.to_string(), StyledParagraphKind::Body, 1, 0, None);
         assert_eq!(summary("\nq", &marks), [quoted("x"), quoted("q")]);
+    }
+
+    /// `<img><img>` and `<img><div><img></div><img><p>one</p>`, with the marks in reverse: images at
+    /// the same position are in the order of their IDs, which are numbers. "10" comes after "9".
+    #[test]
+    fn test_images_at_the_same_position_are_in_document_order() {
+        let marks = [
+            element("10", None, attachment(0, 0, icon("y"))),
+            element("9", None, attachment(0, 0, icon("x"))),
+        ];
+        assert_eq!(summary("", &marks), [body("xy")]);
+
+        let marks = [
+            element("13", None, block(0, 3, TextBlock::Paragraph)),
+            element("12", None, attachment(0, 0, icon("z"))),
+            element("11", Some("10"), attachment(0, 0, icon("y"))),
+            element("10", None, block(0, 0, TextBlock::Paragraph)),
+            element("9", None, attachment(0, 0, icon("x"))),
+        ];
+        assert_eq!(
+            summary("one", &marks),
+            [body("x"), body("y"), body("z"), body("one")]
+        );
+    }
+
+    /// `one<hr><img>` and `<img><hr>one`: an image stays on its side of a separator at its
+    /// position, instead of going with the text on the other side. In `<img><hr><img>`, each image
+    /// stays on its own side.
+    #[test]
+    fn test_an_image_stays_on_its_side_of_a_separator() {
+        let separator = || (String::new(), StyledParagraphKind::Separator, 0, 0, None);
+        let marks = |at: u32, image: &str, line: &str| {
+            [
+                element(image, None, attachment(at, at, icon("x"))),
+                element(line, None, block(at, at, TextBlock::Separator)),
+            ]
+        };
+        assert_eq!(
+            summary("one", &marks(3, "2", "1")),
+            [body("one"), separator(), body("x")]
+        );
+        assert_eq!(
+            summary("one", &marks(0, "1", "2")),
+            [body("x"), separator(), body("one")]
+        );
+        let [first, line] = marks(0, "1", "2");
+        let second = element("3", None, attachment(0, 0, icon("y")));
+        assert_eq!(
+            summary("", &[first, line, second]),
+            [body("x"), separator(), body("y")]
+        );
     }
 
     /// `a<a href><img></a>b`: a link around only an image without alternative text covers no

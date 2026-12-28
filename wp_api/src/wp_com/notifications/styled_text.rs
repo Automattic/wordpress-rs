@@ -40,7 +40,7 @@ fn notification_styled_paragraphs(
     ranges: &[NotificationRange],
     media: &[NotificationMedia],
 ) -> Vec<StyledParagraph> {
-    // Ranges come before media, which matters where they tie.
+    // Ranges come before media, which matters for those at the same position without IDs.
     let mut marks: Vec<TextMark> = ranges.iter().map(range_mark).collect();
     marks.extend(media.iter().map(media_mark));
     styled_paragraphs(text, &marks)
@@ -318,6 +318,31 @@ mod tests {
                 url: "https://example.com".to_string()
             })
         );
+    }
+
+    /// `<p><img><br>caption</p>`: ranges and media come in lists of their own, so only their IDs say
+    /// that the image comes before the line break.
+    #[test]
+    fn test_an_image_before_a_line_break_comes_first() {
+        let runs = runs(json!({
+            "text": "caption",
+            "ranges": [
+                { "type": "br", "indices": [0, 0], "id": "3", "parent": "1" },
+                { "type": "p", "indices": [0, 7], "id": "1" }
+            ],
+            "media": [
+                { "type": "image", "indices": [0, 0], "id": "2", "parent": "1", "url": "https://example.com/a.png" }
+            ]
+        }));
+        let [image, line_break, caption] = &runs[..] else {
+            panic!("Expected the image, a line break and the caption: {runs:?}");
+        };
+        assert!(matches!(
+            image.attachment,
+            Some(TextRunAttachment::Image { .. })
+        ));
+        assert_eq!(line_break.attachment, Some(TextRunAttachment::LineBreak));
+        assert_eq!(caption.text, "caption");
     }
 
     #[test]
