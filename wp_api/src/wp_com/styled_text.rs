@@ -169,13 +169,18 @@ pub(crate) struct TextMark {
 }
 
 impl TextMark {
+    /// The number in the mark's own ID, when it is one.
+    fn number(&self) -> Option<u64> {
+        self.id.as_deref().and_then(|id| id.parse().ok())
+    }
+
     /// The key that sorts marks into document order, from the numbers in their IDs. A mark without
     /// one comes right after its parent, or first when its parent has none either.
     fn document_order(&self) -> Option<(u64, bool)> {
-        let number = |id: &Option<String>| id.as_deref().and_then(|id| id.parse::<u64>().ok());
-        number(&self.id)
+        let parent = || self.parent.as_deref().and_then(|id| id.parse().ok());
+        self.number()
             .map(|id| (id, false))
-            .or_else(|| number(&self.parent).map(|parent| (parent, true)))
+            .or_else(|| parent().map(|parent| (parent, true)))
     }
 }
 
@@ -468,23 +473,25 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
 
+    let empty_blocks: Vec<&Placed> = placed
+        .iter()
+        .filter(|placed| marks[placed.order].block.is_some() && placed.len() == 0)
+        .collect();
     // The span each point goes in: one with text, or an empty one.
     let point_span = |position: u32, point: &Placed| {
         let its_block = parent_block(&marks, &ids, point.order);
         // Separators, and blocks that cover no text, at the point's position. They keep the point
         // apart from what's on their other side.
-        let empty_blocks = || {
-            placed
+        let empty_blocks_here = || {
+            empty_blocks
                 .iter()
-                .filter(|other| {
-                    marks[other.order].block.is_some()
-                        && other.len() == 0
-                        && other.start == position
-                })
+                .filter(|block| block.start == position)
                 .map(|block| block.order)
         };
-        let follows = empty_blocks().filter(|block| *block < point.order).max();
-        let is_before_an_empty_block = empty_blocks().any(|block| block > point.order);
+        let follows = empty_blocks_here()
+            .filter(|block| *block < point.order)
+            .max();
+        let is_before_an_empty_block = empty_blocks_here().any(|block| block > point.order);
         let empty_span = Span {
             start: position,
             end: position,
@@ -547,31 +554,25 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     let markers = list_item_markers(&marks, &ids, &blocks);
 
     // The points in each span, with their positions.
-    let points_by_span: Vec<Vec<(u32, &Placed)>> = spans
-        .iter()
-        .map(|span| {
-            points
-                .iter()
-                .zip(&point_spans)
-                .filter(|(_, its_span)| *its_span == span)
-                // A block's last span can end before the block does, at a `\n` that ends a
-                // paragraph. The point then goes at the span's end.
-                .map(|((position, point), _)| ((*position).clamp(span.start, span.end), *point))
-                .collect()
-        })
-        .collect();
+    let mut points_by_span: HashMap<Span, Vec<(u32, &Placed)>> = HashMap::new();
+    for ((position, point), span) in points.iter().zip(point_spans) {
+        // A block's last span can end before the block does, at a `\n` that ends a paragraph. The
+        // point then goes at the span's end.
+        let position = (*position).clamp(span.start, span.end);
+        points_by_span
+            .entry(span)
+            .or_default()
+            .push((position, *point));
+    }
 
     // Each paragraph with where it goes, and the list item it's the start of, if any. Paragraphs
     // that cover no text go before the text at their position, in document order.
     let mut paragraphs: Vec<((u32, usize), StyledParagraph, Option<usize>)> = Vec::new();
-    for (
-        span,
-        &Span {
+    for span in &spans {
+        let Span {
             start, end, owner, ..
-        },
-    ) in spans.iter().enumerate()
-    {
-        let span_points = &points_by_span[span];
+        } = *span;
+        let span_points = points_by_span.get(span).map_or(&[][..], Vec::as_slice);
         let runs = span_runs(SpanRuns {
             text,
             index: &index,
@@ -720,7 +721,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
 }
 
 /// A stretch of the text that's one paragraph, or an empty one that's a paragraph of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Span {
     start: u32,
     end: u32,
@@ -902,9 +903,11 @@ fn styles_and_link(
 
 /// Each ID with the mark it belongs to, by its place in the list of marks.
 ///
-/// A link to a post, comment, person or site can come without its ID, though the marks inside it
-/// still name that ID as their parent. An ID that no mark has belongs to the link without an ID
-/// that's around a mark that names it, when there's only one.
+/// A link's range can come without the number it's counted with: it has the ID of the post or
+/// person it links to, or its HTML element's, in its place. The marks inside it still name the
+/// number as their parent. So an ID that no mark has belongs to the range without a number that's
+/// around a mark that names it. When that can't be told from others there, the ID stands for their
+/// parent, which keeps what's inside in its block.
 fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str, usize> {
     let mut ids: HashMap<&str, usize> = marks
         .iter()
@@ -913,17 +916,37 @@ fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str,
         .filter_map(|(order, mark)| mark.id.as_deref().map(|id| (id, order)))
         .collect();
     for (inner, mark) in placed.iter().zip(marks) {
-        let Some(parent) = mark.parent.as_deref().filter(|id| !ids.contains_key(id)) else {
+        let Some(missing) = mark.parent.as_deref().filter(|id| !ids.contains_key(id)) else {
             continue;
         };
-        let mut links = placed.iter().filter(|link| {
-            marks[link.order].id.is_none()
-                && marks[link.order].link.is_some()
-                && link.order < inner.order
-                && link.covers(inner.start, inner.end)
-        });
-        if let (Some(link), None) = (links.next(), links.next()) {
-            ids.insert(parent, link.order);
+        let around: Vec<&Placed> = placed
+            .iter()
+            .filter(|outer| {
+                let mark = &marks[outer.order];
+                mark.number().is_none()
+                    && mark.block.is_none()
+                    && mark.attachment.is_none()
+                    && outer.order < inner.order
+                    && outer.covers(inner.start, inner.end)
+            })
+            .collect();
+        // One that covers no text is there for what's inside it. One with text can be a neighbour
+        // that only starts or ends there.
+        let empty: Vec<&Placed> = around.iter().copied().filter(|m| m.len() == 0).collect();
+        let around = if empty.is_empty() { around } else { empty };
+        let found = match around[..] {
+            [] => None,
+            [only] => Some(only.order),
+            [first, ..] => {
+                let parent = &marks[first.order].parent;
+                parent
+                    .as_deref()
+                    .filter(|_| around.iter().all(|m| marks[m.order].parent == *parent))
+                    .and_then(|parent| ids.get(parent).copied())
+            }
+        };
+        if let Some(found) = found {
+            ids.insert(missing, found);
         }
     }
     ids
@@ -2039,6 +2062,52 @@ mod tests {
         assert_eq!(
             summary("", &[first, line, second]),
             [body("x"), separator(), body("y")]
+        );
+    }
+
+    /// `<li>one<a><img></a></li>` with a link whose ID isn't the one its image names: the image is
+    /// in the link and the item. When another such link ends there, as in
+    /// `<li><a>one</a><a><img></a></li>`, the one that covers no text is the image's.
+    #[test]
+    fn test_an_image_in_a_link_without_its_own_id_is_in_it() {
+        let link = |id: Option<&str>, start: u32| TextMark {
+            id: id.map(str::to_string),
+            parent: Some("1".to_string()),
+            ..web(start, 3, "https://example.com")
+        };
+        let list_item = || element("1", None, block(0, 3, TextBlock::ListItem));
+        let image = || element("9", Some("8"), attachment(3, 3, icon("x")));
+        for marks in [
+            vec![list_item(), link(None, 3), image()],
+            vec![list_item(), link(Some("html-id"), 3), image()],
+            vec![list_item(), link(None, 0), link(None, 3), image()],
+        ] {
+            assert_eq!(summary("one", &marks), [item("onex", 1, BULLET)]);
+            let paragraphs = styled_paragraphs("one", &marks);
+            let image = paragraphs[0].runs.last().expect("the image's run");
+            assert!(image.attachment.is_some() && image.link.is_some());
+        }
+    }
+
+    /// `<blockquote><a><img></a><a><img></a></blockquote>` with links whose IDs aren't the ones
+    /// their images name: nothing says which image is in which link. The images are still in the
+    /// quote.
+    #[test]
+    fn test_images_in_links_that_cant_be_told_apart_stay_in_their_block() {
+        let link = || TextMark {
+            parent: Some("1".to_string()),
+            ..web(0, 0, "https://example.com")
+        };
+        let marks = [
+            element("1", None, block(0, 0, TextBlock::Quote)),
+            link(),
+            link(),
+            element("3", Some("2"), attachment(0, 0, icon("x"))),
+            element("5", Some("4"), attachment(0, 0, icon("y"))),
+        ];
+        assert_eq!(
+            summary("", &marks),
+            [("xy".to_string(), StyledParagraphKind::Body, 1, 0, None)]
         );
     }
 
