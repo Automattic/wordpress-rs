@@ -298,14 +298,14 @@ impl Placed {
 /// runs, for its marker.
 ///
 /// An attachment that covers no text is in the first block in its chain of parents, or in no block.
-/// That decides which paragraph it goes in, because blocks can start and end at its position. So
-/// does the document order of what's at the same position, which comes from the marks' IDs:
+/// Blocks can start and end at its position, and separators and other attachments can be there too.
+/// So its block and the document order of the marks decide which paragraph it goes in:
 ///
 /// - At the end of a block with text, it goes at the end of the block's last paragraph with text.
 /// - Anywhere else, it goes with the text right after it, or else the text right before it. Text of
 ///   another block doesn't count, even when that block is inside the attachment's block.
-/// - Neither of these reaches across a separator, or a block that covers no text, at the same
-///   position.
+/// - In both cases, text on the other side of a separator, or of a block that covers no text,
+///   doesn't count.
 /// - With no such text, as for an image before its figure's caption or in a block with no text, it
 ///   gets a paragraph of its own.
 ///
@@ -473,6 +473,8 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
 
+    // Separators, and blocks that cover no text. They keep a point at their position apart from
+    // what's on their other side.
     let empty_blocks: Vec<&Placed> = placed
         .iter()
         .filter(|placed| marks[placed.order].block.is_some() && placed.len() == 0)
@@ -480,8 +482,6 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     // The span each point goes in: one with text, or an empty one.
     let point_span = |position: u32, point: &Placed| {
         let its_block = parent_block(&marks, &ids, point.order);
-        // Separators, and blocks that cover no text, at the point's position. They keep the point
-        // apart from what's on their other side.
         let empty_blocks_here = || {
             empty_blocks
                 .iter()
@@ -903,11 +903,13 @@ fn styles_and_link(
 
 /// Each ID with the mark it belongs to, by its place in the list of marks.
 ///
-/// A link's range can come without the number it's counted with: it has the ID of the post or
-/// person it links to, or its HTML element's, in its place. The marks inside it still name the
-/// number as their parent. So an ID that no mark has belongs to the range without a number that's
-/// around a mark that names it. When that can't be told from others there, the ID stands for their
-/// parent, which keeps what's inside in its block.
+/// A link can come without its number: the API sends the ID of the post or person it links to, or
+/// of its HTML element, in its place. The marks inside the link still name the number as their
+/// parent, so no mark has that ID. It then belongs to the innermost mark without a number around
+/// them.
+///
+/// Two such links can be at the same position, with nothing to say which one an image is in. The ID
+/// then belongs to the parent of both, so the image stays in its block but has no link.
 fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str, usize> {
     let mut ids: HashMap<&str, usize> = marks
         .iter()
@@ -934,7 +936,7 @@ fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str,
         // that only starts or ends there.
         let empty: Vec<&Placed> = around.iter().copied().filter(|m| m.len() == 0).collect();
         let around = if empty.is_empty() { around } else { empty };
-        // The innermost ones have the latest parent.
+        // The innermost ones have the latest parent. When there are several, use that parent.
         let latest = around.iter().map(|m| marks[m.order].document_order()).max();
         let innermost: Vec<&Placed> = around
             .into_iter()
