@@ -21,9 +21,10 @@ const POST_META: &str = "site,feed";
 pub enum ReaderStream {
     /// Posts from the sites and feeds the user follows. Needs an account.
     ///
-    /// When the user follows another site, its posts can be missing from the part of the stream that
-    /// has already loaded, with no gap to show it. After the user unfollows one, its posts stay here
-    /// until the part of the stream they're in is fetched again.
+    /// When the user follows another site, its older posts can be missing from the part of the stream
+    /// that has already loaded. There's no gap to show it, and loading more doesn't bring them. After
+    /// the user unfollows a site, its posts stay here until the part of the stream they're in is
+    /// fetched again.
     Following,
     /// The posts the user liked, newest like first. Needs an account.
     ///

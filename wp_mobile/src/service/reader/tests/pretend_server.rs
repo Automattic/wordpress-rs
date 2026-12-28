@@ -34,8 +34,8 @@ pub(super) struct ServerPost {
 pub(super) struct PretendServer {
     stream: ReaderStream,
     pub(super) posts: Mutex<Vec<ServerPost>>,
-    /// How many requests it has answered. Some streams can order the posts with
-    /// one date differently for each.
+    /// How many requests it has answered. Some streams can order the posts with one date differently
+    /// for each.
     requests: AtomicU64,
 }
 
@@ -219,7 +219,8 @@ fn shorten_long_runs(posts: &mut Vec<ServerPost>, longest: usize) {
 
 /// Posts are added, moved to the top, deleted, left out and made unreadable between calls. Up to 35
 /// posts that can be shown share a date. After a refresh, filling every gap and loading to the end has
-/// to give every post the server shows.
+/// to give every post the server shows. Another refresh then changes nothing, unless the stream is long
+/// enough to be cut. No call sends more than 8 requests.
 #[rstest]
 #[case::following(ReaderStream::Following)]
 #[case::liked(ReaderStream::Liked)]

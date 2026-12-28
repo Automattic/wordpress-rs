@@ -9,10 +9,10 @@
 //!   fit, so it's asked for again with 40 posts before the call goes on to older ones. If even more
 //!   posts share the date, the ones past that page are missed.
 //! - **A page with nothing older isn't always the end.** The server leaves out posts it can't show, such
-//!   as those of a site that was deleted, and a page can lose all of its posts that way. So the page is
-//!   asked for again with 40 posts. If that has no post to show either, and isn't full of ones that
-//!   couldn't be read, it's the end. When the server leaves out more posts in a row than that page
-//!   covers, it still looks like the end.
+//!   as those of a site that was deleted, and a page can lose all of its posts that way. So the call
+//!   then asks for 40 posts older than the date, or for the newest 40 in a refresh. If there's no post
+//!   to show among them either, and they aren't 40 that couldn't be read, it's the end. When the server
+//!   leaves out more posts in a row than that page covers, it still looks like the end.
 //! - **A page can end at the date of the post below a gap, without that post.** Posts with that date may
 //!   still be missing, so the call goes on from the date before it closes the gap.
 //! - **A page's older posts can all be ones that couldn't be read.** If the page says how far it
@@ -95,7 +95,8 @@ pub struct ReaderStreamPageResult {
     /// How many posts came that couldn't be read. One whose IDs couldn't be read either can be counted
     /// more than once.
     pub unreadable_post_count: u64,
-    /// Whether the stream may have posts past its last one.
+    /// Whether [`ReaderStreamCollection::load_more`] may find posts past the stream's last one. It's
+    /// also `false` when the next ones couldn't be read, since asking again would bring the same ones.
     pub has_more: bool,
 }
 
@@ -108,7 +109,7 @@ pub struct ReaderStreamInfo {
     /// starts.
     #[uniffi(default = None)]
     pub error_message: Option<String>,
-    /// Whether the stream may have posts past its last one. `None` until it first loads.
+    /// As [`ReaderStreamPageResult::has_more`]. `None` until the stream first loads.
     #[uniffi(default = None)]
     pub has_more: Option<bool>,
     #[uniffi(default = None)]
