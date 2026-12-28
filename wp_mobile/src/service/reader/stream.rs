@@ -12,8 +12,8 @@ use wp_api::wp_com::reader_saved::{
     ReaderFeedId, ReaderPostSaveIdentity, ReaderSavedKey, reader_saved_key_for_post,
 };
 
-/// What a stream asks for with each post: the post's site, and an RSS post's feed. They carry the
-/// site's or feed's icon and the site's language, which a post doesn't have without them.
+/// What a stream asks for with each post: the post's site, and an RSS post's feed. The site's language
+/// only comes with them, and so does the icon of some sites and feeds.
 const POST_META: &str = "site,feed";
 
 /// A stream of posts the Reader shows, newest first.
@@ -34,7 +34,7 @@ pub enum ReaderStream {
     FreshlyPressed,
     /// A WordPress.com or Jetpack site's posts.
     Site { site_id: WpComSiteId },
-    /// An RSS feed's posts.
+    /// A feed's posts, such as an RSS feed's.
     Feed { feed_id: ReaderFeedId },
 }
 

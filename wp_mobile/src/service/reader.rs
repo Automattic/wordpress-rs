@@ -124,8 +124,8 @@ pub struct ReaderService {
 impl ReaderService {
     /// Uses what the cache has for the reader. `cache` must have had its migrations run.
     ///
-    /// The delegate's `language_provider` isn't used: these streams have the same posts in every
-    /// language.
+    /// The delegate's `language_provider` isn't used, so what's cached doesn't depend on the language.
+    /// Following, Liked, Freshly Pressed and a site's posts are the same posts in any language.
     #[uniffi::constructor]
     pub fn new(
         delegate: WpApiClientDelegate,

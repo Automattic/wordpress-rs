@@ -8,9 +8,9 @@
 //!   stream may already have.
 //! - **A page with nothing older isn't always the end.** The server leaves out posts it can't show, such
 //!   as those of a site that was deleted, and a page can lose all of its posts that way. So the page is
-//!   asked for again with the most posts the server gives. If that has no post to show either, and isn't
-//!   full of ones that couldn't be read, it's the end. When the server leaves out more posts in a row
-//!   than that page covers, it still looks like the end.
+//!   asked for again with 40 posts. If that has no post to show either, and isn't full of ones that
+//!   couldn't be read, it's the end. When the server leaves out more posts in a row than that page
+//!   covers, it still looks like the end.
 //! - **A page can end at the date of the post below a gap, without that post.** Posts with that date may
 //!   still be missing, so the call goes on from the date before it closes the gap.
 //! - **A page's older posts can all be ones that couldn't be read.** If the page says how far it
@@ -46,7 +46,7 @@ use wp_mobile_cache::{DbTable, RowId, SqliteDbError, UpdateHook};
 /// How many posts a page asks for.
 const PAGE_SIZE: u32 = 20;
 
-/// The most posts every stream gives in a page.
+/// The largest page that every stream gives. A site's and a feed's posts come in larger ones too.
 const LARGEST_PAGE_SIZE: u32 = 40;
 
 /// The most requests one call sends. It takes a run of pages with no post to show to reach it.
@@ -108,7 +108,7 @@ pub struct ReaderStreamInfo {
     #[uniffi(default = None)]
     pub last_refreshed_at: Option<WpGmtDateTime>,
     /// How many posts the server sent that couldn't be read, and haven't been since. The stream
-    /// doesn't show them.
+    /// shows one of them only if it had the post from before.
     pub unreadable_post_count: u64,
 }
 
@@ -283,10 +283,11 @@ impl ReaderStreamCollection {
     /// Fetches the stream's newest posts and merges them into what the cache has.
     ///
     /// The older posts the cache had stay. If the new ones don't reach them, the first of them gets
-    /// [`ReaderStreamItem::gap_before`]. Past 500 posts, the oldest are removed.
+    /// [`ReaderStreamItem::gap_before`]. Past 500 posts, the oldest are removed. If the server sends no
+    /// posts at all, the stream is emptied.
     ///
-    /// A call made while another refresh is running waits for it and returns what it did, without
-    /// fetching again.
+    /// A call made while another refresh is running waits for it. If that one works, this returns what
+    /// it did, without fetching again.
     pub async fn refresh(&self) -> Result<ReaderStreamPageResult, ReaderError> {
         self.check_account()?;
         let ended = self.turns.refreshes.load(Ordering::SeqCst);
@@ -320,7 +321,7 @@ impl ReaderStreamCollection {
     /// post's [`ReaderPostRecord::key`].
     ///
     /// One call loads about 20 posts, from the top of the gap. Until they reach the post, it keeps
-    /// `gap_before`, and they go above it. The gap also stays when the posts that came couldn't be read.
+    /// `gap_before`, and they go above it. The gap can also stay when the posts that came couldn't be read.
     /// Does nothing if the post has no gap before it.
     pub async fn fill_gap(
         &self,
