@@ -280,15 +280,14 @@ impl Placed {
 /// item with nothing to show, including one that covers no text, still gets one paragraph, with no
 /// runs, for its marker.
 ///
-/// An attachment that covers no text goes before the text at its position, except where its parents
-/// put it somewhere else. It's in the first block in its chain of parents, or in no block.
+/// An attachment that covers no text is in the first block in its chain of parents, or in no block.
+/// That decides which paragraph it goes in, because blocks can start and end at its position:
 ///
-/// - Right before a block it isn't in, such as an image before its figure's caption, it goes at the
-///   end of the text before it when that text is in the same block as the attachment, or when both
-///   are in no block. Otherwise it gets a paragraph of its own.
-/// - In a block with no text, it gets a paragraph of its own.
-/// - At the end of a block with text, it goes at the end of the block's last paragraph, even when
-///   the next block starts at the same position.
+/// - At the end of its block, it goes at the end of the block's last paragraph with text.
+/// - Anywhere else, it goes with the text right after it, or else right before it, when that text
+///   is in the same block and no other block inside that one.
+/// - With no such text, such as an image before its figure's caption, it gets a paragraph of its
+///   own.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. A mark with a position between
@@ -469,54 +468,38 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         if point.order >= sent_marks {
             return span_of(&spans, position).unwrap_or(own_paragraph);
         }
-        let is_before_a_block = blocks.iter().any(|block| {
-            block.start == position
-                && block.len() > 0
-                && own.is_none_or(|own| is_inside(&marks, &ids, block.order, own))
-        });
-        if is_before_a_block {
-            // Text right before the point is in the same paragraph when it's in the same block.
-            let text_before = spans.iter().find(|span| {
-                span.end == position
-                    && own.is_none_or(|own| placed[own].covers(span.start, span.end))
-                    && blocks
-                        .iter()
-                        .filter(|block| block.covers(span.start, span.end))
-                        .all(|block| {
-                            own.is_some_and(|own| {
-                                block.order == own || is_inside(&marks, &ids, own, block.order)
-                            })
-                        })
-            });
-            if let Some(span) = text_before {
-                return *span;
-            }
-        }
-        let is_in_a_block_without_text = own.is_some_and(|own| {
-            !spans
+        let its_block_covers =
+            |span: &Span| own.is_none_or(|own| placed[own].covers(span.start, span.end));
+        // At the end of its block, a point goes in the block's last span, though the next
+        // paragraph starts there too.
+        if own.is_some_and(|own| placed[own].end == position) {
+            return spans
                 .iter()
-                .any(|span| placed[own].covers(span.start, span.end))
-        });
-        if is_before_a_block || is_in_a_block_without_text {
-            return own_paragraph;
+                .rfind(|span| its_block_covers(span))
+                .copied()
+                .unwrap_or(own_paragraph);
         }
-
-        // A point inside a block that ends at its position goes in that block's last span,
-        // though the next paragraph starts there too.
-        let its_block = blocks
-            .iter()
-            .filter(|block| {
-                block.end == position && is_inside(&marks, &ids, point.order, block.order)
-            })
-            .min_by_key(|block| (block.len(), usize::MAX - block.order));
-        its_block
-            .and_then(|block| {
-                spans
+        // Whether the innermost block around the span is the point's block.
+        let is_in_its_block = |span: &Span| {
+            its_block_covers(span)
+                && blocks
                     .iter()
-                    .rfind(|span| block.start <= span.start && span.end <= position)
-                    .copied()
-            })
-            .or_else(|| span_of(&spans, position))
+                    .filter(|block| block.covers(span.start, span.end))
+                    .all(|block| {
+                        own.is_some_and(|own| {
+                            block.order == own || is_inside(&marks, &ids, own, block.order)
+                        })
+                    })
+        };
+        let around = |span: &&Span| span.start < position && position < span.end;
+        let after = |span: &&Span| span.start == position && is_in_its_block(span);
+        let before = |span: &&Span| span.end == position && is_in_its_block(span);
+        spans
+            .iter()
+            .find(around)
+            .or_else(|| spans.iter().find(after))
+            .or_else(|| spans.iter().find(before))
+            .copied()
             .unwrap_or(own_paragraph)
     };
     let point_spans: Vec<Span> = points
@@ -1835,6 +1818,26 @@ mod tests {
             summary("onetwo", &marks(TextRunAttachment::LineBreak)),
             [item("one⏎", 1, BULLET), item("two", 2, BULLET)]
         );
+    }
+
+    /// `<h2>one</h2><img>`, at the end of the text or before a `\n`: the image is in no block, so it
+    /// isn't in the heading that ends at its position.
+    #[test]
+    fn test_an_image_outside_any_block_is_not_in_the_one_before() {
+        let marks = [
+            element("1", None, block(0, 3, TextBlock::Heading(2))),
+            element("2", None, attachment(3, 3, icon("x"))),
+        ];
+        let heading = (
+            "one".to_string(),
+            StyledParagraphKind::Heading { level: 2 },
+            0,
+            0,
+            None,
+        );
+        for text in ["one", "one\n"] {
+            assert_eq!(summary(text, &marks), [heading.clone(), body("x")]);
+        }
     }
 
     /// `<div><p>one</p><img><p>two</p></div>` with no `\n` between them: the text before the image
