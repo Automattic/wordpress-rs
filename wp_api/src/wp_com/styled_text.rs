@@ -443,12 +443,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
     points.sort_by_key(|(position, placed)| (*position, placed.order));
-    let ids: HashMap<&str, usize> = marks
-        .iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(order, mark)| mark.id.as_deref().map(|id| (id, order)))
-        .collect();
+    let ids = marks_by_id(&marks, &placed);
     let blocks: Vec<&Placed> = placed
         .iter()
         .filter(|placed| {
@@ -903,6 +898,35 @@ fn styles_and_link(
         }
     }
     (styles, link)
+}
+
+/// Each ID with the mark it belongs to, by its place in the list of marks.
+///
+/// A link to a post, comment, person or site can come without its ID, though the marks inside it
+/// still name that ID as their parent. An ID that no mark has belongs to the link without an ID
+/// that's around a mark that names it, when there's only one.
+fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str, usize> {
+    let mut ids: HashMap<&str, usize> = marks
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(order, mark)| mark.id.as_deref().map(|id| (id, order)))
+        .collect();
+    for (inner, mark) in placed.iter().zip(marks) {
+        let Some(parent) = mark.parent.as_deref().filter(|id| !ids.contains_key(id)) else {
+            continue;
+        };
+        let mut links = placed.iter().filter(|link| {
+            marks[link.order].id.is_none()
+                && marks[link.order].link.is_some()
+                && link.order < inner.order
+                && link.covers(inner.start, inner.end)
+        });
+        if let (Some(link), None) = (links.next(), links.next()) {
+            ids.insert(parent, link.order);
+        }
+    }
+    ids
 }
 
 /// Whether the mark at `inner` names the one at `outer` as its parent, or a parent of its

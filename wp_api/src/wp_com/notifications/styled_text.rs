@@ -345,6 +345,34 @@ mod tests {
         assert_eq!(caption.text, "caption");
     }
 
+    /// `<blockquote><a><img></a></blockquote>` with a link to a post: the link's ID is the post's, so
+    /// the image's parent is the ID of no range. The image is still in the link and the quote.
+    #[test]
+    fn test_an_image_in_a_link_to_a_post_is_linked() {
+        let paragraphs = paragraphs(json!({
+            "text": "",
+            "ranges": [
+                { "type": "blockquote", "indices": [0, 0], "id": "1" },
+                { "type": "post", "indices": [0, 0], "id": 601, "site_id": 801, "parent": "1" }
+            ],
+            "media": [
+                { "type": "image", "indices": [0, 0], "id": "3", "parent": "2", "url": "https://example.com/a.png" }
+            ]
+        }));
+        let [paragraph] = &paragraphs[..] else {
+            panic!("Expected one paragraph: {paragraphs:?}");
+        };
+        assert_eq!(paragraph.quote_depth, 1);
+        assert_eq!(
+            paragraph.runs[0].link,
+            Some(TextRunLink::Post {
+                site_id: Some(WpComSiteId(801)),
+                post_id: Some(PostId(601)),
+                url: None,
+            })
+        );
+    }
+
     #[test]
     fn test_a_noticon_without_a_character_is_left_out() {
         let runs =
