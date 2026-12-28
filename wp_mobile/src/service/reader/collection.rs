@@ -102,6 +102,8 @@ pub struct ReaderStreamPageResult {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ReaderStreamInfo {
     pub state: ListState,
+    /// Why the last call to fetch part of the stream failed. `None` if it didn't, and once another one
+    /// starts.
     #[uniffi(default = None)]
     pub error_message: Option<String>,
     /// Whether the stream may have posts past its last one. `None` until it first loads.
@@ -477,7 +479,7 @@ impl ReaderStreamCollection {
             let has_older = page.posts.iter().any(|post| is_older(&post.sort_date));
             let is_full = page.posts.len() + page.unreadable.len() >= number as usize;
             let reached = page.oldest.filter(is_older);
-            let shares_date =
+            let has_one_date =
                 page.oldest == start.date() && page.posts.len() + page.unreadable.len() > 1;
             let ends_at_gap = match &part {
                 Part::Gap {
@@ -501,7 +503,7 @@ impl ReaderStreamCollection {
                     start = PageStart::From(reached);
                     number = PAGE_SIZE;
                 }
-                (None, PageStart::From(date)) if number == LARGEST_PAGE_SIZE || !shares_date => {
+                (None, PageStart::From(date)) if number == LARGEST_PAGE_SIZE || !has_one_date => {
                     start = PageStart::Before(date);
                     number = LARGEST_PAGE_SIZE;
                 }

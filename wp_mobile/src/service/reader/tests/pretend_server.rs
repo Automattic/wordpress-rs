@@ -34,6 +34,7 @@ struct ServerPost {
 struct PretendServer {
     stream: ReaderStream,
     posts: Mutex<Vec<ServerPost>>,
+    /// How many requests it has answered, so that Freshly Pressed can give each another order.
     requests: AtomicU64,
 }
 
@@ -56,7 +57,8 @@ impl PretendServer {
 
     /// The most posts in a row that can be left out or have no date before the stream seems to end:
     /// one fewer than the largest page looks at. Freshly Pressed says how far a page reaches even when
-    /// it leaves out all of its posts, so only the number of requests limits it.
+    /// it leaves out all of its posts, so a call can pass more. 100 is fewer than the 160 posts that a
+    /// call's 8 requests look at.
     fn longest_run(&self) -> usize {
         match self.stream {
             ReaderStream::FreshlyPressed => 100,
