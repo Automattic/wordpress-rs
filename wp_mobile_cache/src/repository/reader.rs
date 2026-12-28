@@ -225,7 +225,9 @@ impl ReaderPostRepository {
     }
 
     /// Stores a post under its key, only filling in fields the stored post doesn't have. For details
-    /// an app passes along, which may be older than what a server response already stored.
+    /// an app passes along, which may be older than what a server response already stored. The
+    /// summary, reading time and card type are left alone once a post has a card type: they were
+    /// worked out from the content that's stored.
     pub fn fill_missing(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -345,6 +347,12 @@ impl ReaderPostRepository {
                         THEN COALESCE(excluded.{column}, {column}) ELSE excluded.{column} END"
                 ),
                 Prefer::Incoming => format!("{column} = COALESCE(excluded.{column}, {column})"),
+                // A card type is stored only with content, so a post that has one keeps what was
+                // worked out from that content, even if it's nothing.
+                Prefer::Stored if WORKED_OUT_COLUMNS.contains(column) => format!(
+                    "{column} = CASE WHEN card_type IS NULL
+                        THEN COALESCE({column}, excluded.{column}) ELSE {column} END"
+                ),
                 Prefer::Stored => format!("{column} = COALESCE({column}, excluded.{column})"),
             });
         }

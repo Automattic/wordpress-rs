@@ -144,6 +144,42 @@ fn test_new_content_replaces_what_was_worked_out_from_the_old() {
 }
 
 #[test]
+fn test_filling_in_a_post_keeps_what_was_worked_out_from_its_content() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let read = |post_id| {
+        ReaderPostRepository::select_by_key(&conn, account, &post_key(post_id))
+            .expect("the post is read")
+            .expect("the post is stored")
+            .1
+    };
+    let older_copy = |post_id| ReaderPostRecord {
+        content: Some("<p>Old words</p>".to_string()),
+        summary: Some("Old words".to_string()),
+        reading_time_minutes: Some(1),
+        card_type: Some(ReaderPostCardType::Default),
+        ..post(post_id)
+    };
+
+    // The stored post is an image with no text, so it has no summary to fill in.
+    let image_only = ReaderPostRecord {
+        content: Some("<img src=\"https://example.com/a.jpg\">".to_string()),
+        card_type: Some(ReaderPostCardType::Photo),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &image_only).expect("the post is stored");
+    ReaderPostRepository::fill_missing(&conn, account, &older_copy(456))
+        .expect("the post is filled in");
+    assert_eq!(read(456), image_only);
+
+    // A post stored without its content gets both from the app's copy.
+    ReaderPostRepository::upsert(&conn, account, &post(457)).expect("the post is stored");
+    ReaderPostRepository::fill_missing(&conn, account, &older_copy(457))
+        .expect("the post is filled in");
+    assert_eq!(read(457), older_copy(457));
+}
+
+#[test]
 fn test_a_number_the_database_cant_hold_is_an_error() {
     let conn = conn();
     let account = account(&conn, 1);
