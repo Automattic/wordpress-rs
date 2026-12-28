@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
+- **Internal:** The cache reads a Reader post's columns by their position, which is faster than by their names. Cleaning up old Reader streams keeps a stream whose first load failed, so an app can still show the error.
 - A post that a page of the Following, site or feed stream, or of the saved list, can't read no longer fails the page. It's listed in the page's `unreadable_posts`, with its IDs and date when those can be read. A date that can't be read is kept as text in `ReaderUnreadablePost.unreadable_date`. A date in a page's `date_range` that can't be read is kept as text in `ReaderDateRange.unreadable_before` or `unreadable_after`.
 - A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
 - **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.

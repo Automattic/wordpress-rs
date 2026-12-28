@@ -77,6 +77,35 @@ const POST_FIELDS: &[&str] = &[
     "card_type",
 ];
 
+/// The place of a column in [`POST_FIELDS`]. Called in a `const` block, so a name that isn't there
+/// fails `cargo build`. `cargo check` doesn't notice it.
+const fn post_field(name: &str) -> usize {
+    let mut index = 0;
+    while index < POST_FIELDS.len() {
+        if is_same_text(POST_FIELDS[index], name) {
+            return index;
+        }
+        index += 1;
+    }
+    panic!("The column isn't in POST_FIELDS")
+}
+
+/// `==` for text in a `const fn`, which can't use it.
+const fn is_same_text(one: &str, other: &str) -> bool {
+    let (one, other) = (one.as_bytes(), other.as_bytes());
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < one.len() {
+        if one[index] != other[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 /// The `reader_posts` columns that are worked out from the rest of the post when it's stored. A
 /// source that sends the post's content has what they need, so it replaces them, even with nothing:
 /// a post edited down to an image has no summary.
@@ -95,36 +124,47 @@ enum PostContent {
     LeftOut,
 }
 
-/// [`POST_FIELDS`] as a column list for a `SELECT` from `reader_posts p`. Each column is named
-/// `p_<field>`, which is what [`post_from_row`] reads it by, so the list can sit anywhere among a
-/// query's other columns.
+/// [`POST_FIELDS`] as a column list for a `SELECT` from `reader_posts p`. The first is named
+/// `p_rowid`, which is how [`post_from_row`] finds where the list starts, so it can sit anywhere among
+/// a query's other columns.
 fn post_columns(content: PostContent) -> String {
     POST_FIELDS
         .iter()
         .map(|field| match (*field, content) {
-            ("content", PostContent::LeftOut) => "NULL AS p_content".to_string(),
-            _ => format!("p.{field} AS p_{field}"),
+            ("rowid", _) => "p.rowid AS p_rowid".to_string(),
+            ("content", PostContent::LeftOut) => "NULL".to_string(),
+            _ => format!("p.{field}"),
         })
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 /// Reads a post from the columns of [`post_columns`].
+///
+/// Each column is read by its position. Reading one by its name goes through the query's column names
+/// to find it, and with this many columns that takes longer than reading the post.
 fn post_from_row(row: &Row) -> Result<(RowId, ReaderPostRecord), SqliteDbError> {
-    let optional_date = |name: &str| -> Result<_, SqliteDbError> {
-        row.get::<_, Option<String>>(name)?
+    let first = row.as_ref().column_index("p_rowid")?;
+    // Where a column of the post is in the row.
+    macro_rules! at {
+        ($field:literal) => {
+            first + const { post_field($field) }
+        };
+    }
+    let optional_date = |index: usize| -> Result<_, SqliteDbError> {
+        row.get::<_, Option<String>>(index)?
             .map(|text| reader_date_from_text(&text))
             .transpose()
     };
-    let identity_key: String = row.get("p_identity_key")?;
-    let editorial_image_url: Option<String> = row.get("p_editorial_image_url")?;
+    let identity_key: String = row.get(at!("identity_key"))?;
+    let editorial_image_url: Option<String> = row.get(at!("editorial_image_url"))?;
     let cross_post = ReaderCrossPost {
         site_id: row
-            .get::<_, Option<u64>>("p_xpost_site_id")?
+            .get::<_, Option<u64>>(at!("xpost_site_id"))?
             .map(WpComSiteId),
-        post_id: row.get("p_xpost_post_id")?,
-        post_url: row.get("p_xpost_post_url")?,
-        comment_url: row.get("p_xpost_comment_url")?,
+        post_id: row.get(at!("xpost_post_id"))?,
+        post_url: row.get(at!("xpost_post_url"))?,
+        comment_url: row.get(at!("xpost_comment_url"))?,
     };
     let is_cross_post = cross_post.site_id.is_some()
         || cross_post.post_id.is_some()
@@ -133,68 +173,68 @@ fn post_from_row(row: &Row) -> Result<(RowId, ReaderPostRecord), SqliteDbError> 
     let record = ReaderPostRecord {
         key: reader_saved_key_from_text(&identity_key)?,
         identity: ReaderPostSaveIdentity {
-            id: row.get("p_post_id")?,
-            site_id: row.get::<_, Option<u64>>("p_site_id")?.map(WpComSiteId),
-            feed_id: row.get::<_, Option<u64>>("p_feed_id")?.map(ReaderFeedId),
+            id: row.get(at!("post_id"))?,
+            site_id: row.get::<_, Option<u64>>(at!("site_id"))?.map(WpComSiteId),
+            feed_id: row.get::<_, Option<u64>>(at!("feed_id"))?.map(ReaderFeedId),
             feed_item_id: row
-                .get::<_, Option<u64>>("p_feed_item_id")?
+                .get::<_, Option<u64>>(at!("feed_item_id"))?
                 .map(ReaderFeedItemId),
-            is_external: row.get("p_is_external")?,
-            url: row.get("p_url")?,
+            is_external: row.get(at!("is_external"))?,
+            url: row.get(at!("url"))?,
         },
-        global_id: row.get("p_global_id")?,
-        title: row.get("p_title")?,
-        excerpt: row.get("p_excerpt")?,
-        content: row.get("p_content")?,
-        date: optional_date("p_date")?,
-        modified: optional_date("p_modified")?,
-        author_name: row.get("p_author_name")?,
-        author_avatar_url: row.get("p_author_avatar_url")?,
-        author_url: row.get("p_author_url")?,
-        featured_image: row.get("p_featured_image")?,
-        site_name: row.get("p_site_name")?,
-        site_url: row.get("p_site_url")?,
-        feed_url: row.get("p_feed_url")?,
-        like_count: row.get("p_like_count")?,
-        i_like: row.get("p_i_like")?,
-        is_following: row.get("p_is_following")?,
-        site_icon_url: row.get("p_site_icon_url")?,
+        global_id: row.get(at!("global_id"))?,
+        title: row.get(at!("title"))?,
+        excerpt: row.get(at!("excerpt"))?,
+        content: row.get(at!("content"))?,
+        date: optional_date(at!("date"))?,
+        modified: optional_date(at!("modified"))?,
+        author_name: row.get(at!("author_name"))?,
+        author_avatar_url: row.get(at!("author_avatar_url"))?,
+        author_url: row.get(at!("author_url"))?,
+        featured_image: row.get(at!("featured_image"))?,
+        site_name: row.get(at!("site_name"))?,
+        site_url: row.get(at!("site_url"))?,
+        feed_url: row.get(at!("feed_url"))?,
+        like_count: row.get(at!("like_count"))?,
+        i_like: row.get(at!("i_like"))?,
+        is_following: row.get(at!("is_following"))?,
+        site_icon_url: row.get(at!("site_icon_url"))?,
         tags: row
-            .get::<_, Option<String>>("p_tags")?
+            .get::<_, Option<String>>(at!("tags"))?
             .map(|json| serde_json::from_str(&json))
             .transpose()
             .map_err(|error| {
                 SqliteDbError::SqliteError(format!("Invalid Reader post tags: {error}"))
             })?,
-        comment_count: row.get("p_comment_count")?,
+        comment_count: row.get(at!("comment_count"))?,
         // An editor's pick is shown ahead of the stored image.
         display_image_url: editorial_image_url
             .clone()
-            .or(row.get("p_display_image_url")?),
+            .or(row.get(at!("display_image_url"))?),
         editorial_image_url,
-        short_url: row.get("p_short_url")?,
-        use_excerpt: row.get("p_use_excerpt")?,
-        author_id: row.get("p_author_id")?,
-        site_locale: row.get("p_site_locale")?,
-        site_is_private: row.get("p_site_is_private")?,
-        site_is_atomic: row.get("p_site_is_atomic")?,
-        is_jetpack: row.get("p_is_jetpack")?,
-        organization_id: row.get("p_organization_id")?,
+        short_url: row.get(at!("short_url"))?,
+        use_excerpt: row.get(at!("use_excerpt"))?,
+        author_id: row.get(at!("author_id"))?,
+        site_locale: row.get(at!("site_locale"))?,
+        site_is_private: row.get(at!("site_is_private"))?,
+        site_is_atomic: row.get(at!("site_is_atomic"))?,
+        is_jetpack: row.get(at!("is_jetpack"))?,
+        organization_id: row.get(at!("organization_id"))?,
         cross_post: is_cross_post.then_some(cross_post),
-        likes_enabled: row.get("p_likes_enabled")?,
-        comments_open: row.get("p_comments_open")?,
-        can_subscribe_comments: row.get("p_can_subscribe_comments")?,
-        is_subscribed_comments: row.get("p_is_subscribed_comments")?,
-        receives_comment_notifications: row.get("p_receives_comment_notifications")?,
-        is_seen: row.get("p_is_seen")?,
-        word_count: row.get("p_word_count")?,
-        summary: row.get("p_summary")?,
-        reading_time_minutes: row.get("p_reading_time_minutes")?,
+        likes_enabled: row.get(at!("likes_enabled"))?,
+        comments_open: row.get(at!("comments_open"))?,
+        can_subscribe_comments: row.get(at!("can_subscribe_comments"))?,
+        is_subscribed_comments: row.get(at!("is_subscribed_comments"))?,
+        receives_comment_notifications: row.get(at!("receives_comment_notifications"))?,
+        is_seen: row.get(at!("is_seen"))?,
+        word_count: row.get(at!("word_count"))?,
+        summary: row.get(at!("summary"))?,
+        reading_time_minutes: row.get(at!("reading_time_minutes"))?,
         card_type: row
-            .get::<_, Option<i64>>("p_card_type")?
+            .get::<_, Option<i64>>(at!("card_type"))?
             .map(reader_card_type_from_number),
     };
-    Ok((row.get("p_rowid")?, record))
+    Ok((row.get(at!("rowid"))?, record))
 }
 
 fn collect_rows<T>(
@@ -657,7 +697,7 @@ impl ReaderStreamRepository {
         content: PostContent,
     ) -> Result<Vec<DbReaderStreamItem>, SqliteDbError> {
         let sql = format!(
-            "SELECT {}, i.sort_key AS i_sort_key, i.gap_before AS i_gap_before
+            "SELECT i.sort_key, i.gap_before, {}
             FROM reader_stream_items i
             JOIN reader_posts p ON p.rowid = i.post_id
             WHERE i.stream_id = ?1
@@ -670,8 +710,8 @@ impl ReaderStreamRepository {
                 Ok(DbReaderStreamItem {
                     post,
                     post_row_id,
-                    sort_key: row.get("i_sort_key")?,
-                    gap_before: row.get("i_gap_before")?,
+                    sort_key: row.get(0)?,
+                    gap_before: row.get(1)?,
                 })
             }))
         })?;
@@ -1130,9 +1170,14 @@ impl ReaderStreamRepository {
     }
 
     /// Deletes the account's streams that were last refreshed before `before` or never were, with
-    /// their posts' places in them. The posts themselves stay. A stream that's being fetched is
-    /// kept, and so is the one whose key is `except`, such as the saved list. Returns how many it
-    /// deleted.
+    /// their posts' places in them. The posts themselves stay. These streams are kept:
+    ///
+    /// - one that's being fetched
+    /// - one that was never refreshed and is in the error state, so an app can still show why its first
+    ///   load failed
+    /// - the one whose key is `except`, such as the saved list
+    ///
+    /// Returns how many it deleted.
     pub fn delete_stale(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -1143,13 +1188,14 @@ impl ReaderStreamRepository {
             "DELETE FROM reader_streams
             WHERE account_id = ?1 AND key != ?3
                 AND state NOT IN (?4, ?5)
-                AND (last_refreshed_at IS NULL OR last_refreshed_at < ?2)",
+                AND (last_refreshed_at < ?2 OR (last_refreshed_at IS NULL AND state != ?6))",
             params![
                 account,
                 reader_date_text(before),
                 except,
                 ListState::FetchingFirstPage,
-                ListState::FetchingNextPage
+                ListState::FetchingNextPage,
+                ListState::Error
             ],
         )?;
         Ok(removed as u64)
