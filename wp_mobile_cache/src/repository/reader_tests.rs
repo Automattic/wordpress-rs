@@ -110,6 +110,130 @@ fn test_a_post_keeps_what_a_stream_sends() {
     assert_eq!(read, stored);
 }
 
+/// A post with a value of its own in every field, so a field that's read from another's column shows.
+/// The flags only have two values, so each has its own pattern over `round` 0 to 3.
+fn post_with_every_field(round: u32) -> ReaderPostRecord {
+    let text = |name: &str| Some(format!("{name} {round}"));
+    let flag = |number: u32| (number >> round) & 1 == 1;
+    let id = u64::from(round);
+    ReaderPostRecord {
+        key: post_key(100 + i64::from(round)),
+        identity: ReaderPostSaveIdentity {
+            id: 100 + id,
+            site_id: Some(WpComSiteId(123)),
+            feed_id: Some(ReaderFeedId(200 + id)),
+            feed_item_id: Some(ReaderFeedItemId(300 + id)),
+            is_external: flag(1),
+            url: text("url"),
+        },
+        global_id: text("global_id"),
+        title: text("title"),
+        excerpt: text("excerpt"),
+        content: text("content"),
+        date: Some(date("2026-11-18T10:00:00Z")),
+        modified: Some(date("2026-11-19T10:00:00Z")),
+        author_name: text("author_name"),
+        author_avatar_url: text("author_avatar_url"),
+        author_url: text("author_url"),
+        featured_image: text("featured_image"),
+        display_image_url: text("display_image_url"),
+        // It would be read as the display image too. `test_an_editorial_image_is_kept_and_shown_first`
+        // covers it.
+        editorial_image_url: None,
+        site_name: text("site_name"),
+        site_url: text("site_url"),
+        feed_url: text("feed_url"),
+        like_count: Some(400 + id),
+        i_like: Some(flag(2)),
+        is_following: Some(flag(3)),
+        site_icon_url: text("site_icon_url"),
+        tags: Some(vec![ReaderPostTag {
+            slug: "slug".to_string(),
+            name: "name".to_string(),
+            display_name: text("display_name"),
+            post_count: Some(500 + id),
+        }]),
+        comment_count: Some(600 + id),
+        short_url: text("short_url"),
+        use_excerpt: Some(flag(4)),
+        author_id: Some(700 + id),
+        site_locale: text("site_locale"),
+        site_is_private: Some(flag(5)),
+        site_is_atomic: Some(flag(6)),
+        is_jetpack: Some(flag(7)),
+        organization_id: Some(800 + id),
+        cross_post: Some(ReaderCrossPost {
+            site_id: Some(WpComSiteId(900 + id)),
+            post_id: Some(1000 + id),
+            post_url: text("post_url"),
+            comment_url: text("comment_url"),
+        }),
+        likes_enabled: Some(flag(8)),
+        comments_open: Some(flag(9)),
+        can_subscribe_comments: Some(flag(10)),
+        is_subscribed_comments: Some(flag(11)),
+        receives_comment_notifications: Some(flag(12)),
+        is_seen: Some(flag(13)),
+        word_count: Some(1100 + id),
+        summary: text("summary"),
+        reading_time_minutes: Some(1200 + round),
+        card_type: Some(ReaderPostCardType::Gallery),
+    }
+}
+
+#[test]
+fn test_every_field_is_read_from_its_own_column() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let stream = ReaderStreamRepository::get_or_create(&conn, account, "following")
+        .expect("the stream is stored")
+        .row_id;
+    let posts: Vec<_> = (0..4).map(post_with_every_field).collect();
+    for post in &posts {
+        let row = ReaderPostRepository::upsert(&conn, account, post).expect("the post is stored");
+        // The first post is at the top of the stream, and at the bottom of the saved list.
+        let sort_key = format!("{:02}", 50 - post.identity.id % 100);
+        ReaderStreamRepository::upsert_item(&conn, stream, row, &sort_key)
+            .expect("the post is added to the stream");
+        ReaderSavedRepository::import_save(&conn, account, &post.key, Some(row), None)
+            .expect("the save is stored");
+    }
+
+    let by_key: Vec<_> = posts
+        .iter()
+        .map(|post| {
+            let found = ReaderPostRepository::select_by_key(&conn, account, &post.key);
+            found.expect("the post is read").expect("it's stored").1
+        })
+        .collect();
+    assert_eq!(by_key, posts);
+
+    let in_stream =
+        ReaderStreamRepository::select_items(&conn, stream).expect("the stream is read");
+    let in_stream: Vec<_> = in_stream.into_iter().map(|item| item.post).collect();
+    assert_eq!(in_stream, posts);
+
+    let without_content = ReaderStreamRepository::select_items_without_content(&conn, stream)
+        .expect("the stream is read");
+    let without_content: Vec<_> = without_content.into_iter().map(|item| item.post).collect();
+    let expected: Vec<_> = posts
+        .iter()
+        .map(|post| ReaderPostRecord {
+            content: None,
+            ..post.clone()
+        })
+        .collect();
+    assert_eq!(without_content, expected);
+
+    let saved = ReaderSavedRepository::select_list(&conn, account).expect("the list is read");
+    let saved: Vec<_> = saved
+        .into_iter()
+        .rev()
+        .filter_map(|item| item.post)
+        .collect();
+    assert_eq!(saved, posts);
+}
+
 #[test]
 fn test_new_content_replaces_what_was_worked_out_from_the_old() {
     let conn = conn();
