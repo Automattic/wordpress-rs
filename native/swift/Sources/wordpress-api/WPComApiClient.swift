@@ -171,7 +171,7 @@ public final class WPComApiClient: Sendable {
         try ReaderSavedService(delegate: delegate, source: source, cache: cache.cache, userId: userID)
     }
 
-    /// Creates the service that keeps a reader's Reader streams in `cache`, so an app can show them
+    /// Creates the service that keeps one person's Reader streams in `cache`, so an app can show them
     /// offline and as soon as it opens. Prefer it over `readerPosts` for a stream a user sees.
     ///
     /// `owner` is the account, or `.signedOut` for whoever uses the app without signing in. For
@@ -180,7 +180,7 @@ public final class WPComApiClient: Sendable {
     /// The cache's migrations must have run. Call `WordPressApiCache.removeReaderData(owner:)` to delete
     /// what it stores, such as on sign-out.
     ///
-    /// Create one per reader and share it: two calls for the same stream take turns, and a second
+    /// Create one per owner and share it: two calls for the same stream take turns, and a second
     /// instance would send alongside it.
     public func makeReaderService(cache: WordPressApiCache, owner: ReaderOwner) throws -> ReaderService {
         try ReaderService(delegate: delegate, cache: cache.cache, owner: owner)

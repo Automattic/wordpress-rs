@@ -129,8 +129,8 @@ fn shorten_long_runs(posts: &mut Vec<ServerPost>) {
 }
 
 /// Posts are added, moved to the top, deleted, left out and made unreadable between calls. Up to 12
-/// share a date, and up to 40 in a row are left out. After a refresh, filling every gap and loading to
-/// the end has to give every post the server shows.
+/// share a date, and up to 40 in a row are left out or have no date. After a refresh, filling every gap
+/// and loading to the end has to give every post the server shows.
 #[tokio::test]
 async fn no_post_is_missing_once_everything_is_loaded() {
     // `READER_SEEDS=1000..2000` runs other seeds than the usual ones.
@@ -168,7 +168,7 @@ async fn no_post_is_missing_once_everything_is_loaded() {
                     let same_date = random(2) == 0;
                     let count = 1 + random(match kind {
                         Kind::LeftOut => 30,
-                        // A page with nothing else can't be passed.
+                        // A page full of them can't be passed.
                         Kind::Undated => 3,
                         Kind::Shown | Kind::Unreadable => 12,
                     });

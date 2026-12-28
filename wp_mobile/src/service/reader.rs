@@ -101,7 +101,8 @@ impl ReaderContext {
     }
 }
 
-/// The Reader of one reader: a WordPress.com account, or whoever uses the app without signing in.
+/// Keeps the Reader's streams for one person: a WordPress.com account, or whoever uses the app without
+/// signing in. The docs call that person the reader.
 ///
 /// Get a stream with [`Self::stream`]. It shows the posts the cache has straight away, offline too, and
 /// fetches when asked to.
@@ -134,7 +135,7 @@ impl ReaderService {
         Self::with_clock(delegate, cache, owner, Arc::new(SystemTime::now))
     }
 
-    /// Whose Reader this is.
+    /// The reader whose streams these are.
     pub fn owner(&self) -> ReaderOwner {
         self.context.owner
     }

@@ -16,7 +16,7 @@
 //! - **A page's older posts can all be ones that couldn't be read.** If the page says how far it
 //!   reaches, the next page is fetched too.
 //!
-//! What a call fetches is stored in one transaction, so a reader of the cache never sees half of it.
+//! What a call fetches is stored in one transaction, so an app never shows half of it.
 
 use super::stream::StreamPage;
 use super::{ReaderContext, ReaderError, ReaderStream};
@@ -158,7 +158,7 @@ impl PageStart {
     }
 
     /// Whichever of the two starts nearer the top of the stream.
-    fn later(self, other: Self) -> Self {
+    fn higher(self, other: Self) -> Self {
         match (self.sort_key(), other.sort_key()) {
             (None, _) => self,
             (Some(own), Some(others)) if own >= others => self,
@@ -525,8 +525,9 @@ impl ReaderStreamCollection {
             let mut posts = HashSet::new();
             let mut new_post_count = 0;
             let mut unreadable_post_count = 0;
-            // Where the next page is stored from, when that isn't where it starts: the pages follow each
-            // other, so nothing is missing after the last post placed, or before the first one is.
+            // Where to store the next page from. The pages follow each other, so nothing is missing
+            // between them: it's from the last post that was placed, or from where the first page
+            // started while none has been.
             let mut store_from = None;
             let mut keep = Vec::new();
             let page_count = fetched.pages.len();
@@ -536,7 +537,7 @@ impl ReaderStreamCollection {
                 posts.extend(items.iter().map(|item| item.post));
                 unreadable_post_count += page.unreadable.len() as u64;
 
-                let start = store_from.map_or(start, |from| start.later(from));
+                let start = store_from.map_or(start, |from| start.higher(from));
                 let is_end = fetched.stopped == Stopped::AtEnd && index + 1 == page_count;
                 if items.is_empty() && !is_end {
                     store_from = Some(start);
@@ -558,9 +559,9 @@ impl ReaderStreamCollection {
                 } = &part
                     && oldest == Some(*below_date)
                 {
-                    // The page reaches the post below the gap, or others with its date, which the next
-                    // page asks for. If the post above it is further up than where the call started,
-                    // the gap is above what was fetched, and stays.
+                    // The page got down to the date of the post below the gap. If it has only others with
+                    // that date, the next page has the rest. So the gap closes, unless the post above it
+                    // is further up than where the call started: then nothing was fetched from there.
                     let above = ReaderStreamRepository::select_sort_key_above(
                         &transaction,
                         stream,

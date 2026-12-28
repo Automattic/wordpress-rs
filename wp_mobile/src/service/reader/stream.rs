@@ -23,7 +23,8 @@ pub enum ReaderStream {
     Following,
     /// The posts the user liked, newest like first. Needs an account.
     ///
-    /// A post the user unlikes stays in it until a page that would have the post is fetched.
+    /// After the user unlikes a post, it stays here until the part of the stream it's in is fetched
+    /// again.
     Liked,
     /// Posts from Automattic's sites, for Automatticians. Needs an account.
     Automattic,
