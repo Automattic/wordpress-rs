@@ -1130,9 +1130,14 @@ impl ReaderStreamRepository {
     }
 
     /// Deletes the account's streams that were last refreshed before `before` or never were, with
-    /// their posts' places in them. The posts themselves stay. A stream that's being fetched is
-    /// kept, and so is the one whose key is `except`, such as the saved list. Returns how many it
-    /// deleted.
+    /// their posts' places in them. The posts themselves stay. These streams are kept:
+    ///
+    /// - one that's being fetched
+    /// - one that was never refreshed and is in the error state, so an app can still show why its first
+    ///   load failed
+    /// - the one whose key is `except`, such as the saved list
+    ///
+    /// Returns how many it deleted.
     pub fn delete_stale(
         executor: &impl QueryExecutor,
         account: RowId,
@@ -1143,13 +1148,14 @@ impl ReaderStreamRepository {
             "DELETE FROM reader_streams
             WHERE account_id = ?1 AND key != ?3
                 AND state NOT IN (?4, ?5)
-                AND (last_refreshed_at IS NULL OR last_refreshed_at < ?2)",
+                AND (last_refreshed_at < ?2 OR (last_refreshed_at IS NULL AND state != ?6))",
             params![
                 account,
                 reader_date_text(before),
                 except,
                 ListState::FetchingFirstPage,
-                ListState::FetchingNextPage
+                ListState::FetchingNextPage,
+                ListState::Error
             ],
         )?;
         Ok(removed as u64)

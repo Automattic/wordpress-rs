@@ -2079,6 +2079,46 @@ mod stream_pages {
     }
 
     #[test]
+    fn test_a_stream_whose_first_load_failed_keeps_its_error() {
+        let fixture = Fixture::new();
+        let delete_stale = || {
+            let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().expect("the date is valid");
+            ReaderStreamRepository::delete_stale(&fixture.conn, fixture.account, &later, "saved")
+                .expect("the stale streams are deleted")
+        };
+        let fail = |stream: RowId| {
+            ReaderStreamRepository::set_state(
+                &fixture.conn,
+                stream,
+                ListState::Error,
+                Some("The device is offline."),
+            )
+            .expect("the error is recorded")
+        };
+        fail(fixture.stream);
+        assert_eq!(delete_stale(), 0);
+        let stream = ReaderStreamRepository::select(&fixture.conn, fixture.account, "following")
+            .expect("the stream is read")
+            .expect("the stream is kept");
+        assert_eq!(
+            stream.error_message.as_deref(),
+            Some("The device is offline.")
+        );
+
+        // One that loaded before it failed goes once it's old, like any other.
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
+        ReaderStreamRepository::finish_page(&fixture.conn, fixture.stream, None, None, Some(&now))
+            .expect("the page is recorded");
+        fail(fixture.stream);
+        assert_eq!(delete_stale(), 1);
+
+        // So does one that never loaded and has no error to keep.
+        ReaderStreamRepository::get_or_create(&fixture.conn, fixture.account, "liked")
+            .expect("the stream is stored");
+        assert_eq!(delete_stale(), 1);
+    }
+
+    #[test]
     fn test_unreadable_posts_are_recorded_once_and_resolved() {
         let fixture = Fixture::new();
         let record = |sort_key: Option<String>, error: &str| {
