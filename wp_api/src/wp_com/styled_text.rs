@@ -283,11 +283,11 @@ impl Placed {
 /// An attachment that covers no text is in the first block in its chain of parents, or in no block.
 /// That decides which paragraph it goes in, because blocks can start and end at its position:
 ///
-/// - At the end of its block, it goes at the end of the block's last paragraph with text.
-/// - Anywhere else, it goes with the text right after it, or else right before it, when that text
-///   is in the same block and no other block inside that one.
-/// - With no such text, such as an image before its figure's caption, it gets a paragraph of its
-///   own.
+/// - At the end of a block with text, it goes at the end of the block's last paragraph with text.
+/// - Anywhere else, it goes with the text right after it, or else the text right before it. Text of
+///   another block doesn't count, even when that block is inside the attachment's block.
+/// - With no such text, as for an image before its figure's caption or in a block with no text, it
+///   gets a paragraph of its own.
 ///
 /// Positions that don't fit the text never fail. A mark that ends before it starts covers no text
 /// at its start. One past the end of the text is moved to the end. A mark with a position between
@@ -337,7 +337,8 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
     let (line_break_newlines, paragraph_breaks): (Vec<u32>, Vec<u32>) = other_newlines
         .into_iter()
         .partition(|newline| line_breaks.contains(newline) || line_breaks.contains(&(newline + 1)));
-    let sent_marks = marks.len();
+    // The marks after this many are the line breaks added here.
+    let sent_count = marks.len();
     for newline in &preformatted_newlines {
         placed.push(Placed {
             start: *newline,
@@ -415,8 +416,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
         })
         .collect();
 
-    // Points: attachments that cover no text, such as an icon or a line break. Each goes before
-    // the text at its position.
+    // Points: attachments that cover no text, such as an icon or a line break.
     let mut points: Vec<(u32, &Placed)> = placed
         .iter()
         .filter(|placed| marks[placed.order].attachment.is_some() && placed.len() == 0)
@@ -457,37 +457,39 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
 
     // The span each point goes in: one with text, or an empty one.
     let point_span = |position: u32, point: &Placed| {
-        let own = parent_block(&marks, &ids, point.order);
-        let own_paragraph = Span {
+        let its_block = parent_block(&marks, &ids, point.order);
+        let empty_span = Span {
             start: position,
             end: position,
-            owner: own,
+            owner: its_block,
         };
         // The line break of a `\n` in preformatted text has no parent to say which block it's in.
         // It goes where the `\n` is.
-        if point.order >= sent_marks {
-            return span_of(&spans, position).unwrap_or(own_paragraph);
+        if point.order >= sent_count {
+            return span_of(&spans, position).unwrap_or(empty_span);
         }
         let its_block_covers =
-            |span: &Span| own.is_none_or(|own| placed[own].covers(span.start, span.end));
+            |span: &Span| its_block.is_none_or(|block| placed[block].covers(span.start, span.end));
         // At the end of its block, a point goes in the block's last span, though the next
         // paragraph starts there too.
-        if own.is_some_and(|own| placed[own].end == position) {
+        if its_block.is_some_and(|block| placed[block].end == position) {
             return spans
                 .iter()
                 .rfind(|span| its_block_covers(span))
                 .copied()
-                .unwrap_or(own_paragraph);
+                .unwrap_or(empty_span);
         }
-        // Whether the innermost block around the span is the point's block.
+        // Whether the point's block is the innermost one around the span. For a point in no block,
+        // whether no block is around the span.
         let is_in_its_block = |span: &Span| {
             its_block_covers(span)
                 && blocks
                     .iter()
                     .filter(|block| block.covers(span.start, span.end))
                     .all(|block| {
-                        own.is_some_and(|own| {
-                            block.order == own || is_inside(&marks, &ids, own, block.order)
+                        its_block.is_some_and(|its_block| {
+                            block.order == its_block
+                                || is_inside(&marks, &ids, its_block, block.order)
                         })
                     })
         };
@@ -500,7 +502,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
             .or_else(|| spans.iter().find(after))
             .or_else(|| spans.iter().find(before))
             .copied()
-            .unwrap_or(own_paragraph)
+            .unwrap_or(empty_span)
     };
     let point_spans: Vec<Span> = points
         .iter()
@@ -513,6 +515,7 @@ pub(crate) fn styled_paragraphs(text: &str, marks: &[TextMark]) -> Vec<StyledPar
 
     let markers = list_item_markers(&marks, &ids, &blocks);
 
+    // The points in each span, with their positions.
     let points_by_span: Vec<Vec<(u32, &Placed)>> = spans
         .iter()
         .map(|span| {
@@ -761,6 +764,8 @@ fn span_runs(
     let mut push_points_at = |position: u32, runs: &mut Vec<StyledTextRun>| {
         while let Some((_, point)) = points.next_if(|(at, _)| *at <= position) {
             let mark = &marks[point.order];
+            // A mark that only touches the point's position, or covers no text, is around the point
+            // when the point names it as a parent.
             let covering: Vec<&Placed> = styling
                 .iter()
                 .copied()
@@ -875,6 +880,8 @@ fn parent_block(marks: &[TextMark], ids: &HashMap<&str, usize>, inner: usize) ->
     first_parent(marks, ids, inner, |block| block != TextBlock::Separator)
 }
 
+/// The first block in the chain of parents of the mark at `inner` that `wanted` accepts, by its
+/// place in the list of marks.
 fn first_parent(
     marks: &[TextMark],
     ids: &HashMap<&str, usize>,
@@ -1793,8 +1800,8 @@ mod tests {
     }
 
     /// `<li>one<img><ul><li>two</li></ul></li>`: the image comes after text of its own block, so
-    /// it's in that text's paragraph, though the list inside the item starts at its position. The same
-    /// goes for a line break.
+    /// it's in that text's paragraph, though the list inside the item starts at its position. The
+    /// same goes for a line break.
     #[test]
     fn test_an_attachment_between_text_and_a_block_stays_with_the_text() {
         let marks = |point: TextRunAttachment| {
@@ -1925,7 +1932,7 @@ mod tests {
         );
 
         // `<blockquote><p>q</p><a href><img></a></blockquote>`: the image goes in the quote's last
-        // paragraph, before the link's position.
+        // paragraph, which ends before the link's position. It's still a link there.
         let marks = [
             element("1", None, block(0, 2, TextBlock::Quote)),
             element("2", Some("1"), block(0, 1, TextBlock::Paragraph)),
