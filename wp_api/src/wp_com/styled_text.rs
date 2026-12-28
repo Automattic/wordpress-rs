@@ -678,7 +678,8 @@ struct Span {
     start: u32,
     end: u32,
     /// The block this empty span is for, by its place in the list of marks: a list item with no
-    /// text, or the block an attachment is in. A span with text has none.
+    /// text, or the block an attachment is in. A span with text has none, and neither does the span
+    /// of an attachment in no block.
     owner: Option<usize>,
 }
 
@@ -765,7 +766,7 @@ fn span_runs(
         while let Some((_, point)) = points.next_if(|(at, _)| *at <= position) {
             let mark = &marks[point.order];
             // A mark that only touches the point's position, or covers no text, is around the point
-            // when the point names it as a parent.
+            // when it's in the point's chain of parents.
             let covering: Vec<&Placed> = styling
                 .iter()
                 .copied()
