@@ -9,7 +9,7 @@ use wp_api::request::{RequestContext, WpMultipartFormRequest};
 
 /// How a post comes from the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Shown,
     /// The server counts it, and then leaves it out.
     LeftOut,
@@ -20,26 +20,27 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ServerPost {
-    id: u64,
+pub(super) struct ServerPost {
+    pub(super) id: u64,
     /// The date the stream is ordered by.
-    seconds: i64,
-    kind: Kind,
+    pub(super) seconds: i64,
+    pub(super) kind: Kind,
 }
 
 /// Answers for one stream as WordPress.com does. `before` leaves out posts with that very date. The
 /// streams differ in which date orders them, in how many posts the server looks at in case it has to
 /// leave some out, and in what `date_range` says.
 #[derive(Debug)]
-struct PretendServer {
+pub(super) struct PretendServer {
     stream: ReaderStream,
-    posts: Mutex<Vec<ServerPost>>,
-    /// How many requests it has answered, so that Freshly Pressed can give each another order.
+    pub(super) posts: Mutex<Vec<ServerPost>>,
+    /// How many requests it has answered. Some streams can order the posts with
+    /// one date differently for each.
     requests: AtomicU64,
 }
 
 impl PretendServer {
-    fn new(stream: ReaderStream) -> Self {
+    pub(super) fn new(stream: ReaderStream) -> Self {
         Self {
             stream,
             posts: Mutex::default(),
@@ -141,9 +142,10 @@ impl RequestExecutor for PretendServer {
         let mut posts = self.posts.lock().expect("posts lock poisoned").clone();
         let request_count = self.requests.fetch_add(1, Ordering::SeqCst);
         posts.sort_by_key(|post| {
-            // Freshly Pressed doesn't say which of the posts with one date comes first, so it can change.
+            // Freshly Pressed and the feed of a WordPress.com site don't say which of the posts with one
+            // date comes first, so it can change.
             let order = match self.stream {
-                ReaderStream::FreshlyPressed => {
+                ReaderStream::FreshlyPressed | ReaderStream::Feed { .. } => {
                     (post.id ^ request_count).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 }
                 _ => post.id,
@@ -186,7 +188,7 @@ impl RequestExecutor for PretendServer {
 }
 
 /// Loads every gap and everything older.
-async fn load_everything(stream: &ReaderStreamCollection, seed: u64) {
+pub(super) async fn load_everything(stream: &ReaderStreamCollection, seed: u64) {
     for _ in 0..200 {
         let items = stream.load_items().await.expect("the stream is read");
         if let Some(below) = items.iter().find(|item| item.gap_before) {
@@ -223,6 +225,7 @@ fn shorten_long_runs(posts: &mut Vec<ServerPost>, longest: usize) {
 #[case::liked(ReaderStream::Liked)]
 #[case::freshly_pressed(ReaderStream::FreshlyPressed)]
 #[case::site(ReaderStream::Site { site_id: WpComSiteId(123) })]
+#[case::feed(ReaderStream::Feed { feed_id: ReaderFeedId(34) })]
 #[tokio::test]
 async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStream) {
     // `READER_SEEDS=1000..2000` runs other seeds than the usual ones.
@@ -234,6 +237,7 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
         let service = ReaderService::new(delegate(server.clone()), cache(), ACCOUNT)
             .expect("the service is created");
         let stream = service.stream(stream.clone());
+        let requests = || server.requests.load(Ordering::SeqCst);
         // xorshift, so that a seed always gives the same run.
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut random = |below: usize| {
@@ -303,6 +307,7 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
             }
             let items = stream.load_items().await.expect("the stream is read");
             let gap = items.iter().rfind(|item| item.gap_before);
+            let sent = requests();
             match (random(4), gap) {
                 (0, Some(below)) => {
                     stream.fill_gap(below.post.key.clone()).await.unwrap();
@@ -314,6 +319,10 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
                     stream.refresh().await.unwrap();
                 }
             }
+            assert!(
+                requests() - sent <= 8,
+                "seed {seed}: a call sent too many requests"
+            );
         }
 
         stream.refresh().await.unwrap();
@@ -332,5 +341,12 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
                 .all(|pair| pair[0].sort_date.0 >= pair[1].sort_date.0),
             "seed {seed}: the posts are out of order"
         );
+
+        // Nothing changed on the server, so a refresh finds nothing missing.
+        let refreshed = stream.refresh().await.unwrap();
+        assert_eq!(refreshed.new_post_count, 0, "seed {seed}");
+        let after = stream.load_items().await.expect("the stream is read");
+        assert!(after.iter().all(|item| !item.gap_before), "seed {seed}");
+        assert_eq!(refreshed.has_more, after.len() < items.len(), "seed {seed}");
     }
 }

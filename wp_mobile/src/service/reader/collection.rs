@@ -5,9 +5,9 @@
 //!
 //! - **Posts can share a date.** The posts older than the last post's date leave out any others with
 //!   that date. So a later page is asked for from just past the date, and starts with posts the
-//!   stream may already have. When all it has is several posts with that date, there may be others that
-//!   didn't fit, so it's asked for again with 40 posts before the call goes on to older ones. If even
-//!   more posts share the date, the ones past that page are missed.
+//!   stream may already have. When it has nothing older, there may be others with that date that didn't
+//!   fit, so it's asked for again with 40 posts before the call goes on to older ones. If even more
+//!   posts share the date, the ones past that page are missed.
 //! - **A page with nothing older isn't always the end.** The server leaves out posts it can't show, such
 //!   as those of a site that was deleted, and a page can lose all of its posts that way. So the page is
 //!   asked for again with 40 posts. If that has no post to show either, and isn't full of ones that
@@ -92,7 +92,8 @@ pub struct ReaderStreamPageResult {
     pub post_count: u64,
     /// How many of them the stream didn't have.
     pub new_post_count: u64,
-    /// How many posts came that couldn't be read.
+    /// How many posts came that couldn't be read. One whose IDs couldn't be read either can be counted
+    /// more than once.
     pub unreadable_post_count: u64,
     /// Whether the stream may have posts past its last one.
     pub has_more: bool,
@@ -101,6 +102,7 @@ pub struct ReaderStreamPageResult {
 /// Whether a stream is loading, and where it's up to.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ReaderStreamInfo {
+    /// It's [`ListState::FetchingNextPage`] while a gap is filled too, not only while more loads.
     pub state: ListState,
     /// Why the last call to fetch part of the stream failed. `None` if it didn't, and once another one
     /// starts.
@@ -479,8 +481,6 @@ impl ReaderStreamCollection {
             let has_older = page.posts.iter().any(|post| is_older(&post.sort_date));
             let is_full = page.posts.len() + page.unreadable.len() >= number as usize;
             let reached = page.oldest.filter(is_older);
-            let has_one_date =
-                page.oldest == start.date() && page.posts.len() + page.unreadable.len() > 1;
             let ends_at_gap = match &part {
                 Part::Gap {
                     below, below_date, ..
@@ -503,7 +503,7 @@ impl ReaderStreamCollection {
                     start = PageStart::From(reached);
                     number = PAGE_SIZE;
                 }
-                (None, PageStart::From(date)) if number == LARGEST_PAGE_SIZE || !has_one_date => {
+                (None, PageStart::From(date)) if number == LARGEST_PAGE_SIZE => {
                     start = PageStart::Before(date);
                     number = LARGEST_PAGE_SIZE;
                 }
@@ -527,10 +527,20 @@ impl ReaderStreamCollection {
                 .pages
                 .first()
                 .and_then(|(start, _)| start.sort_key());
+            // Whether posts may be missing between where the call started and the post above that.
+            let gap_at_start = match &started_at {
+                Some(started_at) => {
+                    ReaderStreamRepository::select_gap_below(&transaction, stream, started_at)?
+                        .unwrap_or(true)
+                }
+                None => false,
+            };
 
             let mut posts = HashSet::new();
             let mut new_post_count = 0;
-            let mut unreadable_post_count = 0;
+            // The pages can overlap, so the same post can be on several.
+            let mut unreadable_keys = HashSet::new();
+            let mut unreadable_without_key_count = 0;
             // Where to store the next page from. The pages follow each other, so nothing is missing
             // between them: it's from the last post that was placed, or from where the first page
             // started while none has been.
@@ -539,9 +549,11 @@ impl ReaderStreamCollection {
             let page_count = fetched.pages.len();
             for (index, (start, page)) in fetched.pages.into_iter().enumerate() {
                 let items = self.store_posts(&transaction, stream, &page)?;
-                keep.extend(self.store_unreadable(&transaction, stream, &page)?);
+                let unreadable = self.store_unreadable(&transaction, stream, &page)?;
+                keep.extend(unreadable.cached);
+                unreadable_without_key_count += page.unreadable.len() - unreadable.keys.len();
+                unreadable_keys.extend(unreadable.keys);
                 posts.extend(items.iter().map(|item| item.post));
-                unreadable_post_count += page.unreadable.len() as u64;
 
                 let start = store_from.map_or(start, |from| start.higher(from));
                 let is_end = fetched.stopped == Stopped::AtEnd && index + 1 == page_count;
@@ -584,8 +596,8 @@ impl ReaderStreamCollection {
             let last_after = last_sort_key()?;
             let has_more = match (fetched.stopped, &part) {
                 // Nothing is older than where the call started. If the post there is gone, the new
-                // last post is further up, and there may have been a gap in between.
-                (Stopped::AtEnd, _) => Some(started_at.is_some() && last_after > started_at),
+                // last post is further up, and posts are only missing below it if there was a gap.
+                (Stopped::AtEnd, _) => Some(gap_at_start && last_after > started_at),
                 _ if trimmed => Some(true),
                 // The last post moved up, and nothing says what's past the new one.
                 _ if last_before.is_some() && last_after > last_before => Some(true),
@@ -612,7 +624,8 @@ impl ReaderStreamCollection {
             Ok(ReaderStreamPageResult {
                 post_count: posts.len() as u64,
                 new_post_count,
-                unreadable_post_count,
+                unreadable_post_count: (unreadable_keys.len() + unreadable_without_key_count)
+                    as u64,
                 has_more,
             })
         })
@@ -640,15 +653,14 @@ impl ReaderStreamCollection {
             .collect()
     }
 
-    /// Records a page's unreadable posts by their IDs. Returns the posts the cache has of them, which
-    /// stay in the stream: the server still has them.
+    /// Records a page's unreadable posts by their IDs. One without IDs is only logged.
     fn store_unreadable(
         &self,
         executor: &impl QueryExecutor,
         stream: RowId,
         page: &StreamPage,
-    ) -> Result<Vec<RowId>, SqliteDbError> {
-        let mut keep = Vec::new();
+    ) -> Result<StoredUnreadable, SqliteDbError> {
+        let mut stored = StoredUnreadable::default();
         for (identity, error) in &page.unreadable {
             let key = identity.clone().and_then(reader_saved_key_for_post);
             let (Some(identity), Some(key)) = (identity, key) else {
@@ -667,13 +679,16 @@ impl ReaderStreamCollection {
                 error,
                 &self.context.now(),
             )?;
-            keep.extend(ReaderPostRepository::select_row_id_by_key(
-                executor,
-                self.context.owner_row,
-                &key,
-            )?);
+            stored
+                .cached
+                .extend(ReaderPostRepository::select_row_id_by_key(
+                    executor,
+                    self.context.owner_row,
+                    &key,
+                )?);
+            stored.keys.push(reader_saved_key_text(&key));
         }
-        Ok(keep)
+        Ok(stored)
     }
 
     /// A post as the cache keeps it for this reader, or `None` if it has no IDs to keep it by.
@@ -701,6 +716,14 @@ impl ReaderStreamCollection {
             log::error!("Couldn't record a Reader stream's state: {error}");
         }
     }
+}
+
+/// A page's unreadable posts that have IDs.
+#[derive(Default)]
+struct StoredUnreadable {
+    keys: Vec<String>,
+    /// The ones the cache has from before. They stay in the stream: the server still has them.
+    cached: Vec<RowId>,
 }
 
 /// Sets the stream back to idle if the call that's fetching it is cancelled. Without it, the stream

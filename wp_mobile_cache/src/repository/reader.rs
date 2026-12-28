@@ -1106,6 +1106,22 @@ impl ReaderStreamRepository {
             .optional()?)
     }
 
+    /// Whether the first post older than `sort_key` has a gap before it, or `None` if no post is older.
+    pub fn select_gap_below(
+        executor: &impl QueryExecutor,
+        stream: RowId,
+        sort_key: &str,
+    ) -> Result<Option<bool>, SqliteDbError> {
+        let mut statement = executor.prepare(
+            "SELECT gap_before FROM reader_stream_items
+            WHERE stream_id = ?1 AND sort_key < ?2
+            ORDER BY sort_key DESC, rowid ASC LIMIT 1",
+        )?;
+        Ok(statement
+            .query_row(params![stream, sort_key], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Records that nothing is missing before a post any more.
     pub fn clear_gap(
         executor: &impl QueryExecutor,

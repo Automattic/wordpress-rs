@@ -395,6 +395,7 @@ async fn a_gap_with_nothing_below_it_any_more_closes_and_ends_the_stream() {
 
     // Posts 3 and 2 are gone from the server.
     executor.push(page(&[(8, 19)]));
+    executor.push(page(&[(8, 19)]));
     executor.push(page(&[]));
     let result = stream.fill_gap(key(3)).await.unwrap();
 
@@ -416,7 +417,9 @@ async fn load_more_goes_on_from_the_last_post_until_there_are_none() {
     assert!(result.has_more);
     assert_eq!(shown(&stream).await, ["6", "5", "4", "3"]);
 
-    // Only the post it starts from comes, so what's older is asked for, and there's nothing.
+    // Only the post it starts from comes, on a larger page too. Then what's older is asked for, and
+    // there's nothing.
+    executor.push(page(&[(3, 12)]));
     executor.push(page(&[(3, 12)]));
     executor.push(page(&[]));
     let result = stream.load_more().await.unwrap();
@@ -424,12 +427,18 @@ async fn load_more_goes_on_from_the_last_post_until_there_are_none() {
     assert_eq!(shown(&stream).await, ["6", "5", "4", "3"]);
     assert_eq!(
         asked(&executor),
-        ["newest 20", "14:00:01 20", "12:00:01 20", "12:00:00 40"]
+        [
+            "newest 20",
+            "14:00:01 20",
+            "12:00:01 20",
+            "12:00:01 40",
+            "12:00:00 40"
+        ]
     );
 
     // At the end, nothing more is sent.
     stream.load_more().await.unwrap();
-    assert_eq!(executor.sent().len(), 4);
+    assert_eq!(executor.sent().len(), 5);
 
     // A refresh that reaches the cached posts doesn't forget where the end is.
     executor.push(page(&[(7, 16), (6, 15)]));
@@ -456,6 +465,29 @@ async fn a_page_of_posts_with_one_date_is_asked_for_again_with_more() {
 }
 
 #[tokio::test]
+async fn posts_that_share_a_date_with_many_left_out_ones_are_loaded() {
+    use pretend_server::{Kind, PretendServer, ServerPost, load_everything};
+    let server = Arc::new(PretendServer::new(ReaderStream::Following));
+    let post = |id, seconds, kind| ServerPost { id, seconds, kind };
+    // The server looks at 25 posts for a page of 20. From post 30's date down, those are post 30 and
+    // 24 that it leaves out. So the page has only post 30, though post 1 has the same date.
+    let mut posts: Vec<_> = (2..30).map(|id| post(id, 10, Kind::LeftOut)).collect();
+    posts.push(post(40, 20, Kind::Shown));
+    posts.push(post(30, 10, Kind::Shown));
+    posts.push(post(1, 10, Kind::Shown));
+    posts.push(post(50, 5, Kind::Shown));
+    *server.posts.lock().expect("posts lock poisoned") = posts;
+    let service = ReaderService::new(delegate(server), cache(), ACCOUNT).expect("it's created");
+    let stream = service.stream(ReaderStream::Following);
+
+    stream.refresh().await.unwrap();
+    assert_eq!(shown(&stream).await, ["40", "30"]);
+    load_everything(&stream, 0).await;
+
+    assert_eq!(shown(&stream).await, ["40", "30", "1", "50"]);
+}
+
+#[tokio::test]
 async fn an_empty_page_is_not_the_end_when_a_larger_one_has_posts() {
     let (stream, executor) = following();
     executor.push(page(&[(6, 15), (5, 14)]));
@@ -476,6 +508,7 @@ async fn a_stream_whose_last_post_moved_up_has_more() {
     let (stream, executor) = following();
     executor.push(page(&[(1, 5)]));
     stream.refresh().await.unwrap();
+    executor.push(page(&[(1, 5)]));
     executor.push(page(&[(1, 5)]));
     executor.push(page(&[]));
     assert!(!stream.load_more().await.unwrap().has_more);
@@ -500,10 +533,28 @@ async fn a_stream_whose_last_post_is_gone_from_below_a_gap_has_more() {
     // Post 1 was deleted, and nothing is older. That doesn't say what's between it and post 8.
     executor.push(page(&[]));
     executor.push(page(&[]));
+    executor.push(page(&[]));
     let result = stream.load_more().await.unwrap();
 
     assert_eq!(shown(&stream).await, ["9", "8"]);
     assert!(result.has_more);
+}
+
+#[tokio::test]
+async fn a_stream_whose_last_post_is_gone_with_no_gap_above_it_has_ended() {
+    let (stream, executor) = following();
+    executor.push(page(&[(3, 12), (2, 11), (1, 10)]));
+    stream.refresh().await.unwrap();
+
+    // Posts 1 and 2 were deleted, and nothing is older than post 1 was. With no gap, nothing is
+    // missing above it either. Going on from post 2 would only remove one more post.
+    executor.push(page(&[]));
+    executor.push(page(&[]));
+    executor.push(page(&[]));
+    let result = stream.load_more().await.unwrap();
+
+    assert_eq!(shown(&stream).await, ["3", "2"]);
+    assert!(!result.has_more);
 }
 
 #[tokio::test]
@@ -688,6 +739,7 @@ async fn a_stream_whose_oldest_post_cannot_be_read_ends() {
     let mut unreadable = post_json(8, 19);
     unreadable["modified"] = json!("2026-11-18T11:00:00+91:00");
     executor.push(page_of(vec![post_json(9, 20), unreadable.clone()]));
+    executor.push(page_of(vec![unreadable.clone()]));
     executor.push(page_of(vec![unreadable]));
     executor.push(page(&[]));
 
@@ -697,8 +749,10 @@ async fn a_stream_whose_oldest_post_cannot_be_read_ends() {
     assert_eq!(shown(&stream).await, ["9"]);
     assert_eq!(
         asked(&executor)[1..],
-        ["20:00:01 20", "19:00:01 20", "19:00:00 40"]
+        ["20:00:01 20", "19:00:01 20", "19:00:01 40", "19:00:00 40"]
     );
+    // It was on three of the pages, and it's one post.
+    assert_eq!(result.unreadable_post_count, 1);
 }
 
 #[tokio::test]
@@ -720,6 +774,7 @@ async fn full_pages_that_cannot_be_read_and_have_no_dates_change_nothing_and_end
 
     // There's no date to go on from, so asking again would only get the same pages.
     push_full_pages();
+    executor.push(page_of((101..=140).map(unreadable_json).collect()));
     assert!(!stream.load_more().await.unwrap().has_more);
     assert_eq!(shown(&stream).await, ["2", "1"]);
 }

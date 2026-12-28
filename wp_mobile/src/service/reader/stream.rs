@@ -20,6 +20,10 @@ const POST_META: &str = "site,feed";
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ReaderStream {
     /// Posts from the sites and feeds the user follows. Needs an account.
+    ///
+    /// When the user follows another site, its posts can be missing from the part of the stream that
+    /// has already loaded, with no gap to show it. After the user unfollows one, its posts stay here
+    /// until the part of the stream they're in is fetched again.
     Following,
     /// The posts the user liked, newest like first. Needs an account.
     ///
@@ -29,6 +33,8 @@ pub enum ReaderStream {
     /// Posts from Automattic's sites, for Automatticians. Needs an account.
     Automattic,
     /// Posts from the P2s the user follows. Needs an account.
+    ///
+    /// What [`Self::Following`] says about following and unfollowing a site goes for a P2 here.
     P2,
     /// Freshly Pressed: the posts WordPress.com's editors picked, newest pick first.
     FreshlyPressed,
