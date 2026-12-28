@@ -33,6 +33,11 @@ pub enum ReaderStream {
     /// Freshly Pressed: the posts WordPress.com's editors picked, newest pick first.
     FreshlyPressed,
     /// A WordPress.com or Jetpack site's posts.
+    ///
+    /// A post can be missing with no gap to show it, if it was published around the time the site's
+    /// clock went back, such as when daylight saving time ended. The server sorts a site's posts by
+    /// their local dates, and finds the older ones by their GMT dates. The two orders differ there, so
+    /// a page that ends there can leave out a post that the next page doesn't have either.
     Site { site_id: WpComSiteId },
     /// A feed's posts, such as an RSS feed's.
     Feed { feed_id: ReaderFeedId },
