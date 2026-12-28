@@ -1,5 +1,6 @@
-//! Reader posts, streams, and saved posts state. Everything here belongs to a WordPress.com account
-//! (see [`super::wordpress_com_accounts`]) and goes with it.
+//! Reader posts, streams, and saved posts state. Everything here belongs to a WordPress.com account,
+//! or to the reader who isn't signed in, and is deleted with their row in
+//! [`super::wordpress_com_accounts`].
 
 use crate::{
     RowId, SqliteDbError,
@@ -605,7 +606,8 @@ impl ReaderStreamRepository {
         Ok(())
     }
 
-    /// Adds a post to the stream, or moves it to `sort_key` if it's there already.
+    /// Adds a post to the stream, or moves it to `sort_key` if it's there already. A gap before the
+    /// post moves with it, unlike in [`Self::apply_dated_page`].
     pub fn upsert_item(
         executor: &impl QueryExecutor,
         stream: RowId,
