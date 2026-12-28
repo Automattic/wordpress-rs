@@ -594,6 +594,26 @@ async fn a_failed_refresh_is_recorded_and_keeps_the_cached_posts() {
 }
 
 #[tokio::test]
+async fn a_failed_first_load_keeps_its_error_when_another_stream_refreshes() {
+    let (service, executor) = service_for(ACCOUNT);
+    let liked = service.stream(ReaderStream::Liked);
+    executor.push(Step::Offline);
+    assert!(liked.refresh().await.is_err());
+    let failed = liked.info().unwrap();
+    assert_eq!(failed.state, ListState::Error);
+
+    // A refresh that works also deletes old streams, and Liked was never refreshed.
+    executor.push(page(&[(1, 10)]));
+    service
+        .stream(ReaderStream::Following)
+        .refresh()
+        .await
+        .unwrap();
+
+    assert_eq!(liked.info().unwrap(), failed);
+}
+
+#[tokio::test]
 async fn a_cancelled_refresh_leaves_the_stream_idle() {
     let (stream, executor) = following();
     let (_release, held) = oneshot::channel();
