@@ -5,7 +5,9 @@
 //!
 //! - **Posts can share a date.** The posts older than the last post's date leave out any others with
 //!   that date. So a later page is asked for from just past the date, and starts with posts the
-//!   stream may already have.
+//!   stream may already have. When all it has is several posts with that date, there may be others that
+//!   didn't fit, so it's asked for again with 40 posts before the call goes on to older ones. If even
+//!   more posts share the date, the ones past that page are missed.
 //! - **A page with nothing older isn't always the end.** The server leaves out posts it can't show, such
 //!   as those of a site that was deleted, and a page can lose all of its posts that way. So the page is
 //!   asked for again with 40 posts. If that has no post to show either, and isn't full of ones that
@@ -475,6 +477,8 @@ impl ReaderStreamCollection {
             let has_older = page.posts.iter().any(|post| is_older(&post.sort_date));
             let is_full = page.posts.len() + page.unreadable.len() >= number as usize;
             let reached = page.oldest.filter(is_older);
+            let shares_date =
+                page.oldest == start.date() && page.posts.len() + page.unreadable.len() > 1;
             let ends_at_gap = match &part {
                 Part::Gap {
                     below, below_date, ..
@@ -492,19 +496,18 @@ impl ReaderStreamCollection {
             if pages.len() == MAX_REQUESTS {
                 break Stopped::Stuck;
             }
-            match reached {
-                Some(reached) => {
+            match (reached, start) {
+                (Some(reached), _) => {
                     start = PageStart::From(reached);
                     number = PAGE_SIZE;
                 }
-                None if number < LARGEST_PAGE_SIZE => {
-                    if let PageStart::From(date) = start {
-                        start = PageStart::Before(date);
-                    }
+                (None, PageStart::From(date)) if number == LARGEST_PAGE_SIZE || !shares_date => {
+                    start = PageStart::Before(date);
                     number = LARGEST_PAGE_SIZE;
                 }
-                None if is_full => break Stopped::Stuck,
-                None => break Stopped::AtEnd,
+                (None, _) if number < LARGEST_PAGE_SIZE => number = LARGEST_PAGE_SIZE,
+                (None, _) if is_full => break Stopped::Stuck,
+                (None, _) => break Stopped::AtEnd,
             }
         };
         Ok(Fetched { pages, stopped })

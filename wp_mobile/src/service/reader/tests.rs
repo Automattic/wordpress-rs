@@ -437,6 +437,25 @@ async fn load_more_goes_on_from_the_last_post_until_there_are_none() {
 }
 
 #[tokio::test]
+async fn a_page_of_posts_with_one_date_is_asked_for_again_with_more() {
+    let (stream, executor) = following();
+    let posts = |ids: std::ops::Range<u64>| ids.map(|id| (id, 12)).collect::<Vec<_>>();
+    executor.push(page(&posts(1..21)));
+    stream.refresh().await.unwrap();
+
+    // 25 posts share the date. The server left one out, so the page isn't full.
+    executor.push(page(&posts(1..20)));
+    let mut larger = posts(1..26);
+    larger.push((26, 11));
+    executor.push(page(&larger));
+    let result = stream.load_more().await.unwrap();
+
+    assert_eq!(asked(&executor)[1..], ["12:00:01 20", "12:00:01 40"]);
+    assert_eq!(result.new_post_count, 6);
+    assert_eq!(shown(&stream).await.len(), 26);
+}
+
+#[tokio::test]
 async fn an_empty_page_is_not_the_end_when_a_larger_one_has_posts() {
     let (stream, executor) = following();
     executor.push(page(&[(6, 15), (5, 14)]));
@@ -504,6 +523,7 @@ async fn a_stream_cut_between_two_posts_with_one_date_has_more() {
     posts.push(post(501, 500));
     executor.push(page_of(posts));
     stream.refresh().await.unwrap();
+    executor.push(page_of(vec![post(500, 500), post(501, 500)]));
     executor.push(page_of(vec![post(500, 500), post(501, 500)]));
     executor.push(page(&[]));
     assert!(!stream.load_more().await.unwrap().has_more);
@@ -693,12 +713,16 @@ async fn a_gap_closes_when_only_posts_that_cannot_be_read_are_left_below_it() {
     stream.refresh().await.unwrap();
     assert_eq!(shown(&stream).await, ["9", "*1"]);
 
-    // Post 1 was deleted. The answer to a request for 40 has one post, so it's all there is.
+    // Post 1 was deleted. The last answer to a request for 40 has one post, so it's all there is.
+    executor.push(page_of(vec![post_json(9, 20), unreadable_json(8)]));
     executor.push(page_of(vec![post_json(9, 20), unreadable_json(8)]));
     executor.push(page_of(vec![unreadable_json(8)]));
     let result = stream.fill_gap(key(1)).await.unwrap();
 
-    assert_eq!(asked(&executor)[2..], ["20:00:01 20", "20:00:00 40"]);
+    assert_eq!(
+        asked(&executor)[2..],
+        ["20:00:01 20", "20:00:01 40", "20:00:00 40"]
+    );
     assert_eq!(shown(&stream).await, ["9"]);
     assert!(!result.has_more);
 }
