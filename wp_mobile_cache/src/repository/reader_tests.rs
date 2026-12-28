@@ -110,7 +110,8 @@ fn test_a_post_keeps_what_a_stream_sends() {
     assert_eq!(read, stored);
 }
 
-/// A post with a value of its own in every field, so a field that's read from another's column shows.
+/// A post with a value of its own in every field but `editorial_image_url`, so a field that's read from
+/// another's column shows.
 /// The flags only have two values, so each has its own pattern over `round` 0 to 3.
 fn post_with_every_field(round: u32) -> ReaderPostRecord {
     let text = |name: &str| Some(format!("{name} {round}"));
