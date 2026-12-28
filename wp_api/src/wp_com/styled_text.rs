@@ -934,16 +934,19 @@ fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str,
         // that only starts or ends there.
         let empty: Vec<&Placed> = around.iter().copied().filter(|m| m.len() == 0).collect();
         let around = if empty.is_empty() { around } else { empty };
-        let found = match around[..] {
+        // The innermost ones have the latest parent.
+        let latest = around.iter().map(|m| marks[m.order].document_order()).max();
+        let innermost: Vec<&Placed> = around
+            .into_iter()
+            .filter(|m| Some(marks[m.order].document_order()) == latest)
+            .collect();
+        let found = match innermost[..] {
             [] => None,
             [only] => Some(only.order),
-            [first, ..] => {
-                let parent = &marks[first.order].parent;
-                parent
-                    .as_deref()
-                    .filter(|_| around.iter().all(|m| marks[m.order].parent == *parent))
-                    .and_then(|parent| ids.get(parent).copied())
-            }
+            [first, ..] => marks[first.order]
+                .parent
+                .as_deref()
+                .and_then(|parent| ids.get(parent).copied()),
         };
         if let Some(found) = found {
             ids.insert(missing, found);
@@ -2087,6 +2090,27 @@ mod tests {
             let image = paragraphs[0].runs.last().expect("the image's run");
             assert!(image.attachment.is_some() && image.link.is_some());
         }
+    }
+
+    /// `<a></a><h2><a><img></a>one</h2>` with links whose IDs aren't the ones their contents name:
+    /// the image is in the link inside the heading, which is the innermost one.
+    #[test]
+    fn test_an_image_is_in_the_innermost_link_without_its_own_id() {
+        let link = |parent: Option<&str>| TextMark {
+            parent: parent.map(str::to_string),
+            ..web(0, 0, "https://example.com")
+        };
+        let marks = [
+            link(None),
+            link(Some("2")),
+            element("2", None, block(0, 3, TextBlock::Heading(2))),
+            element("4", Some("3"), attachment(0, 0, icon("x"))),
+        ];
+        let heading = StyledParagraphKind::Heading { level: 2 };
+        assert_eq!(
+            summary("one", &marks),
+            [("xone".to_string(), heading, 0, 0, None)]
+        );
     }
 
     /// `<blockquote><a><img></a><a><img></a></blockquote>` with links whose IDs aren't the ones
