@@ -905,11 +905,12 @@ fn styles_and_link(
 ///
 /// A link can come without its number: the API sends the ID of the post or person it links to, or
 /// of its HTML element, in its place. The marks inside the link still name the number as their
-/// parent, so no mark has that ID. It then belongs to the innermost mark without a number around
-/// them.
+/// parent, so no mark has that ID. It then belongs to the innermost mark around them that has no
+/// number and isn't a block or an attachment.
 ///
-/// Two such links can be at the same position, with nothing to say which one an image is in. The ID
-/// then belongs to the parent of both, so the image stays in its block but has no link.
+/// Two such links with the same parent can be at the same position, with nothing to say which one
+/// an image is in. The ID then belongs to their parent, so the image stays in its block but has no
+/// link.
 fn marks_by_id<'a>(marks: &'a [TextMark], placed: &[Placed]) -> HashMap<&'a str, usize> {
     let mut ids: HashMap<&str, usize> = marks
         .iter()
