@@ -30,9 +30,10 @@ pub struct WpLanguagePreference {
     /// Whether to ask for the language in the user's profile when `language` can't be sent, because it's
     /// `None` or because the endpoint doesn't read it.
     ///
-    /// WordPress reads this, so it's what other sites than WordPress.com's are sent. For a request signed
-    /// in with an application password it doesn't change WordPress's own text, such as its error messages:
-    /// WordPress loads its translations before it accepts the password, so they're in the site's language.
+    /// WordPress itself reads this, so it's sent to sites that aren't on WordPress.com. It doesn't change
+    /// WordPress's own text, such as its error messages, for a request signed in with an application
+    /// password. WordPress loads its translations before it accepts the password, so that text is in the
+    /// site's language.
     ///
     /// On WordPress.com, `/wp/v2` and most of `/wpcom/v2` read it, and `/rest/v1.1`, `/rest/v1.2` and
     /// `/rest/v1.3` don't.

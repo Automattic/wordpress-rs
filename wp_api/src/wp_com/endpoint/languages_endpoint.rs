@@ -18,7 +18,7 @@ impl DerivedRequest for LanguagesRequest {
     }
 
     fn language_param(&self, _: &dyn ApiUrlResolver) -> LanguageParam {
-        // It names the languages in the one in `_locale`, and takes `user` for a language's code.
+        // The names are in the language in `_locale`, and it takes `user` for a language's code.
         LanguageParam::Code("_locale")
     }
 }
