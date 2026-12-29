@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - With the fallback on, a request that can't send the app's language asks for the one in the user's profile, with `_locale=user`. `/rest/v1.1`, `/rest/v1.2` and `/rest/v1.3` don't read that, so requests to them send nothing when the app has no language.
   - Requests to self-hosted sites, which didn't ask for a language before, send `_locale=user` now. For a request signed in with an application password, WordPress's own text stays in the site's language.
   - Requests to `/wp/v2` for a WordPress.com site send the app's language.
-  - Rust: `WpApiClientDelegate.language_provider` isn't optional, and `WpApiRequestBuilder`, `WpComApiRequestBuilder` and `JetpackApiRequestBuilder` take a provider.
+  - `WpApiClientDelegate.language_provider` isn't optional, in Swift and Kotlin too.
+  - Rust: `WpApiRequestBuilder`, `WpComApiRequestBuilder` and `JetpackApiRequestBuilder` take a provider.
   - Swift: the initializers of `WordPressAPI`, `WPComApiClient` and `JetpackConnectionClient` that take credentials also take a `languageProvider`, and so does `WordPressLoginClient.authenticateTemporarily`.
   - Kotlin: `WpApiClient`, `WpComApiClient` and `JetpackApiClient` take a `languageProvider` right after `authProvider`.
   - An app's own `ApiUrlResolver` has to implement `reads_language_codes`, which says whether the site reads a language's code in `_locale`.
