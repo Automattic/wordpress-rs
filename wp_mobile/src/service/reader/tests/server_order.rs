@@ -573,7 +573,7 @@ async fn no_post_of_a_tag_is_missing_once_everything_is_loaded() {
                 *now += random(20) as i64;
                 last_id += 1;
                 // At most 59 hidden in a row, so that five pages can't all be empty before the end.
-                let hide = hidden > 0 && hidden < 59 && random(25) > 0 || random(15) == 0;
+                let hide = hidden < 59 && (hidden > 0 && random(25) > 0 || random(15) == 0);
                 hidden = if hide { hidden + 1 } else { 0 };
                 let delay = if random(8) == 0 { 100_000 } else { random(40) };
                 posts.push(TagPost {
