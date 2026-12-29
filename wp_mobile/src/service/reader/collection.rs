@@ -125,7 +125,8 @@ pub struct ReaderStreamInfo {
     #[uniffi(default = None)]
     pub last_refreshed_at: Option<WpGmtDateTime>,
     /// How many posts the server sent that couldn't be read, and haven't been since. The stream
-    /// shows one of them only if it had the post from before.
+    /// shows one of them only if it had the post from before. In a stream kept in the server's order, a
+    /// refresh that replaces the stream also starts this count again.
     pub unreadable_post_count: u64,
 }
 
@@ -781,6 +782,23 @@ impl ReaderStreamCollection {
             stored.keys.insert(reader_saved_key_text(&key));
         }
         Ok(stored)
+    }
+
+    /// Forgets the stream's unreadable posts that aren't in `current`. For a refresh that replaces the
+    /// stream: the others were on pages it no longer has.
+    pub(super) fn forget_other_unreadable(
+        &self,
+        executor: &impl QueryExecutor,
+        stream: RowId,
+        current: &StoredUnreadable,
+    ) -> Result<(), SqliteDbError> {
+        ReaderUnreadablePostRepository::select(executor, stream)?
+            .into_iter()
+            .filter(|post| {
+                let key = reader_saved_key_for_post(post.identity.clone());
+                key.is_none_or(|key| !current.keys.contains(&reader_saved_key_text(&key)))
+            })
+            .try_for_each(|post| ReaderUnreadablePostRepository::delete(executor, post.row_id))
     }
 
     /// A post as the cache keeps it for this reader, or `None` if it has no IDs to keep it by.

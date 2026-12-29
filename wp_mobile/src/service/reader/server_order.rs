@@ -7,12 +7,14 @@
 //!
 //! **A page can bring nothing, and not be the last.** The server leaves out posts it can't show, and a
 //! later page can repeat posts of an earlier one. So a call goes on to the next page until one has
-//! something the stream doesn't, up to [`MAX_REQUESTS`] pages. The next call goes on from there.
+//! a post the stream doesn't have, up to [`MAX_REQUESTS`] pages. The next call goes on from there. Cards
+//! don't count: Discover and the first posts can send a page that has a card and no posts.
 //!
 //! **A tag's posts are asked for by page number.** The server's own handle for them skips posts: it asks
 //! for the posts that the server found before the publish date of the page's last post, though the
 //! server finds a post some time after it's published. It also takes an empty page as the end. So the
-//! handle here is a [`TagPage`].
+//! handle here is a [`TagPage`]. The server stops at some page even when a tag has older posts: on
+//! 2026-12-29, page 999 of the tag `news` had posts, and page 1000 was empty.
 
 use super::collection::{
     MAX_REQUESTS, ReaderStreamCollection, ReaderStreamPageResult, StoredUnreadable, nothing_loaded,
@@ -204,7 +206,8 @@ impl TagPage {
             || {
                 // The first page is of the newest posts. If the device's clock is behind, the date of
                 // the newest one is nearer to when that was. The minute is for posts that the server
-                // found after they were published. Too late a time only repeats some posts.
+                // found after they were published. Too late a time misses nothing, but later pages can
+                // repeat posts, and bring some that are newer than the first page.
                 let newest = response
                     .posts
                     .iter()
@@ -347,7 +350,7 @@ fn key_text(identity: &ReaderPostSaveIdentity) -> Option<String> {
 
 impl ReaderStreamCollection {
     /// Fetches and stores the first page for `None`, and otherwise the page `next` leads to, with the
-    /// ones after it that are needed to bring something new.
+    /// ones after it that are needed to bring a new post.
     pub(super) async fn load_in_order(
         &self,
         next: Option<NextPage>,
@@ -358,7 +361,7 @@ impl ReaderStreamCollection {
         };
         let is_new = |entry: &Entry| match entry {
             Entry::Post(post) => key_text(&post.identity).is_some_and(|key| !shown.contains(&key)),
-            Entry::Card(_) => true,
+            Entry::Card(_) => false,
         };
         let mut handle = next.as_ref().map(|next| next.handle.clone());
         let mut pages = Vec::new();
@@ -438,16 +441,17 @@ impl ReaderStreamCollection {
             }
 
             let is_refresh = next.is_none();
-            // A refresh that found nothing to show, and that isn't the end, says nothing about the posts
+            // A refresh that found no post to show, and that isn't the end, says nothing about the posts
             // the stream has.
             let keeps_stream = is_refresh
-                && entries.is_empty()
+                && posts.is_empty()
                 && (handle.is_some() || unreadable.count() > 0)
                 && ReaderStreamRepository::count_items(&transaction, row)? > 0;
             let (new_post_count, handle, has_more) = if keeps_stream {
                 (0, stream.next_page_handle, stream.has_more)
             } else {
                 let added = if is_refresh {
+                    self.forget_other_unreadable(&transaction, row, &unreadable)?;
                     ReaderStreamRepository::replace_entries(&transaction, row, &entries)?
                 } else {
                     ReaderStreamRepository::append_entries(&transaction, row, &entries)?

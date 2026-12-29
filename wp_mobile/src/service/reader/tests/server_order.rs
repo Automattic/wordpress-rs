@@ -298,6 +298,13 @@ async fn a_refresh_that_can_show_nothing_keeps_the_stream_unless_it_is_empty() {
     assert_eq!(sent_values(&executor, "page_handle"), ["-", "-", "a"]);
     assert_eq!(shown(&stream).await, ["1", "3"]);
 
+    // Eight empty pages, and there are more.
+    for page in 1..=8 {
+        executor.push(search_page(&[], Some(&page.to_string())));
+    }
+    stream.refresh().await.unwrap();
+    assert_eq!(shown(&stream).await, ["1", "3"]);
+
     executor.push(search_page(&[], None));
     assert!(!stream.refresh().await.unwrap().has_more);
     assert!(shown(&stream).await.is_empty());
@@ -346,6 +353,56 @@ async fn cards_are_kept_among_the_posts() {
     executor.push(card_page(json!([post_card(4)]), None));
     stream.refresh().await.unwrap();
     assert!(stream.load_cards().await.unwrap().is_empty());
+}
+
+/// Discover and the first posts can send a page that has a card and no posts.
+#[tokio::test]
+async fn a_page_with_only_a_card_does_not_count_as_new() {
+    let (stream, executor) = stream_of(discover());
+    let sites = |id| json!({ "type": "recommended_blogs", "data": [site_json(id)] });
+    executor.push(card_page(json!([post_card(1), sites(7)]), Some("a")));
+    stream.refresh().await.unwrap();
+
+    // The refresh finds no post that can be read, so the stream stays.
+    let unreadable = json!({ "type": "post", "data": unreadable_json(2) });
+    executor.push(card_page(json!([unreadable, sites(8)]), None));
+    let result = stream.refresh().await.unwrap();
+    assert_eq!(result.unreadable_post_count, 1);
+    assert!(result.has_more);
+    assert_eq!(shown(&stream).await, ["1"]);
+    assert_eq!(stream.load_cards().await.unwrap().len(), 1);
+
+    // The call goes on past a page that has only a post the stream has, and keeps its card.
+    executor.push(card_page(json!([post_card(1), sites(9)]), Some("b")));
+    executor.push(card_page(json!([post_card(3)]), None));
+    let result = stream.load_more().await.unwrap();
+    assert_eq!(result.new_post_count, 1);
+    assert_eq!(sent_values(&executor, "page_handle"), ["-", "-", "a", "b"]);
+    assert_eq!(shown(&stream).await, ["1", "3"]);
+    assert_eq!(stream.load_cards().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refresh_forgets_the_unreadable_posts_of_the_pages_it_replaces() {
+    let (stream, executor) = stream_of(search());
+    let unreadable_count = || stream.info().unwrap().unreadable_post_count;
+    executor.push(page_of(vec![post_json(1, 10), unreadable_json(2)]));
+    stream.refresh().await.unwrap();
+    assert_eq!(unreadable_count(), 1);
+
+    executor.push(page_of(vec![post_json(3, 10), unreadable_json(4)]));
+    stream.refresh().await.unwrap();
+    assert_eq!(unreadable_count(), 1);
+
+    // This one keeps the stream, so it keeps what's known about its posts too.
+    executor.push(page_of(vec![unreadable_json(5)]));
+    stream.refresh().await.unwrap();
+    assert_eq!(shown(&stream).await, ["3"]);
+    assert_eq!(unreadable_count(), 2);
+
+    executor.push(page_of(vec![post_json(6, 10)]));
+    stream.refresh().await.unwrap();
+    assert_eq!(unreadable_count(), 0);
 }
 
 #[tokio::test]
