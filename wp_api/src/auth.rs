@@ -436,6 +436,7 @@ mod tests {
             WpAppNotifier,
             api_client::{WpApiClient, WpApiClientDelegate},
             api_error::{RequestExecutionError, WpApiError},
+            language::WpLanguagePreference,
             middleware::WpApiMiddlewarePipeline,
             parsed_url::ParsedUrl,
             request::{
@@ -603,7 +604,7 @@ mod tests {
                 request_executor: executor,
                 middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
                 app_notifier: notifier,
-                language_provider: None,
+                language_provider: Arc::new(WpLanguagePreference::new(None)),
             };
             WpApiClient::new(resolver, delegate)
         }

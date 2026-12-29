@@ -14,7 +14,8 @@ struct NonceAuthenticationTests {
         let api = try await client.authenticateTemporarily(
             username: credentials.adminUsername,
             password: credentials.adminAccountPassword,
-            details: details
+            details: details,
+            languageProvider: TestLanguageProvider()
         )
         let loggedIn = try await api.users.retrieveMeWithEditContext().data.username
         #expect(loggedIn == credentials.adminUsername)
@@ -30,7 +31,8 @@ struct NonceAuthenticationTests {
         let api = try await client.authenticateTemporarily(
             username: credentials.adminUsername,
             password: credentials.adminAccountPassword,
-            details: details
+            details: details,
+            languageProvider: TestLanguageProvider()
         )
         let loggedIn = try await api.users.retrieveMeWithEditContext().data.username
         #expect(loggedIn == credentials.adminUsername)
@@ -40,7 +42,8 @@ struct NonceAuthenticationTests {
             _ = try await client.authenticateTemporarily(
                 username: credentials.authorUsername,
                 password: credentials.authorPassword,
-                details: details
+                details: details,
+                languageProvider: TestLanguageProvider()
             )
         }
     }
@@ -54,7 +57,8 @@ struct NonceAuthenticationTests {
             urlSession: .init(configuration: .ephemeral),
             details: details,
             username: credentials.adminUsername,
-            password: credentials.adminAccountPassword
+            password: credentials.adminAccountPassword,
+            languageProvider: TestLanguageProvider()
         )
 
         let loggedIn = try await api.users.retrieveMeWithEditContext().data.username
@@ -69,7 +73,8 @@ struct NonceAuthenticationTests {
             siteUrl: credentials.siteURL,
             apiRootUrl: credentials.apiRootURL,
             username: credentials.adminUsername,
-            password: credentials.adminAccountPassword
+            password: credentials.adminAccountPassword,
+            languageProvider: TestLanguageProvider()
         )
 
         let loggedIn = try await api.users.retrieveMeWithEditContext().data.username

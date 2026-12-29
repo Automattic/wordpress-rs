@@ -1545,7 +1545,7 @@ mod tests {
                 request_executor: mock_executor,
                 middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
                 app_notifier: Arc::new(EmptyAppNotifier),
-                language_provider: None,
+                language_provider: Arc::new(WpLanguagePreference::new(None)),
             },
         ));
 

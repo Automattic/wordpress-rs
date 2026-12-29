@@ -45,6 +45,7 @@ struct UsersTests {
                 apiRoot: ParsedUrl.parse(input: "https://wordpress.org/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: stubs,
             middlewarePipeline: .default,
             appNotifier: nil

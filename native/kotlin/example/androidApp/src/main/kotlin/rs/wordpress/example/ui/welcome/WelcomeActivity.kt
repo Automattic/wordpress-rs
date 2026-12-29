@@ -19,6 +19,7 @@ import rs.wordpress.api.kotlin.WpRequestResult
 import rs.wordpress.api.kotlin.toURL
 import rs.wordpress.example.WpComCredentials
 import rs.wordpress.example.shared.App
+import rs.wordpress.example.shared.di.DeviceLanguageProvider
 import uniffi.wp_api.AutoDiscoveryAttemptSuccess
 import uniffi.wp_api.DiscoveredAuthenticationMechanism
 import uniffi.wp_api.OAuth2Configuration
@@ -248,6 +249,7 @@ class WelcomeActivity : ComponentActivity() {
 
                     val wpComClient = WpComApiClient(
                         authProvider = WpAuthenticationProvider.none(),
+                        languageProvider = DeviceLanguageProvider,
                         interceptors = emptyList(),
                         networkAvailabilityProvider = networkAvailabilityProvider
                     )
@@ -290,6 +292,7 @@ class WelcomeActivity : ComponentActivity() {
 
                     val wpComClient = WpComApiClient(
                         authProvider = WpAuthenticationProvider.none(),
+                        languageProvider = DeviceLanguageProvider,
                         interceptors = emptyList(),
                         networkAvailabilityProvider = networkAvailabilityProvider
                     )

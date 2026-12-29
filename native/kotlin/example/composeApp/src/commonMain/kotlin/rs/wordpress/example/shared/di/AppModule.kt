@@ -10,6 +10,7 @@ import rs.wordpress.cache.kotlin.WordPressApiCache
 import rs.wordpress.example.shared.ui.welcome.WelcomeViewModel
 import rs.wordpress.api.kotlin.WpComApiClient
 import rs.wordpress.api.kotlin.WpRequestResult
+import rs.wordpress.api.kotlin.fromLocale
 import uniffi.wp_api.WpApiClientDelegate
 import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAuthentication
@@ -22,10 +23,20 @@ import uniffi.wp_api.ParsedUrl
 import uniffi.wp_api.ReaderSavedSource
 import uniffi.wp_api.WpComBaseUrl
 import uniffi.wp_api.WpComDotOrgApiUrlResolver
+import uniffi.wp_api.WpComLanguage
+import uniffi.wp_api.WpLanguagePreference
+import uniffi.wp_api.WpLanguageProvider
 import uniffi.wp_mobile.SiteInfo
 import uniffi.wp_mobile.WpService
 import java.io.File
 import java.net.URI
+import java.util.Locale
+
+/** The default locale's language, if WordPress.com has it. */
+object DeviceLanguageProvider : WpLanguageProvider {
+    override fun languagePreference() =
+        WpLanguagePreference(language = WpComLanguage.fromLocale(Locale.getDefault()))
+}
 
 val cacheModule = module {
     single {
@@ -63,7 +74,8 @@ fun createWpService(
             WpAuthenticationProvider.staticWithAuth(auth),
             requestExecutor = WpRequestExecutor(emptyList(), networkAvailabilityProvider),
             middlewarePipeline = WpApiMiddlewarePipeline(listOf(DebugMiddleware())),
-            appNotifier = EmptyAppNotifier()
+            appNotifier = EmptyAppNotifier(),
+            languageProvider = DeviceLanguageProvider
         ),
         cache = cache.cache
     )
@@ -85,7 +97,8 @@ fun createWpService(
             ),
             requestExecutor = WpRequestExecutor(emptyList(), networkAvailabilityProvider),
             middlewarePipeline = WpApiMiddlewarePipeline(listOf(DebugMiddleware())),
-            appNotifier = EmptyAppNotifier()
+            appNotifier = EmptyAppNotifier(),
+            languageProvider = DeviceLanguageProvider
         ),
         cache = cache.cache
     )
@@ -103,6 +116,7 @@ fun createWpApiClient(
     return WpApiClient(
         wpOrgSiteApiRootUrl = URI(account.siteApiRoot).toURL(),
         authProvider = WpAuthenticationProvider.staticWithAuth(auth),
+        languageProvider = DeviceLanguageProvider,
         interceptors = emptyList(),
         networkAvailabilityProvider = networkAvailabilityProvider
     )
@@ -120,6 +134,7 @@ fun createWpApiClient(
         authProvider = WpAuthenticationProvider.staticWithAuth(
             WpAuthentication.Bearer(token = account.token)
         ),
+        languageProvider = DeviceLanguageProvider,
         requestExecutor = WpRequestExecutor(emptyList(), networkAvailabilityProvider)
     )
 }
@@ -132,6 +147,7 @@ fun createWpComApiClient(
         authProvider = WpAuthenticationProvider.staticWithAuth(
             WpAuthentication.Bearer(token = account.token)
         ),
+        languageProvider = DeviceLanguageProvider,
         interceptors = emptyList(),
         networkAvailabilityProvider = networkAvailabilityProvider
     )
@@ -184,7 +200,8 @@ suspend fun createReaderSavedService(
             ),
             requestExecutor = WpRequestExecutor(emptyList(), networkAvailabilityProvider),
             middlewarePipeline = WpApiMiddlewarePipeline(listOf(DebugMiddleware())),
-            appNotifier = EmptyAppNotifier()
+            appNotifier = EmptyAppNotifier(),
+            languageProvider = DeviceLanguageProvider
         ),
         source = ReaderSavedSource.ANDROID,
         cache = readerSavedCache.cache,

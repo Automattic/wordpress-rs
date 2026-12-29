@@ -89,7 +89,8 @@ class DebugMiddlewareIntegrationTest {
                     networkAvailabilityProvider = NetworkAvailabilityProvider { true }
                 ),
                 middlewarePipeline = WpApiMiddlewarePipeline(listOf(DebugMiddleware())),
-                appNotifier = EmptyAppNotifier()
+                appNotifier = EmptyAppNotifier(),
+                languageProvider = TestLanguageProvider
             )
         )
 

@@ -7,6 +7,8 @@ import uniffi.wp_api.WpApiClientDelegate
 import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAuthenticationProvider
 import uniffi.wp_api.WpErrorCode
+import uniffi.wp_api.WpLanguagePreference
+import uniffi.wp_api.WpLanguageProvider
 import uniffi.wp_api.ParsedUrl
 import uniffi.wp_mobile.MockPostService
 import uniffi.wp_mobile.SiteInfo
@@ -24,12 +26,23 @@ const val NUMBER_OF_PLUGINS = 6
 const val HELLO_DOLLY_PLUGIN_SLUG = "hello-dolly/hello"
 const val WP_ORG_PLUGIN_SLUG_CLASSIC_WIDGETS = "classic-widgets"
 
+/** Has no language of its own, so requests ask for the user's where they can. */
+object TestLanguageProvider : WpLanguageProvider {
+    override fun languagePreference() = WpLanguagePreference(language = null)
+}
+
 fun defaultApiClient(): WpApiClient {
     val testCredentials = TestCredentials.INSTANCE
     val authProvider = WpAuthenticationProvider.staticWithUsernameAndPassword(
         username = testCredentials.adminUsername, password = testCredentials.adminPassword
     )
-    return WpApiClient(testCredentials.apiRootUrl, authProvider, emptyList(), NetworkAvailabilityProvider { true })
+    return WpApiClient(
+        testCredentials.apiRootUrl,
+        authProvider,
+        TestLanguageProvider,
+        emptyList(),
+        NetworkAvailabilityProvider { true }
+    )
 }
 
 data class TestServiceContext(
@@ -67,7 +80,8 @@ fun createTestServiceContext(): TestServiceContext {
             authProvider,
             requestExecutor = WpRequestExecutor(emptyList(), NetworkAvailabilityProvider { true }),
             middlewarePipeline = WpApiMiddlewarePipeline(emptyList()),
-            appNotifier = EmptyAppNotifier()
+            appNotifier = EmptyAppNotifier(),
+            languageProvider = TestLanguageProvider
         ),
         cache = wordPressApiCache.cache
     )

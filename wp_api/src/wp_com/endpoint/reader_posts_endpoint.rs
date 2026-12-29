@@ -76,6 +76,11 @@ impl DerivedRequest for ReaderPostsRequest {
             _ => WpComNamespace::RestV1_2,
         }
     }
+
+    fn reads_user_language(&self) -> bool {
+        // These pick posts by the language in `_locale`, and take `user` for a language's code.
+        !matches!(self, Self::TagsPosts | Self::Discover | Self::FirstPosts)
+    }
 }
 
 #[cfg(test)]

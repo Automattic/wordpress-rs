@@ -153,7 +153,7 @@ fn bearer_delegate(
         request_executor,
         middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
         app_notifier,
-        language_provider: None,
+        language_provider: Arc::new(WpLanguagePreference::server_default()),
     }
 }
 
@@ -171,7 +171,7 @@ fn api_client(
             request_executor,
             middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
             app_notifier,
-            language_provider: None,
+            language_provider: Arc::new(WpLanguagePreference::server_default()),
         },
     )
 }

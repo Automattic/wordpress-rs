@@ -7,7 +7,7 @@ import WordPressApiCache
 /// `WordPressApiCache` only. None of these calls touch the network.
 struct ReaderSavedServiceTests {
 
-    private let client = WPComApiClient(authentication: .none)
+    private let client = WPComApiClient(authentication: .none, languageProvider: TestLanguageProvider())
 
     private func identity(_ postID: UInt64) -> ReaderPostSaveIdentity {
         ReaderPostSaveIdentity(
@@ -67,7 +67,8 @@ struct ReaderSavedServiceTests {
         configuration.protocolClasses = [OfflineURLProtocol.self]
         let offline = WPComApiClient(
             urlSession: URLSession(configuration: configuration),
-            authentication: .none
+            authentication: .none,
+            languageProvider: TestLanguageProvider()
         )
         let service = try offline.makeReaderSavedService(source: .ios, cache: cache, userID: 1)
 

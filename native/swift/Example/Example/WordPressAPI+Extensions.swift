@@ -23,12 +23,24 @@ extension WordPressAPI {
                 apiRoot: apiRootUrl
             ),
             authentication: loginCredentials,
+            languageProvider: DeviceLanguageProvider(),
             middlewarePipeline: MiddlewarePipeline(middlewares: [
                 DebugMiddleware()
             ])
         )
     }
 
+}
+
+/// The device's first preferred language, if WordPress.com has it.
+///
+/// `Locale.current` has the language the app is shown in, which is always English here because this app
+/// has no other localization.
+final class DeviceLanguageProvider: WpLanguageProvider {
+    func languagePreference() -> WpLanguagePreference {
+        let locale = Locale.preferredLanguages.first.map(Locale.init(identifier:))
+        return WpLanguagePreference(language: locale.flatMap(WPComLanguage.init(locale:)))
+    }
 }
 
 extension WPComApiClient {
@@ -39,6 +51,7 @@ extension WPComApiClient {
 
         return WPComApiClient(
             authentication: loginCredentials,
+            languageProvider: DeviceLanguageProvider(),
             middlewarePipeline: MiddlewarePipeline(middlewares: [
                 DebugMiddleware()
             ])

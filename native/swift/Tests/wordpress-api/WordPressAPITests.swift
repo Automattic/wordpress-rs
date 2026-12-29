@@ -48,6 +48,7 @@ struct WordPressAPITests {
                 apiRoot: ParsedUrl.parse(input: "https://wordpress.org/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: stubs,
             middlewarePipeline: .default,
             appNotifier: nil
@@ -66,6 +67,7 @@ struct WordPressAPITests {
                 apiRoot: ParsedUrl.parse(input: "https://wordpress.org/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: stubs,
             middlewarePipeline: .init(middlewares: [counter]),
             appNotifier: nil
@@ -82,6 +84,7 @@ struct WordPressAPITests {
                 apiRoot: ParsedUrl.parse(input: "https://vanilla.wpmt.co/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: WpRequestExecutor(urlSession: .shared),
             middlewarePipeline: .default,
             appNotifier: nil
@@ -107,6 +110,7 @@ struct WordPressAPITests {
                 apiRoot: ParsedUrl.parse(input: "http://127.0.0.1:1/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: WpRequestExecutor(urlSession: .init(configuration: .ephemeral)),
             middlewarePipeline: .default,
             appNotifier: nil

@@ -307,6 +307,8 @@ public typealias WpComSiteIdentifier = WordPressAPIInternal.WpComSiteIdentifier
 
 // MARK: Languages
 public typealias WPComLanguage = WordPressAPIInternal.WpComLanguage
+public typealias WpLanguagePreference = WordPressAPIInternal.WpLanguagePreference
+public typealias WpLanguageProvider = WordPressAPIInternal.WpLanguageProvider
 
 // MARK: Reader Likes
 public typealias ReaderCommentLikeResponse = WordPressAPIInternal.ReaderCommentLikeResponse

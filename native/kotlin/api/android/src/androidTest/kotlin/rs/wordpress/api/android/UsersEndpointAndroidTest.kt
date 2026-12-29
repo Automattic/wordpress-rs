@@ -7,6 +7,8 @@ import rs.wordpress.api.kotlin.WpApiClient
 import rs.wordpress.api.kotlin.WpRequestResult
 import uniffi.wp_api.UserListParams
 import uniffi.wp_api.WpAuthenticationProvider
+import uniffi.wp_api.WpLanguagePreference
+import uniffi.wp_api.WpLanguageProvider
 import java.net.URL
 
 class UsersEndpointAndroidTest {
@@ -15,6 +17,9 @@ class UsersEndpointAndroidTest {
     private val client = WpApiClient(
         wpOrgSiteApiRootUrl = URL(siteUrl),
         authProvider = WpAuthenticationProvider.none(),
+        languageProvider = object : WpLanguageProvider {
+            override fun languagePreference() = WpLanguagePreference(language = null)
+        },
         interceptors = emptyList(),
         networkAvailabilityProvider = NetworkAvailabilityProvider { true }
     )

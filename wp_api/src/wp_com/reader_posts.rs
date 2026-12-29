@@ -1003,7 +1003,7 @@ pub struct ReaderTagPostsParams {
     /// Measured on 2026-11-20.
     ///
     /// `_locale` is a global parameter of the WordPress REST API, read whether or not a route lists
-    /// it. It's sent after the one a [`crate::wp_com::language::WpComLanguageProvider`] adds, and
+    /// it. It's sent after the one a [`crate::language::WpLanguageProvider`] adds, and
     /// the API reads the last one.
     ///
     /// `lang` and `locale` change nothing.
@@ -1093,7 +1093,7 @@ pub struct ReaderTagsPostsParams {
     /// Measured on 2026-11-20.
     ///
     /// `_locale` is a global parameter of the WordPress REST API, read whether or not a route lists
-    /// it. It's sent after the one a [`crate::wp_com::language::WpComLanguageProvider`] adds, and
+    /// it. It's sent after the one a [`crate::language::WpLanguageProvider`] adds, and
     /// the API reads the last one.
     ///
     /// `locale` changes nothing.
@@ -1396,7 +1396,7 @@ pub struct ReaderDiscoverParams {
     /// Measured on 2026-11-20.
     ///
     /// `_locale` is a global parameter of the WordPress REST API, read whether or not a route lists
-    /// it. It's sent after the one a [`crate::wp_com::language::WpComLanguageProvider`] adds, and
+    /// it. It's sent after the one a [`crate::language::WpLanguageProvider`] adds, and
     /// the API reads the last one.
     ///
     /// `lang` and `locale` change nothing.
@@ -1477,7 +1477,7 @@ pub struct ReaderFirstPostsParams {
     /// Measured on 2026-11-20.
     ///
     /// `_locale` is a global parameter of the WordPress REST API, read whether or not a route lists
-    /// it. It's sent after the one a [`crate::wp_com::language::WpComLanguageProvider`] adds, and
+    /// it. It's sent after the one a [`crate::language::WpLanguageProvider`] adds, and
     /// the API reads the last one.
     ///
     /// `lang` and `locale` change nothing.

@@ -150,6 +150,7 @@ final class LoginManager: ObservableObject {
 
         let client = WPComApiClient(
             authentication: .none,
+            languageProvider: DeviceLanguageProvider(),
             middlewarePipeline: MiddlewarePipeline(middlewares: [DebugMiddleware()])
         )
 

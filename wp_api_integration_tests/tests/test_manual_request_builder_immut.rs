@@ -22,6 +22,7 @@ async fn list_users_with_edit_context(#[case] params: UserListParams) {
             TestCredentials::instance().admin_username.to_string(),
             TestCredentials::instance().admin_password.to_string(),
         )),
+        Arc::new(WpLanguagePreference::new(None)),
     );
     let wp_request = request_builder.users().list_with_edit_context(&params);
     let response = request_executor.async_request(wp_request.into()).await;

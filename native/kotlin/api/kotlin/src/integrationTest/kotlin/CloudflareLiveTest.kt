@@ -34,6 +34,7 @@ class CloudflareLiveTest {
     private fun apiClient(host: String, apiRoot: String = "/wp-json") = WpApiClient(
         wpOrgSiteApiRootUrl = URI("https://$host.$zone$apiRoot").toURL(),
         authProvider = WpAuthenticationProvider.none(),
+        languageProvider = TestLanguageProvider,
         requestExecutor = WpRequestExecutor(networkAvailabilityProvider = { true })
     )
 

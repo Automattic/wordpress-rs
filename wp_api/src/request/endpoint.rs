@@ -1,4 +1,4 @@
-use crate::parsed_url::ParsedUrl;
+use crate::{language::LanguageParam, parsed_url::ParsedUrl};
 use std::sync::Arc;
 use strum_macros::EnumIter;
 use url::Url;
@@ -130,19 +130,20 @@ pub trait DerivedRequest {
     }
 
     fn namespace(&self) -> impl AsNamespace;
+
+    /// Whether the endpoint understands `_locale=user`, where its namespace does.
+    ///
+    /// Override it for an endpoint that reads `_locale` itself and takes `user` for a language's code.
+    fn reads_user_language(&self) -> bool {
+        true
+    }
 }
 
 pub trait AsNamespace: Send + Sync {
     fn namespace_value(&self) -> &'static str;
 
-    /// The query parameter name this namespace reads to localize a response, or
-    /// `None` for namespaces that don't accept one.
-    ///
-    /// Namespaces that return a name have the parameter appended to every request
-    /// built for them, using the value from the client's language provider.
-    fn locale_param_name(&self) -> Option<&'static str> {
-        None
-    }
+    /// How the namespace reads a language on the server that `api_url_resolver` is for.
+    fn language_param(&self, api_url_resolver: &dyn ApiUrlResolver) -> LanguageParam;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter)]
@@ -164,6 +165,10 @@ impl AsNamespace for WpNamespace {
             Self::WpV2 => "/wp/v2",
         }
     }
+
+    fn language_param(&self, api_url_resolver: &dyn ApiUrlResolver) -> LanguageParam {
+        LanguageParam::for_site_rest_api(api_url_resolver)
+    }
 }
 
 #[uniffi::export(with_foreign)]
@@ -174,6 +179,13 @@ pub trait ApiUrlResolver: Send + Sync {
     /// `WpApiDetails.routes`. Implementations must produce the same path
     /// structure that `resolve` would produce after the base URL.
     fn route_path(&self, namespace: String, endpoint_path: String) -> String;
+
+    /// Whether the server reads a language's code, such as `pt-br`, in the `_locale` parameter of
+    /// WordPress's own endpoints, such as `/wp/v2`.
+    ///
+    /// WordPress.com does. WordPress itself reads only `user` there, so this is `false` for a site that's
+    /// hosted anywhere else, unless its host is known to add it.
+    fn reads_language_codes(&self) -> bool;
 }
 
 #[derive(Debug, uniffi::Object)]
@@ -209,6 +221,10 @@ impl ApiUrlResolver for WpOrgSiteApiUrlResolver {
             namespace.trim_end_matches('/'),
             endpoint_path.trim_start_matches('/')
         )
+    }
+
+    fn reads_language_codes(&self) -> bool {
+        false
     }
 }
 

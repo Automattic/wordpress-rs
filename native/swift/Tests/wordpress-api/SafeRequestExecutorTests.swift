@@ -117,6 +117,7 @@ struct SafeRequestExecutorTests {
                 apiRoot: ParsedUrl.parse(input: "https://example.com/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: WpRequestExecutor(urlSession: session),
             middlewarePipeline: .default,
             appNotifier: nil
@@ -165,6 +166,7 @@ struct SafeRequestExecutorTests {
                 apiRoot: ParsedUrl.parse(input: "https://example.com/wp-json")
             ),
             authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider(),
             executor: WpRequestExecutor(urlSession: session),
             middlewarePipeline: .default,
             appNotifier: nil

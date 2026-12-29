@@ -15,6 +15,11 @@ impl DerivedRequest for LanguagesRequest {
     fn namespace(&self) -> impl AsNamespace {
         WpComNamespace::V2
     }
+
+    fn reads_user_language(&self) -> bool {
+        // It names the languages in the one in `_locale`, and takes `user` for a language's code.
+        false
+    }
 }
 
 #[cfg(test)]
