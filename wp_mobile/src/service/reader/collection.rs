@@ -104,9 +104,9 @@ pub struct ReaderStreamPageResult {
     /// How many posts came that couldn't be read. One whose IDs couldn't be read either can be counted
     /// more than once.
     pub unreadable_post_count: u64,
-    /// Whether [`ReaderStreamCollection::load_more`] may find posts past the stream's last one. It's
-    /// also `false` when a call gave up because too many in a row couldn't be read or shown, since asking
-    /// again would bring the same ones.
+    /// Whether [`ReaderStreamCollection::load_more`] may find posts past the stream's last one. In a
+    /// stream ordered by date, it's also `false` when a call gave up because too many in a row couldn't
+    /// be read or shown, since asking again would bring the same ones.
     pub has_more: bool,
 }
 

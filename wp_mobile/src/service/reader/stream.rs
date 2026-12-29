@@ -67,7 +67,7 @@ pub enum ReaderStream {
         query: String,
         sort: ReaderSearchSort,
     },
-    /// The posts of a Reader list, which is a set of sites and feeds that a user put together.
+    /// The posts of a Reader list, such as a list of sites that a user put together.
     ReaderList {
         owner: ReaderListOwner,
         slug: ReaderListSlug,
@@ -94,8 +94,8 @@ fn tags_key(slugs: &[ReaderTagSlug]) -> String {
     slugs.join(",")
 }
 
-/// The language as the requests that pick posts by language take it: WordPress.com's code up to its
-/// first `-` or `_`, such as `pt` for Brazilian Portuguese. They find no posts for some whole codes.
+/// The part of a language that the requests for its posts read: WordPress.com's code up to its first `-`
+/// or `_`, such as `pt` for Brazilian Portuguese. So a language's regional forms share their posts.
 pub(super) fn posts_language(language: WPComLanguage) -> &'static str {
     let slug = language.slug_str();
     slug.split(['-', '_']).next().unwrap_or(slug)
