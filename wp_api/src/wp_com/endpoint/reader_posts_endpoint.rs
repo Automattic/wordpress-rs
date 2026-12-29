@@ -1,5 +1,6 @@
 use crate::{
-    request::endpoint::{AsNamespace, DerivedRequest},
+    language::LanguageParam,
+    request::endpoint::{ApiUrlResolver, AsNamespace, DerivedRequest},
     wp_com::{
         WpComNamespace, WpComSiteId,
         reader_posts::{
@@ -77,25 +78,27 @@ impl DerivedRequest for ReaderPostsRequest {
         }
     }
 
-    fn reads_user_language(&self) -> bool {
-        // These pick posts by the language in `_locale`, and take `user` for a language's code.
-        !matches!(self, Self::TagsPosts | Self::Discover | Self::FirstPosts)
+    fn language_param(&self, api_url_resolver: &dyn ApiUrlResolver) -> LanguageParam {
+        match self {
+            // These pick posts by the language in `_locale`, and take `user` for a language's code.
+            Self::TagPosts | Self::TagsPosts | Self::Discover | Self::FirstPosts => {
+                LanguageParam::Code("_locale")
+            }
+            _ => self.namespace().language_param(api_url_resolver),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        request::endpoint::ApiUrlResolver,
-        wp_com::{
-            endpoint::tests::{
-                fixture_wp_com_api_url_resolver, validate_wp_com_rest_v1_2_endpoint,
-                validate_wp_com_rest_v1_3_endpoint, validate_wp_com_v2_endpoint,
-            },
-            reader_posts::{
-                ReaderDiscoverSort, ReaderSearchSort, ReaderStreamOrder, ReaderTagPostsSort,
-            },
+    use crate::wp_com::{
+        endpoint::tests::{
+            fixture_wp_com_api_url_resolver, validate_wp_com_rest_v1_2_endpoint,
+            validate_wp_com_rest_v1_3_endpoint, validate_wp_com_v2_endpoint,
+        },
+        reader_posts::{
+            ReaderDiscoverSort, ReaderSearchSort, ReaderStreamOrder, ReaderTagPostsSort,
         },
     };
     use rstest::*;

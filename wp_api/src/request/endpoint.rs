@@ -131,11 +131,9 @@ pub trait DerivedRequest {
 
     fn namespace(&self) -> impl AsNamespace;
 
-    /// Whether the endpoint understands `_locale=user`, where its namespace does.
-    ///
-    /// Override it for an endpoint that reads `_locale` itself and takes `user` for a language's code.
-    fn reads_user_language(&self) -> bool {
-        true
+    /// How the endpoint reads a language. It's what its namespace reads, unless the endpoint differs.
+    fn language_param(&self, api_url_resolver: &dyn ApiUrlResolver) -> LanguageParam {
+        self.namespace().language_param(api_url_resolver)
     }
 }
 

@@ -10,7 +10,7 @@
 //! 3. Otherwise nothing, and the server chooses.
 
 use crate::{
-    request::endpoint::{ApiUrlResolver, AsNamespace, DerivedRequest},
+    request::endpoint::{ApiUrlResolver, DerivedRequest},
     wp_com::language::WPComLanguage,
 };
 use std::fmt::Debug;
@@ -30,8 +30,12 @@ pub struct WpLanguagePreference {
     /// Whether to ask for the language in the user's profile when `language` can't be sent, because it's
     /// `None` or because the endpoint doesn't read it.
     ///
-    /// WordPress reads this, so it's what other sites than WordPress.com's are sent. On WordPress.com,
-    /// `/wp/v2` and most of `/wpcom/v2` read it, and `/rest/v1.1`, `/rest/v1.2` and `/rest/v1.3` don't.
+    /// WordPress reads this, so it's what other sites than WordPress.com's are sent. For a request signed
+    /// in with an application password it doesn't change WordPress's own text, such as its error messages:
+    /// WordPress loads its translations before it accepts the password, so they're in the site's language.
+    ///
+    /// On WordPress.com, `/wp/v2` and most of `/wpcom/v2` read it, and `/rest/v1.1`, `/rest/v1.2` and
+    /// `/rest/v1.3` don't.
     #[uniffi(default = true)]
     pub falls_back_to_user_language: bool,
 }
@@ -94,14 +98,6 @@ impl LanguageParam {
         }
     }
 
-    fn without_user(self) -> Self {
-        match self {
-            Self::CodeOrUser => Self::Code("_locale"),
-            Self::User => Self::None,
-            Self::None | Self::Code(_) => self,
-        }
-    }
-
     fn query_pair(self, preference: WpLanguagePreference) -> Option<(&'static str, &'static str)> {
         let code = preference.language.map(|language| language.slug_str());
         let user = preference
@@ -123,12 +119,7 @@ pub fn append_language_query_pair(
     api_url_resolver: &dyn ApiUrlResolver,
     language_provider: Option<&dyn WpLanguageProvider>,
 ) {
-    let param = request.namespace().language_param(api_url_resolver);
-    let param = if request.reads_user_language() {
-        param
-    } else {
-        param.without_user()
-    };
+    let param = request.language_param(api_url_resolver);
     if param == LanguageParam::None {
         return;
     }
@@ -146,7 +137,8 @@ mod tests {
         jetpack::endpoint::connection_endpoint::ConnectionRequestEndpoint,
         parsed_url::ParsedUrl,
         request::endpoint::{
-            ApiEndpointUrl, WpOrgSiteApiUrlResolver, plugins_endpoint::PluginsRequestEndpoint,
+            ApiEndpointUrl, WpOrgSiteApiUrlResolver, abilities_endpoint::AbilitiesRequestEndpoint,
+            plugins_endpoint::PluginsRequestEndpoint,
         },
         wp_com::{
             WpComBaseUrl, WpComSiteId,
@@ -157,6 +149,7 @@ mod tests {
                 reader_posts_endpoint::ReaderPostsRequestEndpoint,
                 segments_endpoint::SegmentsRequestEndpoint,
             },
+            reader_posts::ReaderTagSlug,
         },
     };
     use rstest::rstest;
@@ -221,6 +214,17 @@ mod tests {
         assert_eq!(query(endpoint.create()).as_deref(), Some(expected));
     }
 
+    /// WordPress.com would answer with the language that was asked for, in place of the site's.
+    #[rstest]
+    #[case::self_hosted(self_hosted())]
+    #[case::on_wp_com(on_wp_com())]
+    fn site_info_is_asked_for_without_a_language(#[case] resolver: Arc<dyn ApiUrlResolver>) {
+        let endpoint =
+            AbilitiesRequestEndpoint::with_language_provider(resolver, provider(SPANISH));
+        let url = endpoint.run_get_site_info(&Default::default());
+        assert!(!url.as_str().contains("_locale"), "{}", url.as_str());
+    }
+
     #[test]
     fn jetpack_on_the_site_reads_the_users_language() {
         let endpoint =
@@ -266,6 +270,10 @@ mod tests {
             LanguagesRequestEndpoint::with_language_provider(resolver(), provider(language));
         assert_eq!(query(languages.get()).as_deref(), expected);
         for url in [
+            posts.tag_posts(
+                &ReaderTagSlug("photography".to_string()),
+                &Default::default(),
+            ),
             posts.tags_posts(&Default::default()),
             posts.discover(&Default::default()),
             posts.first_posts(&Default::default()),

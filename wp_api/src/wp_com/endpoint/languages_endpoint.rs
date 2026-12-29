@@ -1,6 +1,7 @@
 use crate::wp_com::language::WpComRemoteLanguageMap;
 use crate::{
-    request::endpoint::{AsNamespace, DerivedRequest},
+    language::LanguageParam,
+    request::endpoint::{ApiUrlResolver, AsNamespace, DerivedRequest},
     wp_com::WpComNamespace,
 };
 use wp_derive_request_builder::WpDerivedRequest;
@@ -16,23 +17,20 @@ impl DerivedRequest for LanguagesRequest {
         WpComNamespace::V2
     }
 
-    fn reads_user_language(&self) -> bool {
+    fn language_param(&self, _: &dyn ApiUrlResolver) -> LanguageParam {
         // It names the languages in the one in `_locale`, and takes `user` for a language's code.
-        false
+        LanguageParam::Code("_locale")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        request::endpoint::ApiUrlResolver,
-        wp_com::{
-            endpoint::tests::{
-                fixture_wp_com_api_url_resolver, language_provider, validate_wp_com_v2_endpoint,
-            },
-            language::WPComLanguage,
+    use crate::wp_com::{
+        endpoint::tests::{
+            fixture_wp_com_api_url_resolver, language_provider, validate_wp_com_v2_endpoint,
         },
+        language::WPComLanguage,
     };
     use rstest::*;
     use std::sync::Arc;
