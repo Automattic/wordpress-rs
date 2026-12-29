@@ -53,7 +53,7 @@ const RELATED_POSTS_OF_EACH_KIND: u32 = 2;
 
 /// How many empty pages in a row end a tag's posts. The server looks at 20 posts for a page, and each
 /// page starts 10 after the one before it. So the stream ends when none of 60 posts can be shown. On
-/// 2026-12-29, the tag `dailyprompt` had two empty pages in a row between pages with posts.
+/// 2026-12-29, the tag `dailyprompt` had three empty pages in a row between pages with posts.
 const EMPTY_PAGES_AT_END: u32 = 5;
 
 /// A card in a stream that isn't a post, such as Discover's recommended sites.
