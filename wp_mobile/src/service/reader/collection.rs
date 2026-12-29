@@ -3,8 +3,8 @@
 //! This has what every stream shares, and how a stream ordered by date is fetched and stored. For the
 //! streams kept in the server's order, see [`super::server_order`].
 //!
-//! For a stream ordered by date, the server is asked for posts older than a date. Four things about its answers shape the
-//! fetching in [`ReaderStreamCollection::fetch`]:
+//! For a stream ordered by date, the server is asked for posts older than a date. Four things about its
+//! answers shape the fetching in [`ReaderStreamCollection::fetch`]:
 //!
 //! - **Posts can share a date.** The posts older than the last post's date leave out any others with
 //!   that date. So a later page is asked for from just past the date, and starts with posts the
@@ -59,8 +59,8 @@ const LARGEST_PAGE_SIZE: u32 = 40;
 /// The most requests one call sends. It takes a run of pages with no post to show to reach it.
 pub(super) const MAX_REQUESTS: usize = 8;
 
-/// The most posts a stream ordered by date keeps. A refresh removes the oldest past it, and they can be loaded
-/// again.
+/// The most posts a stream ordered by date keeps. A refresh removes the oldest past it, and they can be
+/// loaded again.
 const MAX_POSTS: u64 = 500;
 
 /// The tables a stream is read from. The saved posts are among them because each item says whether
@@ -341,9 +341,10 @@ impl ReaderStreamCollection {
     /// - **In a stream ordered by date**, the newest posts are merged into what the cache has. The older
     ///   posts the cache had stay. If the new ones don't reach them, the first of them gets
     ///   [`ReaderStreamItem::gap_before`]. Past 500 posts, the oldest are removed.
-    /// - **In a stream kept in the server's order**, the first page replaces what the cache has.
+    /// - **In a stream kept in the server's order**, the first page replaces what the cache has. If
+    ///   posts came and none of them could be read, the cache keeps what it had.
     ///
-    /// If the server sends no posts at all, the stream is emptied.
+    /// If the server has no posts for the stream, all of the stream's posts are removed.
     ///
     /// A call made while another refresh is running waits for it. If that one works, this returns what
     /// it did, without fetching again.

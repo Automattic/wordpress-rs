@@ -27,6 +27,10 @@ pub(super) const POST_META: &str = "site,feed";
 ///   newest posts into the ones the cache has.
 /// - **In the server's order**: from [`Self::Tag`] to [`Self::Related`]. A refresh replaces the stream
 ///   with its first page.
+///
+/// Some streams have posts in one language, which is called the service's language below. It's the one
+/// that [`ReaderService::new`](super::ReaderService::new) was given, or
+/// [`ReaderService::set_language`](super::ReaderService::set_language) after that.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ReaderStream {
     /// Posts from the sites and feeds the user follows. Needs an account.
@@ -58,9 +62,10 @@ pub enum ReaderStream {
     Site { site_id: WpComSiteId },
     /// A feed's posts, such as an RSS feed's.
     Feed { feed_id: ReaderFeedId },
-    /// A tag's posts in the service's language, newest first.
+    /// A tag's posts in the service's language, newest first. The server orders them by when it found
+    /// them, which can be some time after they were published. So their dates can be out of order.
     Tag { slug: ReaderTagSlug },
-    /// The posts of several tags in the service's language, newest first.
+    /// The posts of several tags in the service's language, in the same order as [`Self::Tag`].
     Tags { slugs: Vec<ReaderTagSlug> },
     /// The posts in the service's language that match a search.
     Search {

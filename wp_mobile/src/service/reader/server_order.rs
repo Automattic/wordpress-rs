@@ -478,7 +478,8 @@ impl ReaderStreamCollection {
     }
 }
 
-/// A card as the cache stores it.
+/// A card as the cache stores it. [`ReaderCardSite`] can't be stored as it is: it's read from the
+/// server's field names, and written with its own.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredCard {
