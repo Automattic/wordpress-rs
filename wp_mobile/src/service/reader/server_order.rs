@@ -12,9 +12,14 @@
 //!
 //! **A tag's posts are asked for by page number.** The server's own handle for them skips posts: it asks
 //! for the posts that the server found before the publish date of the page's last post, though the
-//! server finds a post some time after it's published. It also takes an empty page as the end. So the
-//! handle here is a [`TagPage`]. The server stops at some page even when a tag has older posts: on
-//! 2026-12-29, page 999 of the tag `news` had posts, and page 1000 was empty.
+//! server finds a post some time after it's published. So the handle here is a [`TagPage`]. The server
+//! stops at some page even when a tag has older posts: on 2026-12-29, page 999 of the tag `news` had
+//! posts, and page 1000 was empty.
+//!
+//! **An empty page of a tag is taken as the end, and it may not be.** The server looks at 20 posts for a
+//! page, and leaves out the ones it can't show. When it leaves out all of them, the page is the same as
+//! one past the tag's last post. On 2026-12-29, the tag `dailyprompt` had such pages, with older posts
+//! after them.
 
 use super::collection::{
     MAX_REQUESTS, ReaderStreamCollection, ReaderStreamPageResult, StoredUnreadable, nothing_loaded,
@@ -50,11 +55,6 @@ const SEARCH_PAGE_SIZE: u32 = 20;
 
 /// How many related posts are asked for from the post's own site, and how many from other sites.
 const RELATED_POSTS_OF_EACH_KIND: u32 = 2;
-
-/// How many empty pages in a row end a tag's posts. The server looks at 20 posts for a page, and each
-/// page starts 10 after the one before it. So the stream ends when none of 60 posts can be shown. On
-/// 2026-12-29, the tag `dailyprompt` had three empty pages in a row between pages with posts.
-const EMPTY_PAGES_AT_END: u32 = 5;
 
 /// A card in a stream that isn't a post, such as Discover's recommended sites.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -161,8 +161,6 @@ impl Page {
 struct TagPage {
     /// Counts from 1.
     number: u32,
-    /// How many pages in a row had nothing on them just before this one.
-    empty_pages: u32,
     /// Every page past the first is asked for with the same `before`, so that posts published since the
     /// first one don't move the others to later pages.
     before: WpGmtDateTime,
@@ -170,38 +168,33 @@ struct TagPage {
 
 impl TagPage {
     fn from_handle(handle: &str) -> Result<Self, SqliteDbError> {
-        let mut parts = handle.splitn(3, ' ');
-        let mut number = || parts.next()?.parse().ok();
-        let numbers = (number(), number());
-        match (numbers, parts.next()) {
-            ((Some(number), Some(empty_pages)), Some(before)) => Ok(Self {
-                number,
-                empty_pages,
-                before: reader_date_from_text(before)?,
-            }),
-            _ => Err(SqliteDbError::SqliteError(format!(
+        let parts = handle.split_once(' ');
+        let Some((Ok(number), before)) = parts.map(|(number, before)| (number.parse(), before))
+        else {
+            return Err(SqliteDbError::SqliteError(format!(
                 "Invalid page of a tag's posts: {handle}"
-            ))),
-        }
+            )));
+        };
+        Ok(Self {
+            number,
+            before: reader_date_from_text(before)?,
+        })
     }
 
     fn handle(&self) -> String {
-        let before = reader_date_text(&self.before);
-        format!("{} {} {before}", self.number, self.empty_pages)
+        format!("{} {}", self.number, reader_date_text(&self.before))
     }
 
-    /// The page after `this`, or after the first page for `None`. `None` at the end.
+    /// The page after `this`, or after the first page for `None`. `None` when `response` is
+    /// empty: see the module's documentation.
     fn after(
         this: Option<Self>,
         response: &ReaderTagPostsResponse,
         now: WpGmtDateTime,
     ) -> Option<Self> {
-        let is_empty = response.posts.is_empty() && response.unreadable_posts.is_empty();
-        let empty_pages = if is_empty {
-            this.map_or(0, |page| page.empty_pages) + 1
-        } else {
-            0
-        };
+        if response.posts.is_empty() && response.unreadable_posts.is_empty() {
+            return None;
+        }
         let before = this.map_or_else(
             || {
                 // The first page is of the newest posts. If the device's clock is behind, the date of
@@ -218,9 +211,8 @@ impl TagPage {
             },
             |page| page.before,
         );
-        (empty_pages < EMPTY_PAGES_AT_END).then(|| Self {
+        Some(Self {
             number: this.map_or(1, |page| page.number) + 1,
-            empty_pages,
             before,
         })
     }

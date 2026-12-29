@@ -217,31 +217,23 @@ async fn a_tags_later_pages_are_asked_for_by_number_with_one_date() {
 }
 
 #[tokio::test]
-async fn a_tags_posts_end_after_five_empty_pages() {
+async fn an_empty_page_ends_a_tags_posts() {
     let (stream, executor) = stream_of(tag());
     executor.push(tag_page(&[5]));
     stream.refresh().await.unwrap();
-
-    // Four empty pages aren't the end.
-    for posts in [&[][..], &[], &[], &[], &[4]] {
-        executor.push(tag_page(posts));
-    }
+    // A page with only a post that can't be read isn't empty.
+    executor.push(page_of(vec![unreadable_json(4)]));
+    executor.push(tag_page(&[3]));
     assert!(stream.load_more().await.unwrap().has_more);
-    assert_eq!(shown(&stream).await, ["5", "4"]);
 
-    for _ in 0..5 {
-        executor.push(tag_page(&[]));
-    }
+    executor.push(tag_page(&[]));
     assert!(!stream.load_more().await.unwrap().has_more);
-    assert_eq!(shown(&stream).await, ["5", "4"]);
-    assert_eq!(
-        sent_values(&executor, "page"),
-        ["-", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]
-    );
+    assert_eq!(shown(&stream).await, ["5", "3"]);
+    assert_eq!(sent_values(&executor, "page"), ["-", "2", "3", "4"]);
 
     // At the end, nothing more is sent.
     stream.load_more().await.unwrap();
-    assert_eq!(executor.sent().len(), 11);
+    assert_eq!(executor.sent().len(), 4);
 }
 
 #[tokio::test]
@@ -570,10 +562,12 @@ async fn no_post_of_a_tag_is_missing_once_everything_is_loaded() {
             let mut now = now.lock().expect("clock lock poisoned");
             let mut posts = server.posts.lock().expect("posts lock poisoned");
             for _ in 0..count {
-                *now += random(20) as i64;
+                // At most 19 hidden in a row, so that no page is empty before the end.
+                let hide = hidden < 19 && (hidden > 0 && random(25) > 0 || random(15) == 0);
+                // A hidden post shares its second with no other. The server would put such posts in
+                // another order, which can make a longer row.
+                *now += random(20) as i64 + i64::from(hide || hidden > 0);
                 last_id += 1;
-                // At most 59 hidden in a row, so that five pages can't all be empty before the end.
-                let hide = hidden < 59 && (hidden > 0 && random(25) > 0 || random(15) == 0);
                 hidden = if hide { hidden + 1 } else { 0 };
                 let delay = if random(8) == 0 { 100_000 } else { random(40) };
                 posts.push(TagPost {

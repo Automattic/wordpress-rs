@@ -64,8 +64,13 @@ pub enum ReaderStream {
     Feed { feed_id: ReaderFeedId },
     /// A tag's posts in the service's language, newest first. The server orders them by when it found
     /// them, which can be some time after they were published. So their dates can be out of order.
+    ///
+    /// The stream can end while the tag has older posts. The server leaves out posts it can't show, and
+    /// can send an empty page that way. Nothing in it says whether older posts follow, so it's taken as
+    /// the end.
     Tag { slug: ReaderTagSlug },
-    /// The posts of several tags in the service's language, in the same order as [`Self::Tag`].
+    /// The posts of several tags in the service's language, in the same order as [`Self::Tag`]. It can
+    /// end early in the same way.
     Tags { slugs: Vec<ReaderTagSlug> },
     /// The posts in the service's language that match a search.
     Search {
