@@ -175,15 +175,20 @@ public final class WPComApiClient: Sendable {
     /// offline and as soon as it opens. Prefer it over `readerPosts` for a stream a user sees.
     ///
     /// `owner` is the account, or `.signedOut` for whoever uses the app without signing in. For
-    /// `.signedOut`, use a client that sends no authentication.
+    /// `.signedOut`, use a client that sends no authentication. `language` is the one the reader wants
+    /// posts in, for the streams that depend on it, such as a tag's posts: pass the app's.
     ///
     /// The cache's migrations must have run. Call `WordPressApiCache.removeReaderData(owner:)` to delete
     /// what it stores, such as on sign-out.
     ///
     /// Create one per owner and share it: two calls for the same stream take turns, and a second
     /// instance would send alongside it.
-    public func makeReaderService(cache: WordPressApiCache, owner: ReaderOwner) throws -> ReaderService {
-        try ReaderService(delegate: delegate, cache: cache.cache, owner: owner)
+    public func makeReaderService(
+        cache: WordPressApiCache,
+        owner: ReaderOwner,
+        language: WPComLanguage
+    ) throws -> ReaderService {
+        try ReaderService(delegate: delegate, cache: cache.cache, owner: owner, language: language)
     }
 
     public var supportBots: SupportBotsRequestExecutor {

@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use wp_api::date::WpGmtDateTime;
 use wp_api::prelude::{WpApiClientDelegate, WpApiError};
 use wp_api::wp_com::client::WpComApiClient;
+use wp_api::wp_com::language::WPComLanguage;
 use wp_api::wp_com::reader_saved::ReaderSavedKey;
 use wp_mobile_cache::db_types::reader::ReaderPostRecord;
 use wp_mobile_cache::repository::reader::{ReaderPostRepository, ReaderStreamRepository};
@@ -17,11 +18,13 @@ use wp_mobile_cache::repository::wordpress_com_accounts::{
 use wp_mobile_cache::{RowId, SqliteDbError, WpApiCache};
 
 mod collection;
+mod server_order;
 mod stream;
 
 pub use collection::{
     ReaderStreamCollection, ReaderStreamInfo, ReaderStreamItem, ReaderStreamPageResult,
 };
+pub use server_order::{ReaderStreamCard, ReaderStreamCardKind};
 pub use stream::ReaderStream;
 
 /// How long a stream that isn't refreshed is kept.
@@ -116,6 +119,7 @@ impl ReaderContext {
 #[derive(uniffi::Object)]
 pub struct ReaderService {
     context: Arc<ReaderContext>,
+    language: Mutex<WPComLanguage>,
     /// The turns of each stream, by the stream's key in the cache.
     turns: Mutex<HashMap<String, Arc<StreamTurns>>>,
 }
@@ -124,15 +128,23 @@ pub struct ReaderService {
 impl ReaderService {
     /// Uses what the cache has for the reader. `cache` must have had its migrations run.
     ///
-    /// The delegate's `language_provider` isn't used, so what's cached doesn't depend on the language.
-    /// Following, Liked, Freshly Pressed and a site's posts are the same posts in any language.
+    /// `language` is the one the reader wants posts in: pass the app's. It picks the posts of the
+    /// streams that [`ReaderStream`] says are in the service's language. The delegate's
+    /// `language_provider` isn't used.
     #[uniffi::constructor]
     pub fn new(
         delegate: WpApiClientDelegate,
         cache: Arc<WpApiCache>,
         owner: ReaderOwner,
+        language: WPComLanguage,
     ) -> Result<Self, ReaderError> {
-        Self::with_clock(delegate, cache, owner, Arc::new(SystemTime::now))
+        Self::with_clock(delegate, cache, owner, language, Arc::new(SystemTime::now))
+    }
+
+    /// Changes the language the reader wants posts in. The cache keeps each language's posts apart. A
+    /// stream that was got before keeps the old language, so get it again with [`Self::stream`].
+    pub fn set_language(&self, language: WPComLanguage) {
+        *self.language.lock().expect("language lock poisoned") = language;
     }
 
     /// The reader whose streams these are.
@@ -142,16 +154,18 @@ impl ReaderService {
 
     /// A stream's posts, as the cache has them. Getting it doesn't use the network.
     pub fn stream(&self, stream: ReaderStream) -> Arc<ReaderStreamCollection> {
+        let language = *self.language.lock().expect("language lock poisoned");
         let turns = self
             .turns
             .lock()
             .expect("stream turns lock poisoned")
-            .entry(stream.key())
+            .entry(stream.key(language))
             .or_default()
             .clone();
         Arc::new(ReaderStreamCollection::new(
             self.context.clone(),
             stream,
+            language,
             turns,
         ))
     }
@@ -182,6 +196,7 @@ impl ReaderService {
         delegate: WpApiClientDelegate,
         cache: Arc<WpApiCache>,
         owner: ReaderOwner,
+        language: WPComLanguage,
         clock: Clock,
     ) -> Result<Self, ReaderError> {
         let owner_row = cache.execute(|connection| {
@@ -198,6 +213,7 @@ impl ReaderService {
                 owner_row,
                 clock,
             }),
+            language: Mutex::new(language),
             turns: Mutex::default(),
         })
     }

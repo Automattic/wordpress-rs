@@ -14,6 +14,7 @@ use wp_mobile_cache::list_metadata::ListState;
 use wp_mobile_cache::repository::reader::ReaderSavedRepository;
 
 mod pretend_server;
+mod server_order;
 
 const ACCOUNT: ReaderOwner = ReaderOwner::Account {
     user_id: WpComUserId(1),
@@ -27,8 +28,13 @@ fn cache() -> Arc<WpApiCache> {
 
 fn service_for(owner: ReaderOwner) -> (ReaderService, Arc<ScriptedExecutor>) {
     let executor = Arc::new(ScriptedExecutor::default());
-    let service = ReaderService::new(delegate(executor.clone()), cache(), owner)
-        .expect("the service is created");
+    let service = ReaderService::new(
+        delegate(executor.clone()),
+        cache(),
+        owner,
+        WPComLanguage::English,
+    )
+    .expect("the service is created");
     (service, executor)
 }
 
@@ -159,7 +165,7 @@ async fn each_stream_has_its_own_key_and_endpoint(
     #[case] needs_account: bool,
 ) {
     // The cache finds a stream's posts by its key, so a key can't change.
-    assert_eq!(stream.key(), key);
+    assert_eq!(stream.key(WPComLanguage::English), key);
 
     let (service, executor) = service_for(ACCOUNT);
     let mut post = post_json(1, 10);
@@ -205,7 +211,7 @@ async fn liked_is_ordered_and_paged_by_when_each_post_was_liked() {
 
     assert_eq!(shown(&stream).await, ["2", "1"]);
     let items = stream.load_items().await.unwrap();
-    assert_eq!(items[1].sort_date, date(11).parse().unwrap());
+    assert_eq!(items[1].sort_date, Some(date(11).parse().unwrap()));
 
     executor.push(page_of(vec![liked(1, 20, 11), liked(3, 21, 9)]));
     stream.load_more().await.unwrap();
@@ -477,7 +483,8 @@ async fn posts_that_share_a_date_with_many_left_out_ones_are_loaded() {
     posts.push(post(1, 10, Kind::Shown));
     posts.push(post(50, 5, Kind::Shown));
     *server.posts.lock().expect("posts lock poisoned") = posts;
-    let service = ReaderService::new(delegate(server), cache(), ACCOUNT).expect("it's created");
+    let service = ReaderService::new(delegate(server), cache(), ACCOUNT, WPComLanguage::English)
+        .expect("it's created");
     let stream = service.stream(ReaderStream::Following);
 
     stream.refresh().await.unwrap();
@@ -889,8 +896,13 @@ async fn each_reader_has_its_own_streams() {
     let cache = cache();
     let executor = Arc::new(ScriptedExecutor::default());
     let new = |owner| {
-        ReaderService::new(delegate(executor.clone()), cache.clone(), owner)
-            .expect("the service is created")
+        ReaderService::new(
+            delegate(executor.clone()),
+            cache.clone(),
+            owner,
+            WPComLanguage::English,
+        )
+        .expect("the service is created")
     };
     let site = ReaderStream::Site {
         site_id: WpComSiteId(123),
@@ -923,8 +935,14 @@ async fn a_refresh_deletes_streams_that_were_not_refreshed_for_a_month() {
         let now = now.clone();
         Arc::new(move || *now.lock().expect("clock lock poisoned"))
     };
-    let service = ReaderService::with_clock(delegate(executor.clone()), cache(), ACCOUNT, clock)
-        .expect("the service is created");
+    let service = ReaderService::with_clock(
+        delegate(executor.clone()),
+        cache(),
+        ACCOUNT,
+        WPComLanguage::English,
+        clock,
+    )
+    .expect("the service is created");
     let old = service.stream(ReaderStream::Site {
         site_id: WpComSiteId(123),
     });
@@ -945,6 +963,7 @@ async fn a_refresh_deletes_streams_that_were_not_refreshed_for_a_month() {
 #[rstest]
 #[case(DbTable::ReaderStreamItems, true)]
 #[case(DbTable::ReaderPosts, true)]
+#[case(DbTable::ReaderStreamCards, true)]
 #[case(DbTable::ReaderSavedPosts, true)] // Each item says whether it's saved.
 #[case(DbTable::PostsEditContext, false)]
 fn a_change_to_what_a_stream_shows_is_relevant(#[case] table: DbTable, #[case] relevant: bool) {
@@ -972,7 +991,8 @@ async fn the_delegates_language_is_not_sent() {
         language_provider: Some(Arc::new(French)),
         ..delegate(executor.clone())
     };
-    let service = ReaderService::new(delegate, cache(), ACCOUNT).expect("the service is created");
+    let service = ReaderService::new(delegate, cache(), ACCOUNT, WPComLanguage::English)
+        .expect("the service is created");
     executor.push(page(&[(1, 10)]));
     service
         .stream(ReaderStream::Following)

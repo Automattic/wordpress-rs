@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test
 import rs.wordpress.cache.kotlin.WordPressApiCache
 import uniffi.wp_api.RequestMethod
 import uniffi.wp_api.WpAuthenticationProvider
+import uniffi.wp_api.WpComLanguage
 import uniffi.wp_api.WpNetworkHeaderMap
 import uniffi.wp_api.WpNetworkResponse
 import uniffi.wp_mobile.ReaderException
@@ -31,7 +32,7 @@ class ReaderServiceTest {
     private fun service(cache: WordPressApiCache, owner: ReaderOwner) = WpComApiClient(
         WpAuthenticationProvider.none(),
         MockRequestExecutor(listOf(Stub({ it.url().contains("/read/sites/123/posts") }, page)))
-    ).makeReaderService(cache, owner)
+    ).makeReaderService(cache, owner, WpComLanguage.ENGLISH)
 
     private fun cache() = WordPressApiCache().also { it.performMigrations() }
 

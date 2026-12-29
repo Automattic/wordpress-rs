@@ -1,12 +1,15 @@
 //! The Reader's streams: which endpoint each one reads, and which date orders its posts.
 
 use wp_api::date::WpGmtDateTime;
+use wp_api::posts::PostId;
 use wp_api::prelude::WpApiError;
 use wp_api::wp_com::WpComSiteId;
 use wp_api::wp_com::client::WpComApiClient;
+use wp_api::wp_com::language::WPComLanguage;
 use wp_api::wp_com::reader_posts::{
-    ReaderFreshlyPressedParams, ReaderLikedPostsParams, ReaderOrganizationPostsParams, ReaderPost,
-    ReaderPostsResponse, ReaderStreamParams,
+    ReaderFreshlyPressedParams, ReaderLikedPostsParams, ReaderListOwner, ReaderListSlug,
+    ReaderOrganizationPostsParams, ReaderPost, ReaderPostsResponse, ReaderSearchSort,
+    ReaderStreamParams, ReaderTagSlug,
 };
 use wp_api::wp_com::reader_saved::{
     ReaderFeedId, ReaderPostSaveIdentity, ReaderSavedKey, reader_saved_key_for_post,
@@ -14,9 +17,16 @@ use wp_api::wp_com::reader_saved::{
 
 /// What a stream asks for with each post: the post's site, and an RSS post's feed. The site's language
 /// only comes with them, and so does the icon of some sites and feeds.
-const POST_META: &str = "site,feed";
+pub(super) const POST_META: &str = "site,feed";
 
-/// A stream of posts the Reader shows, newest first.
+/// A stream of posts the Reader shows.
+///
+/// The cache keeps a stream in one of two ways, which decides what a refresh does:
+///
+/// - **Ordered by date**, newest first: from [`Self::Following`] to [`Self::Feed`]. A refresh merges the
+///   newest posts into the ones the cache has.
+/// - **In the server's order**: from [`Self::Tag`] to [`Self::Related`]. A refresh replaces the stream
+///   with its first page.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ReaderStream {
     /// Posts from the sites and feeds the user follows. Needs an account.
@@ -48,12 +58,54 @@ pub enum ReaderStream {
     Site { site_id: WpComSiteId },
     /// A feed's posts, such as an RSS feed's.
     Feed { feed_id: ReaderFeedId },
+    /// A tag's posts in the service's language, newest first.
+    Tag { slug: ReaderTagSlug },
+    /// The posts of several tags in the service's language, newest first.
+    Tags { slugs: Vec<ReaderTagSlug> },
+    /// The posts in the service's language that match a search.
+    Search {
+        query: String,
+        sort: ReaderSearchSort,
+    },
+    /// The posts of a Reader list, which is a set of sites and feeds that a user put together.
+    ReaderList {
+        owner: ReaderListOwner,
+        slug: ReaderListSlug,
+    },
+    /// Discover's recommended posts in the service's language, with cards of sites and tags among them:
+    /// see [`ReaderStreamCollection::load_cards`](super::ReaderStreamCollection::load_cards). `tags`
+    /// leans the posts toward those tags, and can be empty.
+    Discover { tags: Vec<ReaderTagSlug> },
+    /// The first posts of new sites in the service's language, with cards of new sites among them.
+    FirstPosts,
+    /// Up to four posts related to a site's post: two from its own site, then two from others. Each
+    /// refresh can bring different ones.
+    Related {
+        site_id: WpComSiteId,
+        post_id: PostId,
+    },
+}
+
+/// The tags as a part of a stream's key. The order of the tags doesn't change the stream.
+fn tags_key(slugs: &[ReaderTagSlug]) -> String {
+    let mut slugs: Vec<_> = slugs.iter().map(|slug| slug.0.as_str()).collect();
+    slugs.sort_unstable();
+    slugs.dedup();
+    slugs.join(",")
+}
+
+/// The language as the requests that pick posts by language take it: WordPress.com's code up to its
+/// first `-` or `_`, such as `pt` for Brazilian Portuguese. They find no posts for some whole codes.
+pub(super) fn posts_language(language: WPComLanguage) -> &'static str {
+    let slug = language.slug_str();
+    slug.split(['-', '_']).next().unwrap_or(slug)
 }
 
 impl ReaderStream {
     /// The stream's key in the cache. A stream's key never changes, since the cache finds the
-    /// stream's posts by it.
-    pub(super) fn key(&self) -> String {
+    /// stream's posts by it. A stream with posts in one language has a key for each language.
+    pub(super) fn key(&self, language: WPComLanguage) -> String {
+        let language = posts_language(language);
         match self {
             Self::Following => "following".to_string(),
             Self::Liked => "liked".to_string(),
@@ -62,26 +114,58 @@ impl ReaderStream {
             Self::FreshlyPressed => "freshly-pressed".to_string(),
             Self::Site { site_id } => format!("site:{}", site_id.0),
             Self::Feed { feed_id } => format!("feed:{}", feed_id.0),
+            Self::Tag { slug } => format!("tag:{language}:{}", slug.0),
+            Self::Tags { slugs } => format!("tags:{language}:{}", tags_key(slugs)),
+            Self::Search { query, sort } => format!("search:{sort}:{language}:{query}"),
+            Self::ReaderList { owner, slug } => format!("list:{}/{}", owner.0, slug.0),
+            Self::Discover { tags } => format!("discover:{language}:{}", tags_key(tags)),
+            Self::FirstPosts => format!("first-posts:{language}"),
+            Self::Related { site_id, post_id } => format!("related:{}:{}", site_id.0, post_id.0),
         }
     }
 
     pub(super) fn needs_account(&self) -> bool {
         match self {
             Self::Following | Self::Liked | Self::Automattic | Self::P2 => true,
-            Self::FreshlyPressed | Self::Site { .. } | Self::Feed { .. } => false,
+            Self::FreshlyPressed
+            | Self::Site { .. }
+            | Self::Feed { .. }
+            | Self::Tag { .. }
+            | Self::Tags { .. }
+            | Self::Search { .. }
+            | Self::ReaderList { .. }
+            | Self::Discover { .. }
+            | Self::FirstPosts
+            | Self::Related { .. } => false,
         }
     }
 
-    /// The date the stream orders a post by, and pages by.
+    /// Whether the cache keeps the stream by date, and not in the server's order.
+    pub(super) fn is_ordered_by_date(&self) -> bool {
+        match self {
+            Self::Following
+            | Self::Liked
+            | Self::Automattic
+            | Self::P2
+            | Self::FreshlyPressed
+            | Self::Site { .. }
+            | Self::Feed { .. } => true,
+            Self::Tag { .. }
+            | Self::Tags { .. }
+            | Self::Search { .. }
+            | Self::ReaderList { .. }
+            | Self::Discover { .. }
+            | Self::FirstPosts
+            | Self::Related { .. } => false,
+        }
+    }
+
+    /// The date a stream ordered by date orders a post by, and pages by.
     fn sort_date(&self, post: &ReaderPost) -> Option<WpGmtDateTime> {
         match self {
             Self::Liked => post.date_liked,
             Self::FreshlyPressed => post.editorial_displayed_on,
-            Self::Following
-            | Self::Automattic
-            | Self::P2
-            | Self::Site { .. }
-            | Self::Feed { .. } => post.date,
+            _ => post.date,
         }
     }
 
@@ -90,7 +174,8 @@ impl ReaderStream {
         !matches!(self, Self::Liked | Self::FreshlyPressed)
     }
 
-    /// Fetches up to `number` posts older than `before`, or the newest for `None`.
+    /// Fetches up to `number` posts older than `before`, or the newest for `None`. For a stream ordered
+    /// by date.
     pub(super) async fn fetch(
         &self,
         client: &WpComApiClient,
@@ -138,6 +223,13 @@ impl ReaderStream {
                 };
                 posts.freshly_pressed(&params).await?.data
             }
+            Self::Tag { .. }
+            | Self::Tags { .. }
+            | Self::Search { .. }
+            | Self::ReaderList { .. }
+            | Self::Discover { .. }
+            | Self::FirstPosts
+            | Self::Related { .. } => unreachable!("{self:?} isn't ordered by date"),
         };
         Ok(self.page(response))
     }
@@ -161,12 +253,11 @@ impl ReaderStream {
         for post in response.posts {
             let sort_date = self.sort_date(&post);
             reaches(sort_date);
-            let has_key = reader_saved_key_for_post(post.identity.clone()).is_some();
             match sort_date {
-                Some(sort_date) if has_key => page.posts.push(StreamPost { post, sort_date }),
-                Some(_) => page
-                    .unreadable
-                    .push((None, "The post has no IDs to keep it by.".to_string())),
+                Some(sort_date) if has_key(&post) => {
+                    page.posts.push(StreamPost { post, sort_date });
+                }
+                Some(_) => page.unreadable.push(without_key()),
                 None => page.unreadable.push((
                     Some(post.identity),
                     "The post has no date to order it by.".to_string(),
@@ -175,6 +266,16 @@ impl ReaderStream {
         }
         page
     }
+}
+
+/// Whether the post has IDs to keep it by.
+pub(super) fn has_key(post: &ReaderPost) -> bool {
+    reader_saved_key_for_post(post.identity.clone()).is_some()
+}
+
+/// The entry in a page's unreadable posts for a post that [`has_key`] is false for.
+pub(super) fn without_key() -> UnreadablePost {
+    (None, "The post has no IDs to keep it by.".to_string())
 }
 
 /// For some sites' posts, the Liked stream sends the excerpt as the content, and says that the site
@@ -187,14 +288,17 @@ fn drop_excerpt_as_content(post: &mut ReaderPost) {
     }
 }
 
-/// A page of a stream.
+/// A post that couldn't be read, or that can't be kept: its IDs, where they could be read, and why.
+pub(super) type UnreadablePost = (Option<ReaderPostSaveIdentity>, String);
+
+/// A page of a stream ordered by date.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct StreamPage {
     /// The posts that can be shown, in the order the server sent.
     pub(super) posts: Vec<StreamPost>,
     /// The posts that couldn't be read, or that have no date to order them by or no IDs to keep them
-    /// by: each one's IDs, where they could be read, and why.
-    pub(super) unreadable: Vec<(Option<ReaderPostSaveIdentity>, String)>,
+    /// by.
+    pub(super) unreadable: Vec<UnreadablePost>,
     /// The oldest date the page is known to reach. It can be older than each of [`Self::posts`].
     pub(super) oldest: Option<WpGmtDateTime>,
 }

@@ -235,8 +235,13 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
     let seed = |text: &str| text.parse::<u64>().expect("a seed is a number");
     for seed in seed(from)..seed(to) {
         let server = Arc::new(PretendServer::new(stream.clone()));
-        let service = ReaderService::new(delegate(server.clone()), cache(), ACCOUNT)
-            .expect("the service is created");
+        let service = ReaderService::new(
+            delegate(server.clone()),
+            cache(),
+            ACCOUNT,
+            WPComLanguage::English,
+        )
+        .expect("the service is created");
         let stream = service.stream(stream.clone());
         let requests = || server.requests.load(Ordering::SeqCst);
         // xorshift, so that a seed always gives the same run.
@@ -339,7 +344,8 @@ async fn no_post_is_missing_once_everything_is_loaded(#[case] stream: ReaderStre
         assert!(
             items
                 .windows(2)
-                .all(|pair| pair[0].sort_date.0 >= pair[1].sort_date.0),
+                .all(|pair| pair[0].sort_date.map(|date| date.0)
+                    >= pair[1].sort_date.map(|date| date.0)),
             "seed {seed}: the posts are out of order"
         );
 

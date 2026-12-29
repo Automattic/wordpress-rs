@@ -1,6 +1,9 @@
 //! A Reader stream as the cache has it, and the fetching that keeps it up to date.
 //!
-//! The server is asked for posts older than a date. Four things about its answers shape the
+//! This has what every stream shares, and how a stream ordered by date is fetched and stored. For the
+//! streams kept in the server's order, see [`super::server_order`].
+//!
+//! For a stream ordered by date, the server is asked for posts older than a date. Four things about its answers shape the
 //! fetching in [`ReaderStreamCollection::fetch`]:
 //!
 //! - **Posts can share a date.** The posts older than the last post's date leave out any others with
@@ -20,7 +23,8 @@
 //!
 //! What a call fetches is stored in one transaction, so an app never shows half of it.
 
-use super::stream::StreamPage;
+use super::server_order::{NextPage, ReaderStreamCard, card_from_json};
+use super::stream::{StreamPage, UnreadablePost};
 use super::{ReaderContext, ReaderError, ReaderStream};
 use futures::lock::Mutex as AsyncMutex;
 use std::collections::HashSet;
@@ -28,6 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use wp_api::date::WpGmtDateTime;
 use wp_api::prelude::WpApiError;
+use wp_api::wp_com::language::WPComLanguage;
 use wp_api::wp_com::reader_posts::ReaderPost;
 use wp_api::wp_com::reader_saved::{
     ReaderSavedKey, reader_saved_key_for_post, reader_saved_keys_for_post,
@@ -52,18 +57,19 @@ const PAGE_SIZE: u32 = 20;
 const LARGEST_PAGE_SIZE: u32 = 40;
 
 /// The most requests one call sends. It takes a run of pages with no post to show to reach it.
-const MAX_REQUESTS: usize = 8;
+pub(super) const MAX_REQUESTS: usize = 8;
 
-/// The most posts a stream keeps. A refresh removes the oldest past it, and they can be loaded
+/// The most posts a stream ordered by date keeps. A refresh removes the oldest past it, and they can be loaded
 /// again.
 const MAX_POSTS: u64 = 500;
 
 /// The tables a stream is read from. The saved posts are among them because each item says whether
 /// it's saved.
-const STREAM_TABLES: [DbTable; 6] = [
+const STREAM_TABLES: [DbTable; 7] = [
     DbTable::ReaderPosts,
     DbTable::ReaderStreams,
     DbTable::ReaderStreamItems,
+    DbTable::ReaderStreamCards,
     DbTable::ReaderUnreadablePosts,
     DbTable::ReaderSavedPosts,
     DbTable::ReaderSavedPostUrls,
@@ -76,10 +82,13 @@ pub struct ReaderStreamItem {
     /// [`ReaderService::cached_post`](super::ReaderService::cached_post).
     pub post: ReaderPostRecord,
     /// The date the stream orders the post by: when the user liked it in Liked, when it was featured
-    /// in Freshly Pressed, and when it was published in the others.
-    pub sort_date: WpGmtDateTime,
+    /// in Freshly Pressed, and when it was published in the others. `None` in a stream kept in the
+    /// server's order.
+    #[uniffi(default = None)]
+    pub sort_date: Option<WpGmtDateTime>,
     /// Posts may be missing between this one and the one above it.
-    /// [`ReaderStreamCollection::fill_gap`] loads them.
+    /// [`ReaderStreamCollection::fill_gap`] loads them. Always `false` in a stream kept in the server's
+    /// order.
     pub gap_before: bool,
     /// Whether the reader saved the post, as far as this device knows.
     pub is_saved: bool,
@@ -218,10 +227,14 @@ enum Stopped {
 /// [`Self::is_relevant_update`] says that a change to the cache can show. [`Self::refresh`] fetches the
 /// newest posts, [`Self::load_more`] the ones after the last, and [`Self::fill_gap`] the ones missing in
 /// between. Calls that fetch the same stream take turns.
+///
+/// It keeps the language that the service had when it was made. After
+/// [`ReaderService::set_language`](super::ReaderService::set_language), get the stream again.
 #[derive(uniffi::Object)]
 pub struct ReaderStreamCollection {
-    context: Arc<ReaderContext>,
-    stream: ReaderStream,
+    pub(super) context: Arc<ReaderContext>,
+    pub(super) stream: ReaderStream,
+    pub(super) language: WPComLanguage,
     /// The stream's key in the cache.
     key: String,
     turns: Arc<StreamTurns>,
@@ -233,7 +246,8 @@ impl ReaderStreamCollection {
         self.stream.clone()
     }
 
-    /// The stream's posts from the cache, newest first by [`ReaderStreamItem::sort_date`].
+    /// The stream's posts from the cache: newest first by [`ReaderStreamItem::sort_date`], or in the
+    /// server's order.
     pub async fn load_items(&self) -> Result<Vec<ReaderStreamItem>, ReaderError> {
         let (items, saved) = self.context.cache.execute(|connection| {
             let Some(stream) = self.select_stream(&*connection)? else {
@@ -251,7 +265,11 @@ impl ReaderStreamCollection {
             .into_iter()
             .map(|item| {
                 Ok(ReaderStreamItem {
-                    sort_date: reader_date_from_text(&item.sort_key)?,
+                    sort_date: self
+                        .stream
+                        .is_ordered_by_date()
+                        .then(|| reader_date_from_text(&item.sort_key))
+                        .transpose()?,
                     gap_before: item.gap_before,
                     // A post can be saved under any of its keys.
                     is_saved: reader_saved_keys_for_post(item.post.identity.clone())
@@ -261,6 +279,35 @@ impl ReaderStreamCollection {
                 })
             })
             .collect()
+    }
+
+    /// The stream's cards from the cache, in the stream's order. Only [`ReaderStream::Discover`] and
+    /// [`ReaderStream::FirstPosts`] have any. Read them together with [`Self::load_items`], which has
+    /// the posts they come after.
+    pub async fn load_cards(&self) -> Result<Vec<ReaderStreamCard>, ReaderError> {
+        let cards = self.context.cache.execute(|connection| {
+            let Some(stream) = self.select_stream(&*connection)? else {
+                return Ok(Vec::new());
+            };
+            ReaderStreamRepository::select_cards(&*connection, stream.row_id)
+        })?;
+        Ok(cards
+            .into_iter()
+            .filter_map(|stored| match card_from_json(&stored.card) {
+                Ok(card) => Some(ReaderStreamCard {
+                    card,
+                    after_post: stored.after_post,
+                }),
+                // Another version of the library can have stored it.
+                Err(error) => {
+                    log::warn!(
+                        "Couldn't read a card of the Reader stream {}: {error}",
+                        self.key
+                    );
+                    None
+                }
+            })
+            .collect())
     }
 
     /// Whether the stream is loading, and where it's up to. Doesn't use the network.
@@ -288,11 +335,14 @@ impl ReaderStreamCollection {
         })?)
     }
 
-    /// Fetches the stream's newest posts and merges them into what the cache has.
+    /// Fetches the start of the stream again.
     ///
-    /// The older posts the cache had stay. If the new ones don't reach them, the first of them gets
-    /// [`ReaderStreamItem::gap_before`]. Past 500 posts, the oldest are removed. If the server sends no
-    /// posts at all, the stream is emptied.
+    /// - **In a stream ordered by date**, the newest posts are merged into what the cache has. The older
+    ///   posts the cache had stay. If the new ones don't reach them, the first of them gets
+    ///   [`ReaderStreamItem::gap_before`]. Past 500 posts, the oldest are removed.
+    /// - **In a stream kept in the server's order**, the first page replaces what the cache has.
+    ///
+    /// If the server sends no posts at all, the stream is emptied.
     ///
     /// A call made while another refresh is running waits for it. If that one works, this returns what
     /// it did, without fetching again.
@@ -310,6 +360,9 @@ impl ReaderStreamCollection {
 
     /// Fetches the posts after the stream's last one. Refreshes the stream if it hasn't loaded yet, and
     /// does nothing when it has no more.
+    ///
+    /// In a stream kept in the server's order, a call can bring no new posts though there are more. The
+    /// next call goes on from there.
     pub async fn load_more(&self) -> Result<ReaderStreamPageResult, ReaderError> {
         self.check_account()?;
         let mut turn = self.turns.last_refresh.lock().await;
@@ -318,10 +371,21 @@ impl ReaderStreamCollection {
             let last = ReaderStreamRepository::select_last_sort_key(&*connection, stream.row_id)?;
             Ok::<_, SqliteDbError>((stream, last))
         })?;
-        match last {
-            _ if stream.has_more == Some(false) => Ok(nothing_loaded(&stream)),
-            Some(last) => self.load(Part::Older(reader_date_from_text(&last)?)).await,
-            None => self.refresh_in_turn(&mut turn).await,
+        if stream.has_more == Some(false) {
+            return Ok(nothing_loaded(&stream));
+        }
+        match (last, stream.next_page_handle) {
+            (Some(last), _) if self.stream.is_ordered_by_date() => {
+                let last = reader_date_from_text(&last)?;
+                self.load_dated(Part::Older(last)).await
+            }
+            (_, Some(handle)) => {
+                let version = stream.version;
+                let next = NextPage { handle, version };
+                self.load(ListState::FetchingNextPage, self.load_in_order(Some(next)))
+                    .await
+            }
+            _ => self.refresh_in_turn(&mut turn).await,
         }
     }
 
@@ -377,13 +441,14 @@ impl ReaderStreamCollection {
                     below_row,
                     below_date: reader_date_from_text(&sort_key)?,
                 };
-                self.load(part).await
+                self.load_dated(part).await
             }
             None => Ok(nothing_loaded(&stream)),
         }
     }
 
-    /// Whether a change to the cache can change what [`Self::load_items`] or [`Self::info`] returns.
+    /// Whether a change to the cache can change what [`Self::load_items`], [`Self::load_cards`] or
+    /// [`Self::info`] returns.
     pub fn is_relevant_update(&self, hook: &UpdateHook) -> bool {
         STREAM_TABLES.contains(&hook.table)
     }
@@ -393,12 +458,14 @@ impl ReaderStreamCollection {
     pub(super) fn new(
         context: Arc<ReaderContext>,
         stream: ReaderStream,
+        language: WPComLanguage,
         turns: Arc<StreamTurns>,
     ) -> Self {
         Self {
-            key: stream.key(),
+            key: stream.key(language),
             context,
             stream,
+            language,
             turns,
         }
     }
@@ -418,7 +485,7 @@ impl ReaderStreamCollection {
         ReaderStreamRepository::select(executor, self.context.owner_row, &self.key)
     }
 
-    fn get_or_create_stream(
+    pub(super) fn get_or_create_stream(
         &self,
         executor: &impl QueryExecutor,
     ) -> Result<DbReaderStream, SqliteDbError> {
@@ -429,7 +496,12 @@ impl ReaderStreamCollection {
         &self,
         last_refresh: &mut Option<ReaderStreamPageResult>,
     ) -> Result<ReaderStreamPageResult, ReaderError> {
-        let result = self.load(Part::Newest).await;
+        let result = if self.stream.is_ordered_by_date() {
+            self.load_dated(Part::Newest).await
+        } else {
+            self.load(ListState::FetchingFirstPage, self.load_in_order(None))
+                .await
+        };
         *last_refresh = result.as_ref().ok().cloned();
         self.turns.refreshes.fetch_add(1, Ordering::SeqCst);
         // The refresh worked, so a failure to clean up is only logged.
@@ -441,22 +513,32 @@ impl ReaderStreamCollection {
         result
     }
 
-    /// Fetches a part of the stream and stores it, with the stream's state saying so meanwhile.
-    async fn load(&self, part: Part) -> Result<ReaderStreamPageResult, ReaderError> {
+    /// Fetches a part of a stream ordered by date, and stores it.
+    async fn load_dated(&self, part: Part) -> Result<ReaderStreamPageResult, ReaderError> {
         let state = match part {
             Part::Newest => ListState::FetchingFirstPage,
             Part::Older(_) | Part::Gap { .. } => ListState::FetchingNextPage,
         };
+        self.load(state, async {
+            let fetched = self.fetch(&part).await?;
+            Ok(self.store(part, fetched)?)
+        })
+        .await
+    }
+
+    /// Runs `work`, which fetches a part of the stream and stores it, with the stream in `state`
+    /// meanwhile. If it fails, the stream keeps the error.
+    async fn load(
+        &self,
+        state: ListState,
+        work: impl Future<Output = Result<ReaderStreamPageResult, ReaderError>>,
+    ) -> Result<ReaderStreamPageResult, ReaderError> {
         self.set_state(state, None)?;
         let mut fetching = Fetching {
             collection: self,
             ended: false,
         };
-        let result = async {
-            let fetched = self.fetch(&part).await?;
-            Ok(self.store(part, fetched)?)
-        }
-        .await;
+        let result = work.await;
         fetching.ended = true;
         if let Err(error) = &result {
             self.set_state_or_log(ListState::Error, Some(&ReaderError::to_string(error)));
@@ -540,21 +622,15 @@ impl ReaderStreamCollection {
 
             let mut posts = HashSet::new();
             let mut new_post_count = 0;
-            // The pages can overlap, so the same post can be on several.
-            let mut unreadable_keys = HashSet::new();
-            let mut unreadable_without_key_count = 0;
+            let mut unreadable = StoredUnreadable::default();
             // Where to store the next page from. The pages follow each other, so nothing is missing
             // between them: it's from the last post that was placed, or from where the first page
             // started while none has been.
             let mut store_from = None;
-            let mut keep = Vec::new();
             let page_count = fetched.pages.len();
             for (index, (start, page)) in fetched.pages.into_iter().enumerate() {
                 let items = self.store_posts(&transaction, stream, &page)?;
-                let unreadable = self.store_unreadable(&transaction, stream, &page)?;
-                keep.extend(unreadable.cached);
-                unreadable_without_key_count += page.unreadable.len() - unreadable.keys.len();
-                unreadable_keys.extend(unreadable.keys);
+                unreadable.add(self.store_unreadable(&transaction, stream, &page.unreadable)?);
                 posts.extend(items.iter().map(|item| item.post));
 
                 let start = store_from.map_or(start, |from| start.higher(from));
@@ -568,7 +644,7 @@ impl ReaderStreamCollection {
                     stream,
                     start.sort_key().as_deref(),
                     &items,
-                    &keep,
+                    &unreadable.cached,
                 )?;
                 let oldest = page.oldest_post_date();
                 store_from = oldest.map(PageStart::Before);
@@ -626,8 +702,7 @@ impl ReaderStreamCollection {
             Ok(ReaderStreamPageResult {
                 post_count: posts.len() as u64,
                 new_post_count,
-                unreadable_post_count: (unreadable_keys.len() + unreadable_without_key_count)
-                    as u64,
+                unreadable_post_count: unreadable.count(),
                 has_more,
             })
         })
@@ -642,34 +717,49 @@ impl ReaderStreamCollection {
     ) -> Result<Vec<DbReaderPageItem>, SqliteDbError> {
         page.posts
             .iter()
-            .filter_map(|post| Some((self.record_of(&post.post)?, post)))
-            .map(|(record, post)| {
-                let row = ReaderPostRepository::upsert(executor, self.context.owner_row, &record)?;
-                ReaderUnreadablePostRepository::resolve(executor, stream, &record.key)?;
-                Ok(DbReaderPageItem {
+            .filter_map(|post| {
+                let row = self.store_post(executor, stream, &post.post).transpose()?;
+                Some(row.map(|row| DbReaderPageItem {
                     post: row,
                     sort_key: reader_date_text(&post.sort_date),
                     railcar: post.post.railcar.clone(),
-                })
+                }))
             })
             .collect()
     }
 
-    /// Records a page's unreadable posts by their IDs. One without IDs is only logged.
-    fn store_unreadable(
+    /// Stores a post that a page of the stream had, and returns its row. `None` if the post has no IDs
+    /// to keep it by.
+    pub(super) fn store_post(
         &self,
         executor: &impl QueryExecutor,
         stream: RowId,
-        page: &StreamPage,
+        post: &ReaderPost,
+    ) -> Result<Option<RowId>, SqliteDbError> {
+        let Some(record) = self.record_of(post) else {
+            return Ok(None);
+        };
+        let row = ReaderPostRepository::upsert(executor, self.context.owner_row, &record)?;
+        ReaderUnreadablePostRepository::resolve(executor, stream, &record.key)?;
+        Ok(Some(row))
+    }
+
+    /// Records a page's unreadable posts by their IDs. One without IDs is only logged.
+    pub(super) fn store_unreadable(
+        &self,
+        executor: &impl QueryExecutor,
+        stream: RowId,
+        posts: &[UnreadablePost],
     ) -> Result<StoredUnreadable, SqliteDbError> {
         let mut stored = StoredUnreadable::default();
-        for (identity, error) in &page.unreadable {
+        for (identity, error) in posts {
             let key = identity.clone().and_then(reader_saved_key_for_post);
             let (Some(identity), Some(key)) = (identity, key) else {
                 log::warn!(
                     "Couldn't read a post in the Reader stream {}: {error}",
                     self.key
                 );
+                stored.without_key_count += 1;
                 continue;
             };
             ReaderUnreadablePostRepository::record(
@@ -688,7 +778,7 @@ impl ReaderStreamCollection {
                     self.context.owner_row,
                     &key,
                 )?);
-            stored.keys.push(reader_saved_key_text(&key));
+            stored.keys.insert(reader_saved_key_text(&key));
         }
         Ok(stored)
     }
@@ -720,12 +810,27 @@ impl ReaderStreamCollection {
     }
 }
 
-/// A page's unreadable posts that have IDs.
+/// The posts that couldn't be read, of one page or of a call's pages so far.
 #[derive(Default)]
-struct StoredUnreadable {
-    keys: Vec<String>,
-    /// The ones the cache has from before. They stay in the stream: the server still has them.
+pub(super) struct StoredUnreadable {
+    /// A set, because a call's pages can overlap, so the same post can be on several.
+    keys: HashSet<String>,
+    without_key_count: usize,
+    /// The ones the cache has from before. They stay in a stream ordered by date: the server still has
+    /// them.
     cached: Vec<RowId>,
+}
+
+impl StoredUnreadable {
+    pub(super) fn add(&mut self, page: Self) {
+        self.keys.extend(page.keys);
+        self.without_key_count += page.without_key_count;
+        self.cached.extend(page.cached);
+    }
+
+    pub(super) fn count(&self) -> u64 {
+        (self.keys.len() + self.without_key_count) as u64
+    }
 }
 
 /// Sets the stream back to idle if the call that's fetching it is cancelled. Without it, the stream
@@ -743,7 +848,7 @@ impl Drop for Fetching<'_> {
     }
 }
 
-fn nothing_loaded(stream: &DbReaderStream) -> ReaderStreamPageResult {
+pub(super) fn nothing_loaded(stream: &DbReaderStream) -> ReaderStreamPageResult {
     ReaderStreamPageResult {
         post_count: 0,
         new_post_count: 0,

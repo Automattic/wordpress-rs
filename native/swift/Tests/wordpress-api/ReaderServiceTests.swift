@@ -20,7 +20,7 @@ struct ReaderServiceTests {
     func aStreamThatHasNotLoadedIsEmpty() async throws {
         let cache = try openCache()
         let service: ReaderService = try WPComApiClient(authentication: .none)
-            .makeReaderService(cache: cache, owner: .account(userId: 1))
+            .makeReaderService(cache: cache, owner: .account(userId: 1), language: .english)
 
         let stream: ReaderStreamCollection = service.stream(stream: .site(siteId: 123))
         let items: [ReaderStreamItem] = try await stream.loadItems()
@@ -32,9 +32,20 @@ struct ReaderServiceTests {
     }
 
     @Test
+    func aStreamOfCardsThatHasNotLoadedIsEmpty() async throws {
+        let service = try WPComApiClient(authentication: .none)
+            .makeReaderService(cache: try openCache(), owner: .signedOut, language: .english)
+        service.setLanguage(language: .french)
+
+        let stream = service.stream(stream: .discover(tags: ["art"]))
+        let cards: [ReaderStreamCard] = try await stream.loadCards()
+        #expect(cards.isEmpty)
+    }
+
+    @Test
     func followingNeedsAnAccount() async throws {
         let service = try WPComApiClient(authentication: .none)
-            .makeReaderService(cache: try openCache(), owner: .signedOut)
+            .makeReaderService(cache: try openCache(), owner: .signedOut, language: .english)
 
         do {
             _ = try await service.stream(stream: .following).refresh()

@@ -12,6 +12,7 @@ import uniffi.wp_api.WpApiException
 import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAppNotifier
 import uniffi.wp_api.WpAuthenticationProvider
+import uniffi.wp_api.WpComLanguage
 import uniffi.wp_api.WpComLanguageProvider
 import uniffi.wp_mobile.ReaderService
 import uniffi.wp_mobile_cache.ReaderOwner
@@ -71,6 +72,8 @@ class WpComApiClient(
      *
      * [owner] is the account, or [ReaderOwner.SignedOut] for whoever uses the app without signing in.
      * For [ReaderOwner.SignedOut], use a client whose `authProvider` sends no authentication.
+     * [language] is the one the reader wants posts in, for the streams that depend on it, such as a
+     * tag's posts: pass the app's.
      *
      * The cache's migrations must have run. Call `cache.cache.removeReaderData(owner)` to delete what it
      * stores, such as on sign-out.
@@ -78,8 +81,11 @@ class WpComApiClient(
      * Create one per owner and share it: two calls for the same stream take turns, and a second
      * instance would send alongside it.
      */
-    fun makeReaderService(cache: WordPressApiCache, owner: ReaderOwner): ReaderService =
-        ReaderService(delegate, cache.cache, owner)
+    fun makeReaderService(
+        cache: WordPressApiCache,
+        owner: ReaderOwner,
+        language: WpComLanguage
+    ): ReaderService = ReaderService(delegate, cache.cache, owner, language)
 
     // Provides the _only_ way to execute authenticated requests using our Kotlin wrapper.
     //
