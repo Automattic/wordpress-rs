@@ -6,7 +6,8 @@ use crate::{
 use rusqlite::Connection;
 use wp_api::posts::PostId;
 use wp_api::wp_com::me::WpComUserId;
-use wp_api::wp_com::reader_posts::ReaderPostTag;
+use wp_api::wp_com::reader_post_display::ReaderPostCardType;
+use wp_api::wp_com::reader_posts::{ReaderCrossPost, ReaderPostTag};
 
 fn conn() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -52,20 +53,153 @@ fn count(conn: &Connection, table: &str) -> i64 {
 
 #[test]
 fn test_reader_posts_columns() {
-    // Phase 2 fills the rest of these from the full Reader post, without a migration.
+    // The table has columns nothing reads yet, so the count is checked apart from the names.
     let columns = get_table_column_names(&conn(), "reader_posts");
-    let read: Vec<&str> = POST_COLUMNS
-        .split(',')
-        .map(|column| column.trim().trim_start_matches("p."))
-        .collect();
-    assert_eq!(read.len(), POST_COLUMN_COUNT);
-    for column in read {
+    for column in POST_FIELDS {
         assert!(
             columns.iter().any(|other| other == column),
             "{column} is read but isn't in reader_posts"
         );
     }
-    assert_eq!(columns.len(), 59, "{columns:?}");
+    assert_eq!(columns.len(), 62, "{columns:?}");
+}
+
+#[test]
+fn test_a_post_keeps_what_a_stream_sends() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let stored = ReaderPostRecord {
+        short_url: Some("https://wp.me/p1-2".to_string()),
+        use_excerpt: Some(false),
+        author_id: Some(9),
+        site_locale: Some("en".to_string()),
+        site_is_private: Some(false),
+        site_is_atomic: Some(true),
+        is_jetpack: Some(true),
+        organization_id: Some(2),
+        cross_post: Some(ReaderCrossPost {
+            site_id: Some(WpComSiteId(77)),
+            post_id: Some(5),
+            post_url: Some("https://example.com/5".to_string()),
+            comment_url: None,
+        }),
+        likes_enabled: Some(true),
+        comments_open: Some(false),
+        can_subscribe_comments: Some(true),
+        is_subscribed_comments: Some(false),
+        receives_comment_notifications: Some(false),
+        is_seen: Some(true),
+        word_count: Some(321),
+        summary: Some("A summary".to_string()),
+        reading_time_minutes: Some(2),
+        card_type: Some(ReaderPostCardType::Gallery),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &stored).expect("the post is stored");
+
+    let (_, read) = ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
+        .expect("the post is read")
+        .expect("the post is stored");
+    assert_eq!(read, stored);
+
+    // A source that sends less leaves them as they are.
+    ReaderPostRepository::upsert(&conn, account, &post(456)).expect("the post is stored");
+    let (_, read) = ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
+        .expect("the post is read")
+        .expect("the post is stored");
+    assert_eq!(read, stored);
+}
+
+#[test]
+fn test_new_content_replaces_what_was_worked_out_from_the_old() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let read = || {
+        ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
+            .expect("the post is read")
+            .expect("the post is stored")
+            .1
+    };
+    let with_text = ReaderPostRecord {
+        content: Some("<p>Some words</p>".to_string()),
+        summary: Some("Some words".to_string()),
+        reading_time_minutes: Some(1),
+        card_type: Some(ReaderPostCardType::Default),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &with_text).expect("the post is stored");
+
+    // A source without the content can't say that there's no summary.
+    ReaderPostRepository::upsert(&conn, account, &post(456)).expect("the post is stored");
+    assert_eq!(read(), with_text);
+
+    // The post was edited, and is now an image with no text.
+    let image_only = ReaderPostRecord {
+        content: Some("<img src=\"https://example.com/a.jpg\">".to_string()),
+        card_type: Some(ReaderPostCardType::Photo),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &image_only).expect("the post is stored");
+    assert_eq!(read(), image_only);
+}
+
+#[test]
+fn test_filling_in_a_post_keeps_what_was_worked_out_from_its_content() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let read = |post_id| {
+        ReaderPostRepository::select_by_key(&conn, account, &post_key(post_id))
+            .expect("the post is read")
+            .expect("the post is stored")
+            .1
+    };
+    let older_copy = |post_id| ReaderPostRecord {
+        content: Some("<p>Old words</p>".to_string()),
+        summary: Some("Old words".to_string()),
+        reading_time_minutes: Some(1),
+        card_type: Some(ReaderPostCardType::Default),
+        ..post(post_id)
+    };
+
+    // The stored post is an image with no text, so it has no summary to fill in.
+    let image_only = ReaderPostRecord {
+        content: Some("<img src=\"https://example.com/a.jpg\">".to_string()),
+        card_type: Some(ReaderPostCardType::Photo),
+        ..post(456)
+    };
+    ReaderPostRepository::upsert(&conn, account, &image_only).expect("the post is stored");
+    ReaderPostRepository::fill_missing(&conn, account, &older_copy(456))
+        .expect("the post is filled in");
+    assert_eq!(read(456), image_only);
+
+    // A post stored without its content gets both from the app's copy.
+    ReaderPostRepository::upsert(&conn, account, &post(457)).expect("the post is stored");
+    ReaderPostRepository::fill_missing(&conn, account, &older_copy(457))
+        .expect("the post is filled in");
+    assert_eq!(read(457), older_copy(457));
+}
+
+#[test]
+fn test_a_number_the_database_cant_hold_is_an_error() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    let too_large = ReaderPostRecord {
+        like_count: Some(u64::MAX),
+        ..post(456)
+    };
+    assert!(ReaderPostRepository::upsert(&conn, account, &too_large).is_err());
+    assert_eq!(count(&conn, "reader_posts"), 0);
+}
+
+#[test]
+fn test_a_post_that_is_not_a_cross_post_has_none() {
+    let conn = conn();
+    let account = account(&conn, 1);
+    ReaderPostRepository::upsert(&conn, account, &post(456)).expect("the post is stored");
+    let (_, read) = ReaderPostRepository::select_by_key(&conn, account, &post_key(456))
+        .expect("the post is read")
+        .expect("the post is stored");
+    assert_eq!(read.cross_post, None);
 }
 
 #[test]
@@ -1295,4 +1429,707 @@ fn test_deleting_an_account_deletes_its_reader_data() {
             .unwrap()
             .is_some()
     );
+}
+
+mod stream_pages {
+    use super::*;
+    use crate::db_types::reader::{DbReaderPageEntry, DbReaderPageItem};
+
+    /// A stream with `(post ID, hour)` posts added as pages. Each post is dated at that hour of one
+    /// day, so a larger hour is a newer post.
+    struct Fixture {
+        conn: Connection,
+        account: RowId,
+        stream: RowId,
+    }
+
+    fn hour(hour: u32) -> String {
+        format!("2026-11-18T{hour:02}:00:00.000Z")
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let conn = conn();
+            let account = account(&conn, 1);
+            let stream = ReaderStreamRepository::get_or_create(&conn, account, "following")
+                .expect("the stream is stored")
+                .row_id;
+            Self {
+                conn,
+                account,
+                stream,
+            }
+        }
+
+        fn row(&self, post_id: u64) -> RowId {
+            ReaderPostRepository::upsert(&self.conn, self.account, &post(post_id))
+                .expect("the post is stored")
+        }
+
+        fn items(&self, posts: &[(u64, u32)]) -> Vec<DbReaderPageItem> {
+            posts
+                .iter()
+                .map(|(post_id, at)| DbReaderPageItem {
+                    post: self.row(*post_id),
+                    sort_key: hour(*at),
+                    railcar: None,
+                })
+                .collect()
+        }
+
+        /// Applies a page of posts older than hour `before`.
+        fn page(&self, before: Option<u32>, posts: &[(u64, u32)]) -> u64 {
+            ReaderStreamRepository::apply_dated_page(
+                &self.conn,
+                self.stream,
+                before.map(hour).as_deref(),
+                &self.items(posts),
+                &[],
+            )
+            .expect("the page is stored")
+        }
+
+        /// The stream's post IDs in order, each with `*` in front if it has a gap before it.
+        fn shown(&self) -> Vec<String> {
+            ReaderStreamRepository::select_items_without_content(&self.conn, self.stream)
+                .expect("the stream is read")
+                .iter()
+                .map(|item| {
+                    let gap = if item.gap_before { "*" } else { "" };
+                    format!("{gap}{}", item.post.identity.id)
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn test_a_first_page_fills_an_empty_stream() {
+        let fixture = Fixture::new();
+        let added = fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        assert_eq!(added, 3);
+        assert_eq!(fixture.shown(), ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_refresh_that_reaches_what_the_stream_has_adds_on_top() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        let added = fixture.page(None, &[(5, 14), (4, 13), (3, 12)]);
+        assert_eq!(added, 2);
+        assert_eq!(fixture.shown(), ["5", "4", "3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_refresh_that_does_not_reach_what_the_stream_has_leaves_a_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19), (7, 18)]);
+        assert_eq!(fixture.shown(), ["9", "8", "7", "*3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_post_the_page_has_twice_is_placed_once_and_does_not_count_as_reached() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        // The server sent 8 twice, the second time with another date. The page doesn't reach 3.
+        let added = fixture.page(None, &[(9, 20), (8, 19), (8, 15), (7, 18)]);
+        assert_eq!(added, 3);
+        assert_eq!(fixture.shown(), ["9", "8", "7", "*3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_an_old_post_that_moved_to_the_top_does_not_hide_a_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        // Post 1 was the stream's oldest, and is now its newest, such as a post liked again. The
+        // page ends at 18:00, so nothing says what's between it and post 3.
+        fixture.page(None, &[(1, 20), (9, 19), (8, 18)]);
+        assert_eq!(fixture.shown(), ["1", "9", "8", "*3", "2"]);
+    }
+
+    #[test]
+    fn test_a_gap_stays_when_the_post_below_it_moves_to_the_top() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+
+        fixture.page(None, &[(3, 21), (9, 20)]);
+        assert_eq!(fixture.shown(), ["3", "9", "8", "*2", "1"]);
+    }
+
+    #[test]
+    fn test_a_gap_stays_when_the_post_below_it_moves_down() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*4", "3", "2", "1"]);
+
+        // A page of older posts has post 4, whose date is now older than post 1's.
+        fixture.page(Some(10), &[(4, 9)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1", "4"]);
+    }
+
+    #[test]
+    fn test_a_page_that_passes_a_post_to_keep_closes_its_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+
+        // The page has post 3 too, but it couldn't be read. The page covers everything from post 8
+        // down to post 2, so nothing is missing there.
+        let kept = fixture.row(3);
+        ReaderStreamRepository::apply_dated_page(
+            &fixture.conn,
+            fixture.stream,
+            Some(&hour(19)),
+            &fixture.items(&[(7, 18), (2, 11)]),
+            &[kept],
+        )
+        .expect("the page is stored");
+        assert_eq!(fixture.shown(), ["9", "8", "7", "3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_page_removes_a_post_the_server_no_longer_has() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
+        // 3 was deleted, and 4 is gone too: the page is the newest posts, and has neither.
+        fixture.page(None, &[(5, 14), (2, 11)]);
+        assert_eq!(fixture.shown(), ["5", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_post_dated_as_the_oldest_on_the_page_is_kept() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 11)]);
+        // The page ends between two posts dated the same.
+        fixture.page(None, &[(4, 13), (3, 12), (2, 11)]);
+        assert_eq!(fixture.shown(), ["4", "3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_post_dated_as_the_oldest_on_the_page_does_not_hide_a_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        // The page ends at a post dated the same as post 3. There can be more posts with that date
+        // that neither the page nor the stream has.
+        fixture.page(None, &[(9, 20), (8, 12)]);
+        assert_eq!(fixture.shown(), ["9", "*3", "8", "2", "1"]);
+
+        // Filling the gap asks for the posts older than post 9, and finds one.
+        fixture.page(Some(20), &[(8, 12), (7, 12), (3, 12), (2, 11)]);
+        assert_eq!(fixture.shown(), ["9", "3", "8", "7", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_page_that_starts_below_a_gap_does_not_close_it() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+
+        // The page has the posts older than 13:00, so it can't say what's between 13:00 and post 8.
+        fixture.page(Some(13), &[(3, 12), (2, 11)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_an_older_page_that_no_longer_follows_the_stream_leaves_a_gap() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(5, 14), (4, 13), (3, 12)]);
+        // The posts older than post 3 are asked for, and the stream is trimmed before they come.
+        ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 1)
+            .expect("the stream is trimmed");
+        fixture.page(Some(12), &[(2, 11), (1, 10)]);
+        assert_eq!(fixture.shown(), ["5", "*2", "1"]);
+    }
+
+    #[test]
+    fn test_an_older_page_goes_after_what_the_stream_has() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(6, 15), (5, 14), (4, 13)]);
+        let added = fixture.page(Some(13), &[(3, 12), (2, 11)]);
+        assert_eq!(added, 2);
+        assert_eq!(fixture.shown(), ["6", "5", "4", "3", "2"]);
+    }
+
+    #[test]
+    fn test_filling_a_gap_until_it_reaches_the_older_posts_closes_it() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(9, 20), (8, 19)]);
+        assert_eq!(fixture.shown(), ["9", "8", "*3", "2", "1"]);
+
+        // The first page of the gap doesn't reach post 3, so the gap stays.
+        fixture.page(Some(19), &[(7, 18), (6, 17)]);
+        assert_eq!(fixture.shown(), ["9", "8", "7", "6", "*3", "2", "1"]);
+
+        // The next one does.
+        fixture.page(Some(17), &[(5, 16), (4, 15), (3, 12)]);
+        assert_eq!(
+            fixture.shown(),
+            ["9", "8", "7", "6", "5", "4", "3", "2", "1"]
+        );
+    }
+
+    #[test]
+    fn test_an_empty_older_page_means_nothing_is_older() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
+        fixture.page(Some(12), &[]);
+        assert_eq!(fixture.shown(), ["4", "3"]);
+    }
+
+    #[test]
+    fn test_an_empty_first_page_empties_the_stream() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(2, 11), (1, 10)]);
+        fixture.page(None, &[]);
+        assert!(fixture.shown().is_empty());
+    }
+
+    #[test]
+    fn test_a_post_to_keep_is_not_removed() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        let kept = fixture.row(2);
+        ReaderStreamRepository::apply_dated_page(
+            &fixture.conn,
+            fixture.stream,
+            None,
+            &fixture.items(&[(3, 12), (1, 10)]),
+            &[kept],
+        )
+        .expect("the page is stored");
+        assert_eq!(fixture.shown(), ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn test_a_post_whose_date_changed_moves() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 10)]);
+        fixture.page(None, &[(1, 13), (3, 12), (2, 11)]);
+        assert_eq!(fixture.shown(), ["1", "3", "2"]);
+    }
+
+    #[test]
+    fn test_the_post_above_a_post() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(3, 12), (2, 11), (1, 11)]);
+        let above = |post_id: u64| {
+            ReaderStreamRepository::select_sort_key_above(
+                &fixture.conn,
+                fixture.stream,
+                fixture.row(post_id),
+            )
+            .expect("the place is read")
+        };
+        assert_eq!(above(3), None);
+        assert_eq!(above(2), Some(hour(12)));
+        // Post 1 is dated as post 2 and was added after it, so post 2 is above it.
+        assert_eq!(above(1), Some(hour(11)));
+    }
+
+    /// Runs a stream against a server whose posts are added, moved to the top and deleted at random,
+    /// and checks after each step that no post is missing from the stream without a gap to show it.
+    /// Up to 3 posts share a date, and a later page can come after the stream has changed.
+    #[test]
+    fn test_no_post_is_missing_without_a_gap() {
+        const PAGE_SIZE: usize = 4;
+        // One fewer than a page, so that a page always gets past a date.
+        const MAX_POSTS_PER_DATE: usize = 3;
+
+        for seed in 1..=15u64 {
+            let fixture = Fixture::new();
+            // xorshift, so that a seed always gives the same run.
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut random = |below: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % below as u64) as usize
+            };
+            // The server's posts as `(date, post ID)`. Dates are even, so that the odd number after
+            // one is just past it.
+            let mut server: Vec<(u32, u64)> = Vec::new();
+            let mut clock = 0;
+            let mut last_post = 0;
+            let key = |date: u32| format!("{date:08}");
+            let just_past = |sort_key: &str| {
+                let date: u32 = sort_key.parse().expect("the sort key is a number");
+                key(date + 1)
+            };
+            let fetch = |server: &[(u32, u64)], before: Option<&str>| -> Vec<DbReaderPageItem> {
+                let mut posts = server.to_vec();
+                posts.sort_unstable_by(|a, b| b.cmp(a));
+                posts
+                    .iter()
+                    .filter(|(date, _)| before.is_none_or(|before| key(*date).as_str() < before))
+                    .take(PAGE_SIZE)
+                    .map(|(date, post_id)| DbReaderPageItem {
+                        post: fixture.row(*post_id),
+                        sort_key: key(*date),
+                        railcar: None,
+                    })
+                    .collect()
+            };
+            let store = |before: Option<&str>, items: &[DbReaderPageItem]| {
+                ReaderStreamRepository::apply_dated_page(
+                    &fixture.conn,
+                    fixture.stream,
+                    before,
+                    items,
+                    &[],
+                )
+                .expect("the page is stored");
+            };
+            let trim = |keep: u64| {
+                ReaderStreamRepository::trim(&fixture.conn, fixture.stream, keep)
+                    .expect("the stream is trimmed");
+            };
+            let cached = || {
+                ReaderStreamRepository::select_items_without_content(&fixture.conn, fixture.stream)
+                    .expect("the stream is read")
+            };
+
+            for step in 0..60 {
+                clock += 2;
+                for _ in 0..random(7) {
+                    let same_date = server.iter().filter(|(date, _)| *date == clock).count();
+                    if random(2) == 0 || same_date == MAX_POSTS_PER_DATE {
+                        clock += 2;
+                    }
+                    let post = match random(6) {
+                        0 | 1 if !server.is_empty() => server.remove(random(server.len())).1,
+                        _ => {
+                            last_post += 1;
+                            last_post
+                        }
+                    };
+                    server.push((clock, post));
+                }
+                if server.len() > 3 && random(3) == 0 {
+                    server.remove(random(server.len()));
+                }
+
+                let items = cached();
+                let gap = items.iter().rposition(|item| item.gap_before);
+                // A later page is asked for from just past the post above it.
+                let above = match (random(4), gap, items.last()) {
+                    (0, Some(gap), _) => Some(&items[gap - 1]),
+                    (1, _, Some(last)) => Some(last),
+                    (2, _, Some(_)) => {
+                        trim(20);
+                        continue;
+                    }
+                    _ => None,
+                };
+                let before = above.map(|above| just_past(&above.sort_key));
+                let page = fetch(&server, before.as_deref());
+                if before.is_some() && random(3) == 0 {
+                    // A refresh finishes while the page is on its way.
+                    store(None, &fetch(&server, None));
+                    trim(6);
+                }
+                store(before.as_deref(), &page);
+
+                let items = cached();
+                let (Some(first), Some(last)) = (items.first(), items.last()) else {
+                    continue;
+                };
+                assert!(!first.gap_before, "seed {seed}, step {step}");
+                let missing = server.iter().find(|(date, post_id)| {
+                    let date = key(*date);
+                    let is_shown = items.iter().any(|item| item.post.identity.id == *post_id);
+                    if is_shown || date >= first.sort_key || date <= last.sort_key {
+                        return false;
+                    }
+                    // Its gap is before a post with its date, or before the next post down.
+                    let next = items
+                        .iter()
+                        .position(|item| item.sort_key < date)
+                        .expect("the last post is older");
+                    !items[..=next]
+                        .iter()
+                        .any(|item| item.sort_key <= date && item.gap_before)
+                });
+                assert_eq!(
+                    missing, None,
+                    "seed {seed}, step {step}: a post is missing with no gap"
+                );
+            }
+        }
+    }
+
+    fn entries(fixture: &Fixture, page: &[&str]) -> Vec<DbReaderPageEntry> {
+        page.iter()
+            .map(|entry| match entry.parse::<u64>() {
+                Ok(post_id) => DbReaderPageEntry::Post(DbReaderPageItem {
+                    post: fixture.row(post_id),
+                    sort_key: String::new(),
+                    railcar: None,
+                }),
+                Err(_) => DbReaderPageEntry::Card(entry.to_string()),
+            })
+            .collect()
+    }
+
+    /// The stream's cards, each with the post it comes after.
+    fn cards(fixture: &Fixture) -> Vec<(String, Option<ReaderSavedKey>)> {
+        ReaderStreamRepository::select_cards(&fixture.conn, fixture.stream)
+            .expect("the cards are read")
+            .into_iter()
+            .map(|card| (card.card, card.after_post))
+            .collect()
+    }
+
+    #[test]
+    fn test_a_first_page_replaces_a_stream_kept_in_the_servers_order() {
+        let fixture = Fixture::new();
+        let first = entries(&fixture, &["1", "2", "3"]);
+        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &first)
+            .expect("the first page is stored");
+        assert_eq!(fixture.shown(), ["1", "2", "3"]);
+
+        let more = entries(&fixture, &["4", "2", "5"]);
+        let added = ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more)
+            .expect("the later page is stored");
+        assert_eq!(added, 2);
+        assert_eq!(fixture.shown(), ["1", "2", "3", "4", "5"]);
+
+        // A refresh: the server's first page is now different.
+        let refreshed = entries(&fixture, &["6", "2", "6", "1"]);
+        let added =
+            ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &refreshed)
+                .expect("the first page is stored");
+        assert_eq!(added, 1);
+        assert_eq!(fixture.shown(), ["6", "2", "1"]);
+
+        // The next page goes after it, though earlier pages took later places.
+        let more = entries(&fixture, &["7"]);
+        ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more)
+            .expect("the later page is stored");
+        assert_eq!(fixture.shown(), ["6", "2", "1", "7"]);
+    }
+
+    #[test]
+    fn test_cards_keep_their_place_among_the_posts() {
+        let fixture = Fixture::new();
+        let first = entries(&fixture, &["sites", "1", "2", "tags", "3"]);
+        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &first)
+            .expect("the first page is stored");
+        assert_eq!(fixture.shown(), ["1", "2", "3"]);
+        assert_eq!(
+            cards(&fixture),
+            [
+                ("sites".to_string(), None),
+                ("tags".to_string(), Some(post_key(2)))
+            ]
+        );
+
+        // A later page's card goes after everything, and a post the stream has doesn't move.
+        let more = entries(&fixture, &["2", "4", "more sites"]);
+        ReaderStreamRepository::append_entries(&fixture.conn, fixture.stream, &more)
+            .expect("the later page is stored");
+        assert_eq!(fixture.shown(), ["1", "2", "3", "4"]);
+        assert_eq!(
+            cards(&fixture)[2],
+            ("more sites".to_string(), Some(post_key(4)))
+        );
+
+        // A refresh starts the cards again.
+        let refreshed = entries(&fixture, &["5", "new tags"]);
+        ReaderStreamRepository::replace_entries(&fixture.conn, fixture.stream, &refreshed)
+            .expect("the first page is stored");
+        assert_eq!(fixture.shown(), ["5"]);
+        assert_eq!(
+            cards(&fixture),
+            [("new tags".to_string(), Some(post_key(5)))]
+        );
+    }
+
+    #[test]
+    fn test_trim_removes_the_oldest_posts() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(4, 13), (3, 12), (2, 11), (1, 10)]);
+        let removed = ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 3)
+            .expect("the stream is trimmed");
+        assert_eq!(removed, 1);
+        assert_eq!(fixture.shown(), ["4", "3", "2"]);
+        assert_eq!(
+            ReaderStreamRepository::trim(&fixture.conn, fixture.stream, 3)
+                .expect("the stream is trimmed"),
+            0
+        );
+    }
+
+    #[test]
+    fn test_finish_page_keeps_what_is_known_of_the_end() {
+        let fixture = Fixture::new();
+        let stream = || {
+            ReaderStreamRepository::select(&fixture.conn, fixture.account, "following")
+                .expect("the stream is read")
+                .expect("the stream is stored")
+        };
+        assert_eq!(stream().has_more, None);
+
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
+        ReaderStreamRepository::finish_page(
+            &fixture.conn,
+            fixture.stream,
+            Some(false),
+            None,
+            Some(&now),
+        )
+        .expect("the page is recorded");
+        assert_eq!(stream().has_more, Some(false));
+        assert_eq!(stream().last_refreshed_at, Some(now));
+        let version = stream().version;
+
+        // A page that can't say whether there's more leaves it, and a later page isn't a refresh.
+        ReaderStreamRepository::finish_page(&fixture.conn, fixture.stream, None, None, None)
+            .expect("the page is recorded");
+        assert_eq!(stream().has_more, Some(false));
+        assert_eq!(stream().last_refreshed_at, Some(now));
+        assert_eq!(stream().version, version);
+    }
+
+    #[test]
+    fn test_unused_posts_are_deleted_and_used_ones_kept() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(2, 11), (1, 10)]);
+        fixture.row(3);
+        let saved = fixture.row(4);
+        ReaderSavedRepository::import_save(
+            &fixture.conn,
+            fixture.account,
+            &post_key(4),
+            Some(saved),
+            None,
+        )
+        .expect("the save is stored");
+
+        // Nothing is old enough yet.
+        let long_ago: WpGmtDateTime = "2020-01-01T00:00:00Z".parse().expect("the date is valid");
+        assert_eq!(
+            ReaderPostRepository::delete_unused(&fixture.conn, fixture.account, &long_ago)
+                .expect("the unused posts are deleted"),
+            0
+        );
+
+        // Post 3 is in no stream and isn't saved.
+        let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().expect("the date is valid");
+        assert_eq!(
+            ReaderPostRepository::delete_unused(&fixture.conn, fixture.account, &later)
+                .expect("the unused posts are deleted"),
+            1
+        );
+        assert_eq!(count(&fixture.conn, "reader_posts"), 3);
+        assert_eq!(fixture.shown(), ["2", "1"]);
+    }
+
+    #[test]
+    fn test_the_keys_of_saved_posts() {
+        let fixture = Fixture::new();
+        let feed_item = ReaderSavedKey::FeedItem {
+            feed_item_id: ReaderFeedItemId(789),
+        };
+        for key in [post_key(1), post_key(2), feed_item.clone()] {
+            ReaderSavedRepository::import_save(&fixture.conn, fixture.account, &key, None, None)
+                .expect("the save is stored");
+        }
+        ReaderSavedRepository::tap_unsave(&fixture.conn, fixture.account, &[post_key(2)])
+            .expect("the unsave is stored");
+
+        let keys = ReaderSavedRepository::select_saved_key_texts(&fixture.conn, fixture.account)
+            .expect("the keys are read");
+        assert_eq!(
+            keys,
+            [post_key(1), feed_item]
+                .iter()
+                .map(reader_saved_key_text)
+                .collect()
+        );
+    }
+
+    #[test]
+    fn test_stale_streams_are_deleted_except_the_one_to_keep() {
+        let fixture = Fixture::new();
+        fixture.page(None, &[(1, 10)]);
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
+        ReaderStreamRepository::finish_page(&fixture.conn, fixture.stream, None, None, Some(&now))
+            .expect("the page is recorded");
+        ReaderStreamRepository::get_or_create(&fixture.conn, fixture.account, "saved")
+            .expect("the stream is stored");
+
+        let later: WpGmtDateTime = "2999-01-01T00:00:00Z".parse().expect("the date is valid");
+        assert_eq!(
+            ReaderStreamRepository::delete_stale(&fixture.conn, fixture.account, &later, "saved")
+                .expect("the stale streams are deleted"),
+            1
+        );
+        assert_eq!(count(&fixture.conn, "reader_stream_items"), 0);
+        assert!(
+            ReaderStreamRepository::select(&fixture.conn, fixture.account, "saved")
+                .expect("the stream is stored")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn test_unreadable_posts_are_recorded_once_and_resolved() {
+        let fixture = Fixture::new();
+        let record = |sort_key: Option<String>, error: &str| {
+            ReaderUnreadablePostRepository::record(
+                &fixture.conn,
+                fixture.stream,
+                &post_key(9),
+                &identity(9),
+                sort_key.as_deref(),
+                error,
+                &"2026-11-18T09:00:00Z".parse().expect("the date is valid"),
+            )
+            .expect("the unreadable post is recorded")
+        };
+        record(Some(hour(12)), "a date that can't be read");
+        record(None, "still a date that can't be read");
+        assert_eq!(
+            ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream)
+                .expect("the unreadable posts are counted"),
+            1
+        );
+
+        let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream)
+            .expect("the unreadable posts are read");
+        assert_eq!(posts[0].identity, identity(9));
+        assert_eq!(posts[0].error, "still a date that can't be read");
+        // The second page didn't say where the post goes, so what the first said is kept.
+        assert_eq!(posts[0].sort_key, Some(hour(12)));
+        assert_eq!(posts[0].attempts, 0);
+
+        let now: WpGmtDateTime = "2026-11-18T10:00:00Z".parse().expect("the date is valid");
+        ReaderUnreadablePostRepository::record_attempt(
+            &fixture.conn,
+            posts[0].row_id,
+            &now,
+            "no better",
+        )
+        .expect("the attempt is recorded");
+        let posts = ReaderUnreadablePostRepository::select(&fixture.conn, fixture.stream)
+            .expect("the unreadable posts are read");
+        assert_eq!(posts[0].attempts, 1);
+        assert_eq!(posts[0].last_attempt_at, Some(now));
+
+        assert!(
+            ReaderUnreadablePostRepository::resolve(&fixture.conn, fixture.stream, &post_key(9))
+                .expect("the unreadable post is forgotten")
+        );
+        assert_eq!(
+            ReaderUnreadablePostRepository::count(&fixture.conn, fixture.stream)
+                .expect("the unreadable posts are counted"),
+            0
+        );
+    }
 }

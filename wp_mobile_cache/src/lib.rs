@@ -8,7 +8,7 @@ use crate::repository::entity_state::EntityStateRepository;
 use crate::repository::list_metadata::ListMetadataRepository;
 use crate::repository::reader::ReaderStreamRepository;
 use crate::repository::sites::SiteRepository;
-use crate::repository::wordpress_com_accounts::WordPressComAccountRepository;
+use crate::repository::wordpress_com_accounts::{ReaderOwner, WordPressComAccountRepository};
 use wp_api::parsed_url::ParsedUrl;
 use wp_api::wp_com::WpComSiteId;
 use wp_api::wp_com::me::WpComUserId;
@@ -127,6 +127,10 @@ pub enum DbTable {
     ReaderSavedPosts,
     /// The URLs the server stores as a saved post
     ReaderSavedPostUrls,
+    /// Posts a Reader stream's page had that couldn't be read
+    ReaderUnreadablePosts,
+    /// Cards in a Reader stream that aren't posts
+    ReaderStreamCards,
 }
 
 impl DbTable {
@@ -156,6 +160,8 @@ impl DbTable {
             DbTable::ReaderSavedState => "reader_saved_state",
             DbTable::ReaderSavedPosts => "reader_saved_posts",
             DbTable::ReaderSavedPostUrls => "reader_saved_post_urls",
+            DbTable::ReaderUnreadablePosts => "reader_unreadable_posts",
+            DbTable::ReaderStreamCards => "reader_stream_cards",
         }
     }
 }
@@ -198,6 +204,8 @@ impl TryFrom<&str> for DbTable {
             "reader_saved_state" => Ok(DbTable::ReaderSavedState),
             "reader_saved_posts" => Ok(DbTable::ReaderSavedPosts),
             "reader_saved_post_urls" => Ok(DbTable::ReaderSavedPostUrls),
+            "reader_unreadable_posts" => Ok(DbTable::ReaderUnreadablePosts),
+            "reader_stream_cards" => Ok(DbTable::ReaderStreamCards),
             _ => Err(DbTableError::UnknownTable(table_name.to_string())),
         }
     }
@@ -436,6 +444,15 @@ impl WpApiCache {
     ) -> Result<bool, SqliteDbError> {
         self.execute(|connection| WordPressComAccountRepository::delete(connection, user_id))
     }
+
+    /// Remove everything cached for a Reader user, such as their Reader posts and streams. For an
+    /// account it's the same as [`Self::remove_wordpress_com_account`]. For
+    /// [`ReaderOwner::SignedOut`] it removes what was kept while nobody was signed in.
+    ///
+    /// Returns `false` if the cache had nothing for them.
+    pub fn remove_reader_data(&self, owner: ReaderOwner) -> Result<bool, SqliteDbError> {
+        self.execute(|connection| WordPressComAccountRepository::delete_owner(connection, owner))
+    }
 }
 
 impl WpApiCache {
@@ -505,7 +522,7 @@ impl TryFrom<Connection> for WpApiCache {
     }
 }
 
-static MIGRATION_QUERIES: [&str; 16] = [
+static MIGRATION_QUERIES: [&str; 17] = [
     include_str!("../migrations/0001-create-sites-table.sql"),
     include_str!("../migrations/0002-create-posts-table.sql"),
     include_str!("../migrations/0003-create-term-relationships.sql"),
@@ -522,6 +539,7 @@ static MIGRATION_QUERIES: [&str; 16] = [
     include_str!("../migrations/0014-create-media-edit-context-table.sql"),
     include_str!("../migrations/0015-create-wordpress-com-account-and-reader-tables.sql"),
     include_str!("../migrations/0016-replace-media-edit-context-with-view-context.sql"),
+    include_str!("../migrations/0017-add-what-reader-streams-need.sql"),
 ];
 
 pub struct MigrationManager<'a> {
