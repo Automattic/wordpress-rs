@@ -21,6 +21,7 @@ class PluginsEndpointTest {
             username = testCredentials.adminUsername,
             password = testCredentials.adminPassword
         ),
+        TestLanguageProvider,
         emptyList(),
         NetworkAvailabilityProvider { true }
     )
@@ -30,6 +31,7 @@ class PluginsEndpointTest {
             username = testCredentials.subscriberUsername,
             password = testCredentials.subscriberPassword
         ),
+        TestLanguageProvider,
         emptyList(),
         NetworkAvailabilityProvider { true }
     )
