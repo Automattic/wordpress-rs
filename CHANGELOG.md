@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The WordPress.com Reader menu and tags, through `WpComApiClient::reader_tags` (`WPComApiClient.readerTags` in Swift). `menu` returns `ReaderMenu`, `tag` returns a tag as `ReaderTagResponse`, and `interests` the tags a new reader picks from. `follow_tags` and `unfollow_tag` follow and unfollow tags for the user, and answer with every tag the user follows.
 - The saved list can be ordered: `ReaderSavedPostsParams.order_by` takes a `ReaderSavedOrderBy` (when each post was saved, or when it was published), and `order` takes a `ReaderStreamOrder`.
 - `ReaderPostSaveIdentity::site_post` gives a Reader post's site and post IDs, or `None` for a feed item or a post missing either ID.
+- In Rust, `ParsedUrl` and `DbTable` implement `FromStr`, so `text.parse()` can make either from text. `TryFrom<&str>` still works.
 - **Internal:** `wp_serde_helper` has three more helpers for the shapes WordPress.com sends: `deserialize_u64_or_string_or_none_with_negative_as_none` (a count or ID that can be a string, negative, `false` or empty), `deserialize_f64_or_string_or_none` (a number that can be a string or `false`), and `deserialize_object_or_empty_as_none` (an object that can be `null`, `false`, `[]`, `{}` or `""`). Each returns an error for anything else.
 - **Internal:** `wp_com_e2e` has trials for the Reader streams, single posts, and menu and tags.
 
@@ -23,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
 - **Internal:** Bumped the pinned stable Rust toolchain from `1.100.1` to `1.101.0`.
-- **BREAKING:** In Rust, `ParsedUrl` and `DbTable` implement `FromStr` in place of `TryFrom<&str>`, so `ParsedUrl::try_from(text)` becomes `ParsedUrl::parse(text)`, and `DbTable::try_from(text)` becomes `text.parse::<DbTable>()`. Swift and Kotlin don't change.
 - A post that a page of the Following, site or feed stream, or of the saved list, can't read no longer fails the page. It's listed in the page's `unreadable_posts`, with its IDs and date when those can be read. A date that can't be read is kept as text in `ReaderUnreadablePost.unreadable_date`. A date in a page's `date_range` that can't be read is kept as text in `ReaderDateRange.unreadable_before` or `unreadable_after`.
 - A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
 - **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.

@@ -326,7 +326,7 @@ impl SiteApiType {
         }
         if let Some(api_root) = &args.api_root {
             // Explicit api_root takes priority for wp.org/Jetpack
-            let parsed = ParsedUrl::parse(api_root.as_str())
+            let parsed = ParsedUrl::try_from(api_root.as_str())
                 .map_err(|_| anyhow!("Invalid api_root URL: {api_root}"))?;
             return Ok(SiteApiType::WpOrg {
                 api_root: Arc::new(parsed),

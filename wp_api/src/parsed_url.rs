@@ -364,6 +364,14 @@ impl FromStr for ParsedUrl {
     }
 }
 
+impl TryFrom<&str> for ParsedUrl {
+    type Error = ParseUrlError;
+
+    fn try_from(input: &str) -> Result<Self, Self::Error> {
+        Self::parse(input)
+    }
+}
+
 impl From<Url> for ParsedUrl {
     fn from(input: Url) -> Self {
         Self::new(input)
@@ -400,7 +408,7 @@ mod tests {
     // https://www.unicode.org/reports/tr46/#Validity_Criteria
     #[case("https://xn--u-ccb.com", ParseUrlError::IdnaError)]
     fn parse_url_error(#[case] input: &str, #[case] expected_err: ParseUrlError) {
-        assert_eq!(ParsedUrl::from_str(input).unwrap_err(), expected_err);
+        assert_eq!(ParsedUrl::try_from(input).unwrap_err(), expected_err);
     }
 
     #[rstest]
