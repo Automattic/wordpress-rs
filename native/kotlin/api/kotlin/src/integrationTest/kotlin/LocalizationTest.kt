@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test
 import uniffi.wp_api.AutoDiscoveryAttemptFailure
 import uniffi.wp_api.FetchAndParseApiRootFailure
 import uniffi.wp_api.FindApiRootFailure
+import uniffi.wp_api.NotificationTab
 import uniffi.wp_api.ParseUrlException
 import uniffi.wp_api.ParsedUrl
 import uniffi.wp_api.RequestExecutionErrorReason
@@ -98,6 +99,14 @@ class LocalizationTest {
         assertEquals(
             "The Internet connection appears to be offline.",
             offline.localizedDescription(enUs),
+        )
+    }
+
+    @Test
+    fun notificationTabsHaveTheirNames() {
+        assertEquals(
+            listOf("All", "Unread", "Comments", "Subscribers", "Likes"),
+            NotificationTab.entries.map { it.localizedDescription(enUs) },
         )
     }
 }

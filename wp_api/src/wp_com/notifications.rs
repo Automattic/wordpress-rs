@@ -28,6 +28,7 @@ use crate::{
     wp_content_u64_id,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 use wp_serde_helper::LenientVec;
 
@@ -849,12 +850,20 @@ pub struct NotificationsResponse {
     pub unparsable_notes: Vec<UnparsableNotification>,
     /// The account's seen time, which apps set to the time of the newest note the user has seen.
     pub last_seen_time: WpGmtDateTime,
+    /// Whether the server ran low on time or memory and stopped early. The notes it left out come
+    /// after these: ask again, or page on from the last note, to get them. When the page has no notes,
+    /// ask for the notes one at a time: the server doesn't stop early for a single note.
+    #[uniffi(default = false)]
+    pub incomplete: bool,
 }
 
 #[derive(Deserialize)]
 struct RawNotificationsResponse {
     notes: LenientVec<WpComNotification>,
     last_seen_time: WpGmtDateTime,
+    /// Sent only when it's true.
+    #[serde(default)]
+    incomplete: bool,
 }
 
 impl From<RawNotificationsResponse> for NotificationsResponse {
@@ -864,12 +873,76 @@ impl From<RawNotificationsResponse> for NotificationsResponse {
             notes,
             unparsable_notes,
             last_seen_time: raw.last_seen_time,
+            incomplete: raw.incomplete,
+        }
+    }
+}
+
+/// A page of notes, each with its JSON as the API sent it, for a cache that stores notes.
+///
+/// Store the JSON rather than the parsed note: a later version of the library can then read fields
+/// from it that this version doesn't have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(from = "RawNotificationsWithJsonResponse")]
+pub struct NotificationsWithJsonResponse {
+    /// The notes, newest first, without any in [`Self::unparsable_notes`].
+    pub notes: Vec<NotificationWithJson>,
+    /// The notes on the page that couldn't be parsed. Almost always empty.
+    #[uniffi(default = [])]
+    pub unparsable_notes: Vec<UnparsableNotification>,
+    /// The account's seen time, which apps set to the time of the newest note the user has seen.
+    pub last_seen_time: WpGmtDateTime,
+    /// Whether the server ran low on time or memory and stopped early. The notes it left out come
+    /// after these: ask again, or page on from the last note, to get them. When the page has no notes,
+    /// ask for the notes one at a time: the server doesn't stop early for a single note.
+    #[uniffi(default = false)]
+    pub incomplete: bool,
+}
+
+/// A note, and the JSON it was parsed from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
+pub struct NotificationWithJson {
+    pub note: WpComNotification,
+    /// The note's JSON object, exactly as the API sent it.
+    pub json: String,
+}
+
+/// Reads the note's own JSON object, not the `note` and `json` pair that `Serialize` writes.
+impl<'de> Deserialize<'de> for NotificationWithJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let json = Box::<RawValue>::deserialize(deserializer)?;
+        let note = serde_json::from_str(json.get()).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            note,
+            json: json.get().to_string(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawNotificationsWithJsonResponse {
+    notes: LenientVec<NotificationWithJson>,
+    last_seen_time: WpGmtDateTime,
+    /// Sent only when it's true.
+    #[serde(default)]
+    incomplete: bool,
+}
+
+impl From<RawNotificationsWithJsonResponse> for NotificationsWithJsonResponse {
+    fn from(raw: RawNotificationsWithJsonResponse) -> Self {
+        let (notes, unparsable_notes) = sort_notes(raw.notes);
+        Self {
+            notes,
+            unparsable_notes,
+            last_seen_time: raw.last_seen_time,
+            incomplete: raw.incomplete,
         }
     }
 }
 
 /// A page of notes' IDs and hashes, newest first. Comparing them with the hashes your app stored
-/// from an earlier request shows which notes changed.
+/// from an earlier request shows which notes to fetch again. It can miss a change: a new event, such
+/// as another like, leaves a note's hash as it was until the server builds the whole note again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 #[serde(from = "RawNotificationHashesResponse")]
 pub struct NotificationHashesResponse {
@@ -1204,6 +1277,9 @@ mod de {
     }
 }
 
+mod tab;
+pub use tab::NotificationTab;
+
 mod writes;
 pub use writes::{
     NotificationReadChange, NotificationReadChanges, NotificationsReadAllParams,
@@ -1438,6 +1514,30 @@ mod tests {
         );
     }
 
+    /// Each note keeps its JSON exactly as it came, with its spacing and the fields the model
+    /// doesn't have. A note that can't be parsed is listed as on a page without JSON.
+    #[test]
+    fn test_deserialize_notes_with_json() {
+        let kept_json = r#"{ "a_later_field": {"x": [1, 2]}, "id": 10000000002, "type": "like", "read": 1, "timestamp": "2026-01-02T03:04:05+00:00", "icon": "", "noticon": "", "url": "", "note_hash": 4000000002, "subject": [] }"#;
+        let page: NotificationsWithJsonResponse = serde_json::from_str(&format!(
+            r#"{{"last_seen_time":"1767312000","notes":[{kept_json},{{"id":10000000001,"type":"follow"}}]}}"#
+        ))
+        .expect("the page parses");
+
+        let [kept] = &page.notes[..] else {
+            panic!("Expected one note");
+        };
+        assert_eq!(kept.json, kept_json);
+        assert_eq!(kept.note.id, NotificationId(10_000_000_002));
+        assert!(kept.note.read);
+        let [unparsable] = &page.unparsable_notes[..] else {
+            panic!("Expected one unparsable note");
+        };
+        assert_eq!(unparsable.id, Some(NotificationId(10_000_000_001)));
+        assert_eq!(unparsable.note_type.as_deref(), Some("follow"));
+        assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
+    }
+
     #[test]
     fn test_deserialize_note_hashes() {
         let page: NotificationHashesResponse = serde_json::from_str(include_str!(
@@ -1492,6 +1592,16 @@ mod tests {
         assert!(page.notes.is_empty());
         assert!(page.unparsable_notes.is_empty());
         assert_eq!(page.last_seen_time, date("2026-01-02T00:00:00Z"));
+    }
+
+    #[rstest]
+    #[case::cut_short(r#"{"last_seen_time":1767312000,"notes":[],"incomplete":true}"#, true)]
+    #[case::whole(r#"{"last_seen_time":1767312000,"notes":[]}"#, false)]
+    fn test_a_page_says_when_the_server_cut_it_short(#[case] json: &str, #[case] expected: bool) {
+        assert_eq!(page(json).incomplete, expected);
+        let with_json: NotificationsWithJsonResponse =
+            serde_json::from_str(json).expect("the page parses");
+        assert_eq!(with_json.incomplete, expected);
     }
 
     /// A note that can't be parsed is listed with whatever of its ID and type could be parsed, and

@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ReaderPostSaveIdentity::site_post` gives a Reader post's site and post IDs, or `None` for a feed item or a post missing either ID.
 - **Internal:** `wp_serde_helper` has three more helpers for the shapes WordPress.com sends: `deserialize_u64_or_string_or_none_with_negative_as_none` (a count or ID that can be a string, negative, `false` or empty), `deserialize_f64_or_string_or_none` (a number that can be a string or `false`), and `deserialize_object_or_empty_as_none` (an object that can be `null`, `false`, `[]`, `{}` or `""`). Each returns an error for anything else.
 - **Internal:** `wp_com_e2e` has trials for the Reader streams, single posts, and menu and tags.
+- `NotificationTab`, the tabs of WordPress.com's web notifications panel: All, Unread, Comments, Subscribers and Likes. Each has a name to show: `localizedText` in Swift and `localizedDescription()` in Kotlin. The names are in English until they're translated.
+- `WpComApiClient::notifications().list_with_json`, which returns the same page of notes as `list`, each with its JSON as the API sent it. An app that stores the JSON can parse its notes again with a later version of the library, which may read fields this one doesn't.
+- `NotificationsResponse.incomplete`, which is `true` when WordPress.com ran low on time or memory and left notes off the end of the page. `NotificationsWithJsonResponse` has it too.
+- **Internal:** `wp_mobile_cache` has tables for WordPress.com notifications, and `NotificationRepository` to read and write them. For each account, they keep its notes, as the JSON the API sent, and how far each tab has loaded older ones. Removing the account with `remove_wordpress_com_account` deletes all of it.
 
 ### Changed
 

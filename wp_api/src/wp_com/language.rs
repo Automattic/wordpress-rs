@@ -1484,6 +1484,17 @@ mod tests {
         assert_eq!(WPComLanguage::from_id(0), None);
     }
 
+    /// The notifications cache stores a language as its slug and reads it back.
+    #[test]
+    fn test_every_language_is_found_by_its_slug() {
+        for language in WPComLanguage::all() {
+            assert_eq!(
+                WPComLanguage::from_slug(language.slug_str()),
+                Some(language)
+            );
+        }
+    }
+
     #[test]
     fn test_from_slug() {
         // Test valid slugs
