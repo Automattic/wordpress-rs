@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fmt::Display;
 use std::fmt::Write;
+use std::str::FromStr;
 use std::sync::Arc;
 use url::{Position, Url};
 use wp_localization::{MessageBundle, WpMessages, WpSupportsLocalization};
@@ -355,10 +356,10 @@ fn php_query_var_name(name: &str) -> String {
     key.replace(['.', ' ', '['], "_")
 }
 
-impl TryFrom<&str> for ParsedUrl {
-    type Error = ParseUrlError;
+impl FromStr for ParsedUrl {
+    type Err = ParseUrlError;
 
-    fn try_from(input: &str) -> Result<Self, Self::Error> {
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
         Self::parse(input)
     }
 }
@@ -399,7 +400,7 @@ mod tests {
     // https://www.unicode.org/reports/tr46/#Validity_Criteria
     #[case("https://xn--u-ccb.com", ParseUrlError::IdnaError)]
     fn parse_url_error(#[case] input: &str, #[case] expected_err: ParseUrlError) {
-        assert_eq!(ParsedUrl::try_from(input).unwrap_err(), expected_err);
+        assert_eq!(ParsedUrl::from_str(input).unwrap_err(), expected_err);
     }
 
     #[rstest]

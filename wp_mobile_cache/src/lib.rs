@@ -2,6 +2,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::Action;
 use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput};
 use rusqlite::{Connection, Result as SqliteResult, params};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use crate::repository::entity_state::EntityStateRepository;
@@ -173,10 +174,10 @@ pub enum DbTableError {
     UnknownTable(String),
 }
 
-impl TryFrom<&str> for DbTable {
-    type Error = DbTableError;
+impl FromStr for DbTable {
+    type Err = DbTableError;
 
-    fn try_from(table_name: &str) -> Result<Self, Self::Error> {
+    fn from_str(table_name: &str) -> Result<Self, Self::Err> {
         match table_name {
             "posts_edit_context" => Ok(DbTable::PostsEditContext),
             "posts_view_context" => Ok(DbTable::PostsViewContext),
@@ -368,7 +369,7 @@ impl WpApiCache {
         self.execute(|connection| {
             if let Err(e) = connection.update_hook(Some(
                 move |action: Action, db_name: &str, table_name: &str, row_id: i64| {
-                    match DbTable::try_from(table_name) {
+                    match DbTable::from_str(table_name) {
                         Ok(table) => {
                             let hook_data = UpdateHook {
                                 action: action.into(),
@@ -923,7 +924,7 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         for table in tables {
-            let db_table = DbTable::try_from(table.as_str()).unwrap_or_else(|_| {
+            let db_table = DbTable::from_str(table.as_str()).unwrap_or_else(|_| {
                 panic!("{table} has no DbTable, so observers never hear of it")
             });
             assert_eq!(db_table.table_name(), table);

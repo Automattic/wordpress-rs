@@ -246,7 +246,7 @@ mod tests {
     #[fixture]
     pub fn fixture_wp_org_site_api_url_resolver() -> Arc<dyn ApiUrlResolver> {
         Arc::new(WpOrgSiteApiUrlResolver::new(
-            ParsedUrl::try_from(EXAMPLE_WP_JSON_URL)
+            ParsedUrl::parse(EXAMPLE_WP_JSON_URL)
                 .expect("Example wp json url is valid")
                 .into(),
         ))

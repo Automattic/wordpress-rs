@@ -453,7 +453,7 @@ mod tests {
         #[case] expected_result: Result<(), OAuthResponseUrlError>,
     ) {
         assert_eq!(
-            extract_login_details_from_url(ParsedUrl::try_from(input).unwrap().into()),
+            extract_login_details_from_url(ParsedUrl::parse(input).unwrap().into()),
             expected_result.map(|_| WpApiApplicationPasswordDetails {
                 site_url: "http://example.com".to_string(),
                 user_login: "test".to_string(),
