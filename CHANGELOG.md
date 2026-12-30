@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.
 - A Reader post tag's `slug` is percent-decoded. The API sends a slug that isn't ASCII percent-encoded, as `%e5%86%99%e7%9c%9f` for `写真`.
 
+### Fixed
+
+- `WPComLanguage`'s display name for Central Kurdish (`ckb`) is `کوردیی ناوەندی`, the name WordPress.com uses.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added
