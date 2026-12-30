@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 
 const XCFRAMEWORK_OUTPUT_PATH: &str = "target/libwordpressFFI.xcframework";
 const LIBRARY_FILENAME: &str = "libwp_mobile.a";
@@ -271,10 +272,10 @@ enum ApplePlatform {
     WatchOS,
 }
 
-impl TryFrom<&str> for ApplePlatform {
-    type Error = anyhow::Error;
+impl FromStr for ApplePlatform {
+    type Err = anyhow::Error;
 
-    fn try_from(s: &str) -> std::result::Result<Self, anyhow::Error> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "darwin" => Ok(ApplePlatform::MacOS),
             "ios" => Ok(ApplePlatform::IOS),
@@ -309,7 +310,7 @@ impl LibraryGroupId {
         let os: ApplePlatform = parts
             .next()
             .with_context(|| format!("No OS in target: {target}"))?
-            .try_into()?;
+            .parse()?;
 
         let output = Command::new("rustc")
             .env("RUSTC_BOOTSTRAP", "1")

@@ -2,6 +2,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::Action;
 use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput};
 use rusqlite::{Connection, Result as SqliteResult, params};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use crate::repository::entity_state::EntityStateRepository;
@@ -173,10 +174,10 @@ pub enum DbTableError {
     UnknownTable(String),
 }
 
-impl TryFrom<&str> for DbTable {
-    type Error = DbTableError;
+impl FromStr for DbTable {
+    type Err = DbTableError;
 
-    fn try_from(table_name: &str) -> Result<Self, Self::Error> {
+    fn from_str(table_name: &str) -> Result<Self, Self::Err> {
         match table_name {
             "posts_edit_context" => Ok(DbTable::PostsEditContext),
             "posts_view_context" => Ok(DbTable::PostsViewContext),
@@ -200,6 +201,14 @@ impl TryFrom<&str> for DbTable {
             "reader_saved_post_urls" => Ok(DbTable::ReaderSavedPostUrls),
             _ => Err(DbTableError::UnknownTable(table_name.to_string())),
         }
+    }
+}
+
+impl TryFrom<&str> for DbTable {
+    type Error = DbTableError;
+
+    fn try_from(table_name: &str) -> Result<Self, Self::Error> {
+        table_name.parse()
     }
 }
 

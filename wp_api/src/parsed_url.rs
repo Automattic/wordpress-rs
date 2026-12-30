@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fmt::Display;
 use std::fmt::Write;
+use std::str::FromStr;
 use std::sync::Arc;
 use url::{Position, Url};
 use wp_localization::{MessageBundle, WpMessages, WpSupportsLocalization};
@@ -353,6 +354,14 @@ fn php_query_var_name(name: &str) -> String {
         _ => name,
     };
     key.replace(['.', ' ', '['], "_")
+}
+
+impl FromStr for ParsedUrl {
+    type Err = ParseUrlError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        Self::parse(input)
+    }
 }
 
 impl TryFrom<&str> for ParsedUrl {
