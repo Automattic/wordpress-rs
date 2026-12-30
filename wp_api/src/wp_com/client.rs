@@ -81,6 +81,7 @@ use crate::{
     api_client_generate_api_client, api_client_generate_endpoint_impl,
     api_client_generate_request_builder,
     auth::WpAuthenticationProvider,
+    language::WpLanguageProvider,
     request::endpoint::ApiUrlResolver,
     wp_com::endpoint::{
         WpComApiClientInternalUrlResolver,
@@ -88,7 +89,6 @@ use crate::{
         segments_endpoint::{SegmentsRequestBuilder, SegmentsRequestExecutor},
         sites_endpoint::{SitesRequestBuilder, SitesRequestExecutor},
     },
-    wp_com::language::WpComLanguageProvider,
 };
 use std::sync::Arc;
 
@@ -153,8 +153,9 @@ pub struct WpComApiRequestBuilder {
 impl WpComApiRequestBuilder {
     pub fn new(
         auth_provider: Arc<WpAuthenticationProvider>,
-        language_provider: Option<Arc<dyn WpComLanguageProvider>>,
+        language_provider: Arc<dyn WpLanguageProvider>,
     ) -> Self {
+        let language_provider = Some(language_provider);
         let api_url_resolver: Arc<dyn ApiUrlResolver> =
             Arc::new(WpComApiClientInternalUrlResolver::default());
         api_client_generate_request_builder!(

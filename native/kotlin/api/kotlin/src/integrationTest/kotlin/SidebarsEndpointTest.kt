@@ -16,6 +16,7 @@ class SidebarsEndpointTest {
             username = testCredentials.subscriberUsername,
             password = testCredentials.subscriberPassword
         ),
+        TestLanguageProvider,
         emptyList(),
         NetworkAvailabilityProvider { true }
     )

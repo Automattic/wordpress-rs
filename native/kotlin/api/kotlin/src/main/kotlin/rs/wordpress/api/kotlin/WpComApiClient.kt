@@ -11,19 +11,15 @@ import uniffi.wp_api.WpApiException
 import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAppNotifier
 import uniffi.wp_api.WpAuthenticationProvider
-import uniffi.wp_api.WpComLanguageProvider
+import uniffi.wp_api.WpLanguageProvider
 
 class WpComApiClient(
     authProvider: WpAuthenticationProvider,
+    private val languageProvider: WpLanguageProvider,
     private val requestExecutor: RequestExecutor,
     private val appNotifier: WpAppNotifier = EmptyAppNotifier(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val errorLogger: RequestErrorLogger? = null,
-    /**
-     * Supplies the language every request asks WordPress.com to localize its response to.
-     * Leave it `null` to send no locale and let the server choose.
-     */
-    private val languageProvider: WpComLanguageProvider? = null
+    private val errorLogger: RequestErrorLogger? = null
 ) {
 
     /**
@@ -34,19 +30,19 @@ class WpComApiClient(
     @Suppress("LongParameterList")
     constructor(
         authProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         interceptors: List<Interceptor>,
         networkAvailabilityProvider: NetworkAvailabilityProvider,
         appNotifier: WpAppNotifier = EmptyAppNotifier(),
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
-        errorLogger: RequestErrorLogger? = null,
-        languageProvider: WpComLanguageProvider? = null
+        errorLogger: RequestErrorLogger? = null
     ) : this(
         authProvider,
+        languageProvider,
         requestExecutor = WpRequestExecutor(interceptors, networkAvailabilityProvider),
         appNotifier,
         dispatcher,
-        errorLogger,
-        languageProvider
+        errorLogger
     )
 
     // Don't expose `WpRequestBuilder` directly so we can control how it's used

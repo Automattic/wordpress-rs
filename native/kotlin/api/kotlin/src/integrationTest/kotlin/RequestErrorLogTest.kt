@@ -123,6 +123,7 @@ class RequestErrorLogTest {
     private fun apiClient(errorLogger: RequestErrorLogger) = WpApiClient(
         wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
         authProvider = WpAuthenticationProvider.none(),
+        languageProvider = TestLanguageProvider,
         requestExecutor = executor(),
         errorLogger = errorLogger
     )

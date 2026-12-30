@@ -271,7 +271,7 @@ pub struct ReaderMenuParams {
     /// to others, such as `es-mx`, `de-ch` and `de_formal` (send `es` or `de`), to `zh` (send
     /// `zh-cn`), and to a language it doesn't know. Measured on 2026-11-20. `_locale` changes nothing.
     ///
-    /// It's sent after the `locale` a [`crate::wp_com::language::WpComLanguageProvider`] adds, and the
+    /// It's sent after the `locale` a [`crate::language::WpLanguageProvider`] adds, and the
     /// API reads the last one.
     #[uniffi(default = None)]
     pub locale: Option<String>,
@@ -454,7 +454,7 @@ pub struct ReaderInterestsParams {
     /// know. Measured on 2026-11-20. `locale` changes nothing.
     ///
     /// `_locale` is a global parameter of the WordPress REST API, read whether or not a route lists
-    /// it. It's sent after the one a [`crate::wp_com::language::WpComLanguageProvider`] adds, and
+    /// it. It's sent after the one a [`crate::language::WpLanguageProvider`] adds, and
     /// the API reads the last one.
     #[uniffi(default = None)]
     #[field_name("_locale")]

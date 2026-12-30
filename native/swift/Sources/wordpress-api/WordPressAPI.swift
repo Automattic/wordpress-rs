@@ -28,12 +28,14 @@ public final class WordPressAPI: Sendable {
         notifyingDelegate: URLSessionTaskDelegate? = nil,
         siteInfo: SiteInfo,
         authentication: WpAuthentication,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: MiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil
     ) {
         self.init(
             siteInfo: siteInfo,
             authenticationProvider: .staticWithAuth(auth: authentication),
+            languageProvider: languageProvider,
             executor: WpRequestExecutor(urlSession: urlSession, notifyingDelegate: notifyingDelegate),
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier
@@ -44,12 +46,14 @@ public final class WordPressAPI: Sendable {
         urlSession: URLSession,
         siteInfo: SiteInfo,
         authenticationProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: MiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil
     ) {
         self.init(
             siteInfo: siteInfo,
             authenticationProvider: authenticationProvider,
+            languageProvider: languageProvider,
             executor: WpRequestExecutor(urlSession: urlSession),
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier
@@ -61,12 +65,14 @@ public final class WordPressAPI: Sendable {
         notifyingDelegate: URLSessionTaskDelegate? = nil,
         siteInfo: SiteInfo,
         authenticationProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: MiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil
     ) {
         self.init(
             siteInfo: siteInfo,
             authenticationProvider: authenticationProvider,
+            languageProvider: languageProvider,
             executor: WpRequestExecutor(urlSession: urlSession, notifyingDelegate: notifyingDelegate),
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier
@@ -80,6 +86,7 @@ public final class WordPressAPI: Sendable {
         apiRootUrl: ParsedUrl,
         username: String,
         password: String,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: MiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil
     ) {
@@ -94,6 +101,7 @@ public final class WordPressAPI: Sendable {
         self.init(
             siteInfo: siteInfo,
             authenticationProvider: .dynamic(dynamicAuthenticationProvider: provider),
+            languageProvider: languageProvider,
             executor: executor,
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier
@@ -106,6 +114,7 @@ public final class WordPressAPI: Sendable {
         details: AutoDiscoveryAttemptSuccess,
         username: String,
         password: String,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: MiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil
     ) {
@@ -123,6 +132,7 @@ public final class WordPressAPI: Sendable {
         self.init(
             siteInfo: siteInfo,
             authenticationProvider: .dynamic(dynamicAuthenticationProvider: provider),
+            languageProvider: languageProvider,
             executor: executor,
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier
@@ -133,6 +143,7 @@ public final class WordPressAPI: Sendable {
         urlSession: URLSession = .shared,
         siteInfo: SiteInfo,
         authenticationProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         executor: SafeRequestExecutor,
         middlewarePipeline: MiddlewarePipeline,
         appNotifier: WpAppNotifier?
@@ -143,7 +154,8 @@ public final class WordPressAPI: Sendable {
             authProvider: authenticationProvider,
             requestExecutor: executor,
             middlewarePipeline: middlewarePipeline,
-            appNotifier: appNotifier ?? EmptyAppNotifier()
+            appNotifier: appNotifier ?? EmptyAppNotifier(),
+            languageProvider: languageProvider
         )
         self.requestBuilder = UniffiWpApiClient(
             apiUrlResolver: siteInfo.apiUrlResolver(),

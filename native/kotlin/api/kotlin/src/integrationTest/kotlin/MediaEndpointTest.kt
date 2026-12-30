@@ -102,6 +102,7 @@ class MediaEndpointTest {
         val clientWithProgress = WpApiClient(
             wpOrgSiteApiRootUrl = TestCredentials.INSTANCE.apiRootUrl,
             authProvider = authProvider,
+            languageProvider = TestLanguageProvider,
             requestExecutor = requestExecutor
         )
 
@@ -153,6 +154,7 @@ class MediaEndpointTest {
         return WpApiClient(
             wpOrgSiteApiRootUrl = testCredentials.apiRootUrl,
             authProvider = authProvider,
+            languageProvider = TestLanguageProvider,
             requestExecutor = requestExecutor
         )
     }

@@ -89,6 +89,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -128,6 +129,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -168,6 +170,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -212,6 +215,7 @@ class WpRequestExecutorTest {
             val apiClient = WpApiClient(
                 wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
                 authProvider = WpAuthenticationProvider.none(),
+                languageProvider = TestLanguageProvider,
                 requestExecutor = executor
             )
 
@@ -249,6 +253,7 @@ class WpRequestExecutorTest {
             val apiClient = WpApiClient(
                 wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
                 authProvider = WpAuthenticationProvider.none(),
+                languageProvider = TestLanguageProvider,
                 requestExecutor = executor,
                 errorLogger = WpRequestErrorLogger { message -> loggedErrors.add(message) }
             )
@@ -283,6 +288,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = WpRequestExecutor(
                 httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient.Builder().eventListener(callEvents).build()),
                 networkAvailabilityProvider = NetworkAvailabilityProvider { true }
@@ -328,6 +334,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = WpRequestExecutor(
                 httpClient = WpHttpClient.CustomOkHttpClient(OkHttpClient.Builder().eventListener(callEvents).build()),
                 networkAvailabilityProvider = NetworkAvailabilityProvider { true },
@@ -372,6 +379,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(refusedUrl.toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -554,6 +562,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -599,6 +608,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(url).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -646,6 +656,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -673,6 +684,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(NON_WEB_API_ROOT).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -696,6 +708,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(NON_WEB_API_ROOT).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -739,6 +752,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -776,6 +790,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.staticWithAuth(WpAuthentication.Nonce(nonce = nonce)),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -807,6 +822,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.staticWithAuth(WpAuthentication.Bearer(token = "tökén")),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 
@@ -900,6 +916,7 @@ class WpRequestExecutorTest {
         val apiClient = WpApiClient(
             wpOrgSiteApiRootUrl = URI(mockWebServer.url("/wp-json").toString()).toURL(),
             authProvider = WpAuthenticationProvider.none(),
+            languageProvider = TestLanguageProvider,
             requestExecutor = executor
         )
 

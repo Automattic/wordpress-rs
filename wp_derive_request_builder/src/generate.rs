@@ -246,7 +246,7 @@ fn generate_async_request_executor(
             pub fn new(api_url_resolver: #static_api_url_resolver, delegate: #static_delegate_type) -> Self {
                 Self {
                     api_url_resolver: api_url_resolver.clone(),
-                    request_builder: #generated_request_builder_ident::new(api_url_resolver, delegate.auth_provider.clone(), delegate.language_provider.clone()),
+                    request_builder: #generated_request_builder_ident::new(api_url_resolver, delegate.auth_provider.clone(), Some(delegate.language_provider.clone())),
                     delegate,
                 }
             }
@@ -374,8 +374,11 @@ fn generate_endpoint_type(config: &Config, parsed_enum: &ParsedEnum) -> TokenStr
             fn_body_query_pairs(&config.crate_ident, params_type.as_ref(), request_type);
         let additional_query_pairs =
             fn_body_additional_query_pairs(&parsed_enum.enum_ident, &variant.variant_ident);
-        let locale_query_pair =
-            fn_body_locale_query_pair(&parsed_enum.enum_ident, &variant.variant_ident);
+        let language_query_pair = fn_body_language_query_pair(
+            &config.crate_ident,
+            &parsed_enum.enum_ident,
+            &variant.variant_ident,
+        );
 
         ContextAndFilterHandler::from_request_type(
             request_type,
@@ -401,7 +404,7 @@ fn generate_endpoint_type(config: &Config, parsed_enum: &ParsedEnum) -> TokenStr
                     #url_from_api_url_resolver
                     // Appended before the request's own params so that an endpoint
                     // declaring its own locale parameter overrides this one.
-                    #locale_query_pair
+                    #language_query_pair
                     #context_query_pair
                     #query_pairs
                     #additional_query_pairs
@@ -420,7 +423,7 @@ fn generate_endpoint_type(config: &Config, parsed_enum: &ParsedEnum) -> TokenStr
         }
 
         impl #generated_endpoint_ident {
-            /// Builds URLs without a locale query parameter, whatever the namespace.
+            /// Builds URLs that don't ask for a language.
             pub fn new(api_url_resolver: #static_api_url_resolver) -> Self {
                 Self { api_url_resolver, language_provider: None }
             }
@@ -573,7 +576,7 @@ impl ConfigStaticTypes {
             api_endpoint_url: quote! { #crate_ident::request::endpoint::ApiEndpointUrl },
             inner_request_builder: quote! { #crate_ident::request::InnerRequestBuilder },
             auth_provider: quote! { std::sync::Arc<#crate_ident::auth::WpAuthenticationProvider> },
-            language_provider: quote! { Option<std::sync::Arc<dyn #crate_ident::wp_com::language::WpComLanguageProvider>> },
+            language_provider: quote! { Option<std::sync::Arc<dyn #crate_ident::language::WpLanguageProvider>> },
             wp_network_request: quote! { #crate_ident::request::WpNetworkRequest },
             wp_multipart_form_request: quote! { #crate_ident::request::WpMultipartFormRequest },
         }

@@ -3,6 +3,7 @@ use crate::{
     api_client::WpApiClientDelegate,
     api_client_generate_api_client, api_client_generate_endpoint_impl,
     auth::WpAuthenticationProvider,
+    language::WpLanguageProvider,
     parsed_url::ParsedUrl,
     request::endpoint::{ApiUrlResolver, WpOrgSiteApiUrlResolver},
 };
@@ -16,18 +17,28 @@ impl JetpackApiRequestBuilder {
     pub fn new(
         api_url_resolver: Arc<dyn ApiUrlResolver>,
         auth_provider: Arc<WpAuthenticationProvider>,
+        language_provider: Arc<dyn WpLanguageProvider>,
     ) -> Self {
         Self {
-            // The Jetpack namespace doesn't read a locale query parameter.
-            connection: ConnectionRequestBuilder::new(api_url_resolver, auth_provider, None).into(),
+            connection: ConnectionRequestBuilder::new(
+                api_url_resolver,
+                auth_provider,
+                Some(language_provider),
+            )
+            .into(),
         }
     }
 
     pub fn with_api_root_url(
         api_root_url: Arc<ParsedUrl>,
         auth_provider: Arc<WpAuthenticationProvider>,
+        language_provider: Arc<dyn WpLanguageProvider>,
     ) -> Self {
-        Self::new(jetpack_api_url_resolver(api_root_url), auth_provider)
+        Self::new(
+            jetpack_api_url_resolver(api_root_url),
+            auth_provider,
+            language_provider,
+        )
     }
 }
 

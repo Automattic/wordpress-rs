@@ -1,4 +1,5 @@
-use super::{AsNamespace, DerivedRequest, WpNamespace};
+use super::{ApiUrlResolver, AsNamespace, DerivedRequest, WpNamespace};
+use crate::language::LanguageParam;
 use wp_derive_request_builder::WpDerivedRequest;
 
 // The Abilities API's run route, `wp-abilities/v1/abilities/<name>/run`, which
@@ -39,6 +40,13 @@ impl DerivedRequest for AbilitiesRequest {
     fn namespace(&self) -> impl AsNamespace {
         WpNamespace::WpAbilitiesV1
     }
+
+    fn language_param(&self, _: &dyn ApiUrlResolver) -> LanguageParam {
+        match self {
+            // Its `language` is the site's, and WordPress.com would answer with the one asked for.
+            Self::RunGetSiteInfo => LanguageParam::None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -46,9 +54,8 @@ mod tests {
     use super::*;
     use crate::{
         abilities::{AbilityGetSiteInfoField, AbilityGetSiteInfoParams},
-        request::endpoint::{
-            ApiUrlResolver,
-            tests::{fixture_wp_org_site_api_url_resolver, validate_wp_abilities_endpoint},
+        request::endpoint::tests::{
+            fixture_wp_org_site_api_url_resolver, validate_wp_abilities_endpoint,
         },
     };
     use rstest::*;

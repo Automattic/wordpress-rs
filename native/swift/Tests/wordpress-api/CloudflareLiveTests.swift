@@ -23,7 +23,8 @@ struct CloudflareLiveTests {
                 siteUrl: ParsedUrl.parse(input: base),
                 apiRoot: ParsedUrl.parse(input: base + apiRoot)
             ),
-            authenticationProvider: .none()
+            authenticationProvider: .none(),
+            languageProvider: TestLanguageProvider()
         )
     }
 

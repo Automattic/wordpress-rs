@@ -153,7 +153,7 @@ pub(super) fn delegate(executor: Arc<dyn RequestExecutor>) -> WpApiClientDelegat
         request_executor: executor,
         middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
         app_notifier: Arc::new(EmptyAppNotifier),
-        language_provider: None,
+        language_provider: Arc::new(WpLanguagePreference::server_default()),
     }
 }
 

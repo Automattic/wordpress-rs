@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::{request::endpoint::AsNamespace, wp_content_u64_id};
+use crate::{language::LanguageParam, request::endpoint::AsNamespace, wp_content_u64_id};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -142,14 +142,14 @@ impl AsNamespace for WpComNamespace {
         }
     }
 
-    fn locale_param_name(&self) -> Option<&'static str> {
+    fn language_param(&self, _: &dyn ApiUrlResolver) -> LanguageParam {
         match self {
             // `/oauth2` is served outside the REST frameworks that read a locale.
-            WpComNamespace::Oauth2 => None,
+            WpComNamespace::Oauth2 => LanguageParam::None,
             WpComNamespace::RestV1_1 | WpComNamespace::RestV1_2 | WpComNamespace::RestV1_3 => {
-                Some("locale")
+                LanguageParam::Code("locale")
             }
-            WpComNamespace::V2 => Some("_locale"),
+            WpComNamespace::V2 => LanguageParam::CodeOrUser,
         }
     }
 }

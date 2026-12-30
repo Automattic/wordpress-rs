@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A post that a page of the Following, site or feed stream, or of the saved list, can't read no longer fails the page. It's listed in the page's `unreadable_posts`, with its IDs and date when those can be read. A date that can't be read is kept as text in `ReaderUnreadablePost.unreadable_date`. A date in a page's `date_range` that can't be read is kept as text in `ReaderDateRange.unreadable_before` or `unreadable_after`.
 - A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
 - **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.
+- **BREAKING:** The self-hosted, WordPress.com and Jetpack clients need a `WpLanguageProvider`, so an app can't leave out the language by accident. The app gives all of them the same one, and each request sends what its endpoint reads.
+  - The provider returns a `WpLanguagePreference`: the app's `language`, or `nil` or `null` when WordPress.com doesn't have it, and `falls_back_to_user_language`, which is on by default. It replaces `WpComLanguageProvider`, which returned only a language.
+  - With the fallback on, a request that can't send the app's language asks for the one in the user's profile, with `_locale=user`. `/rest/v1.1`, `/rest/v1.2` and `/rest/v1.3` don't read that, so requests to them send nothing when the app has no language.
+  - Requests to self-hosted sites, which didn't ask for a language before, send `_locale=user` now. For a request signed in with an application password, WordPress's own text stays in the site's language.
+  - Requests to `/wp/v2` for a WordPress.com site send the app's language.
+  - `WpApiClientDelegate.language_provider` isn't optional, in Swift and Kotlin too.
+  - Rust: `WpApiRequestBuilder`, `WpComApiRequestBuilder` and `JetpackApiRequestBuilder` take a provider.
+  - Swift: the initializers of `WordPressAPI`, `WPComApiClient` and `JetpackConnectionClient` that take credentials also take a `languageProvider`, and so does `WordPressLoginClient.authenticateTemporarily`.
+  - Kotlin: `WpApiClient`, `WpComApiClient` and `JetpackApiClient` take a `languageProvider` right after `authProvider`.
+  - An app's own `ApiUrlResolver` has to implement `reads_language_codes`, which says whether the site reads a language's code in `_locale`.
 - A Reader post tag's `slug` is percent-decoded. The API sends a slug that isn't ASCII percent-encoded, as `%e5%86%99%e7%9c%9f` for `写真`.
 
 ## [0.14.0] - 2026-12-17

@@ -91,7 +91,8 @@ public final class WordPressLoginClient: @unchecked Sendable {
     public func authenticateTemporarily(
         username: String,
         password: String,
-        details: AutoDiscoveryAttemptSuccess
+        details: AutoDiscoveryAttemptSuccess,
+        languageProvider: WpLanguageProvider
     ) async throws -> WordPressAPI {
         let nonceRetrieval = WpRestNonceRetrieval(details: details, requestExecutor: requestExecutor)
         let nonce = try await nonceRetrieval.getNonce(username: username, password: password)
@@ -101,6 +102,7 @@ public final class WordPressLoginClient: @unchecked Sendable {
                 apiRoot: details.apiRootUrl
             ),
             authenticationProvider: .staticWithAuth(auth: .nonce(nonce: nonce)),
+            languageProvider: languageProvider,
             executor: requestExecutor,
             middlewarePipeline: middleware,
             appNotifier: nil

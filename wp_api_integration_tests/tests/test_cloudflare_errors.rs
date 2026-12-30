@@ -62,7 +62,7 @@ impl ReplayServer {
                 request_executor: Arc::new(ReqwestRequestExecutor::default()),
                 middleware_pipeline: Arc::new(WpApiMiddlewarePipeline { middlewares }),
                 app_notifier: Arc::new(EmptyAppNotifier),
-                language_provider: None,
+                language_provider: Arc::new(WpLanguagePreference::new(None)),
             },
         )
     }
@@ -457,6 +457,10 @@ impl ApiUrlResolver for FixedUrlResolver {
     fn route_path(&self, namespace: String, endpoint_path: String) -> String {
         format!("{namespace}/{endpoint_path}")
     }
+
+    fn reads_language_codes(&self) -> bool {
+        false
+    }
 }
 
 fn live_api_client(url: &str) -> WpApiClient {
@@ -467,7 +471,7 @@ fn live_api_client(url: &str) -> WpApiClient {
             request_executor: Arc::new(ReqwestRequestExecutor::default()),
             middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
             app_notifier: Arc::new(EmptyAppNotifier),
-            language_provider: None,
+            language_provider: Arc::new(WpLanguagePreference::new(None)),
         },
     )
 }
@@ -572,7 +576,7 @@ async fn live_zone_origin_failure(
             )),
             middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
             app_notifier: Arc::new(EmptyAppNotifier),
-            language_provider: None,
+            language_provider: Arc::new(WpLanguagePreference::new(None)),
         },
     );
     let error = client

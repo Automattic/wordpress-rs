@@ -8,6 +8,7 @@ pub use crate::{
     auth::{WpAuthentication, WpAuthenticationProvider},
     date::WpGmtDateTime,
     generate,
+    language::{WpLanguagePreference, WpLanguageProvider},
     login::login_client::WpLoginClient,
     middleware::WpApiMiddlewarePipeline,
     parsed_url::{ParseUrlError, ParsedUrl},

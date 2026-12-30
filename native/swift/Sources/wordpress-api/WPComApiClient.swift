@@ -33,6 +33,7 @@ public final class WPComApiClient: Sendable {
     public convenience init(
         urlSession: URLSession = .shared,
         authenticationProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: WpApiMiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil,
         notifyingDelegate: URLSessionTaskDelegate? = nil
@@ -42,7 +43,8 @@ public final class WPComApiClient: Sendable {
             authProvider: authenticationProvider,
             requestExecutor: WpRequestExecutor(urlSession: urlSession, notifyingDelegate: notifyingDelegate),
             middlewarePipeline: middlewarePipeline,
-            appNotifier: appNotifier ?? EmptyAppNotifier()
+            appNotifier: appNotifier ?? EmptyAppNotifier(),
+            languageProvider: languageProvider
         )
 
         self.init(delegate: delegate)
@@ -51,6 +53,7 @@ public final class WPComApiClient: Sendable {
     public convenience init(
         urlSession: URLSession = .shared,
         authentication: WpAuthentication,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: WpApiMiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil,
         notifyingDelegate: URLSessionTaskDelegate? = nil
@@ -58,6 +61,7 @@ public final class WPComApiClient: Sendable {
         self.init(
             urlSession: urlSession,
             authenticationProvider: .staticWithAuth(auth: authentication),
+            languageProvider: languageProvider,
             middlewarePipeline: middlewarePipeline,
             appNotifier: appNotifier,
             notifyingDelegate: notifyingDelegate

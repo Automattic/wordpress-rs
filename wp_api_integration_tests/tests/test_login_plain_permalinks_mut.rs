@@ -16,6 +16,7 @@ use wp_api::{
     EmptyAppNotifier,
     api_client::{WpApiClient, WpApiClientDelegate},
     auth::{WpAuthentication, WpAuthenticationProvider},
+    language::WpLanguagePreference,
     login::login_client::WpLoginClient,
     middleware::WpApiMiddlewarePipeline,
     request::endpoint::WpOrgSiteApiUrlResolver,
@@ -150,7 +151,7 @@ async fn discover_and_build_admin_client(executor: Arc<ReqwestRequestExecutor>) 
             request_executor: executor,
             middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
             app_notifier: Arc::new(EmptyAppNotifier),
-            language_provider: None,
+            language_provider: Arc::new(WpLanguagePreference::new(None)),
         },
     )
 }

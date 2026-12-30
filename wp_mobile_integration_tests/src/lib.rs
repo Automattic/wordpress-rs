@@ -46,7 +46,7 @@ fn api_client_delegate_with_credentials(username: &str, password: &str) -> WpApi
         request_executor: Arc::new(ReqwestRequestExecutor::default()),
         middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
         app_notifier: Arc::new(EmptyAppNotifier),
-        language_provider: None,
+        language_provider: Arc::new(WpLanguagePreference::new(None)),
     }
 }
 
@@ -124,7 +124,7 @@ pub fn create_test_context_with_site(
         request_executor: Arc::new(ReqwestRequestExecutor::default()),
         middleware_pipeline: Arc::new(WpApiMiddlewarePipeline::default()),
         app_notifier: Arc::new(EmptyAppNotifier),
-        language_provider: None,
+        language_provider: Arc::new(WpLanguagePreference::new(None)),
     };
 
     let cache = Arc::new(WpApiCache::new(None).expect("Failed to create in-memory cache"));

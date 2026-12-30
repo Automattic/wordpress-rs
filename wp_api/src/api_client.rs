@@ -2,6 +2,7 @@ use crate::{
     WpAppNotifier, api_client_generate_api_client, api_client_generate_endpoint_impl,
     api_client_generate_request_builder,
     auth::WpAuthenticationProvider,
+    language::WpLanguageProvider,
     middleware::WpApiMiddlewarePipeline,
     request::{
         RequestExecutor,
@@ -85,7 +86,6 @@ use crate::{
             },
         },
     },
-    wp_com::language::WpComLanguageProvider,
 };
 use std::sync::Arc;
 
@@ -142,9 +142,9 @@ impl WpApiRequestBuilder {
     pub fn new(
         api_url_resolver: Arc<dyn ApiUrlResolver>,
         auth_provider: Arc<WpAuthenticationProvider>,
+        language_provider: Arc<dyn WpLanguageProvider>,
     ) -> Self {
-        // No WordPress.org namespace reads a locale query parameter.
-        let language_provider: Option<Arc<dyn WpComLanguageProvider>> = None;
+        let language_provider = Some(language_provider);
         api_client_generate_request_builder!(
             api_url_resolver,
             auth_provider,
@@ -325,10 +325,9 @@ pub struct WpApiClientDelegate {
     pub request_executor: Arc<dyn RequestExecutor>,
     pub middleware_pipeline: Arc<WpApiMiddlewarePipeline>,
     pub app_notifier: Arc<dyn WpAppNotifier>,
-    /// Supplies the locale query parameter for namespaces that accept one. Namespaces
-    /// that don't, including every WordPress.org namespace, ignore this.
-    #[uniffi(default = None)]
-    pub language_provider: Option<Arc<dyn WpComLanguageProvider>>,
+    /// Supplies the language to ask for. The same provider works for a client of any site: each request
+    /// sends what its endpoint reads. See [`WpLanguagePreference`](crate::language::WpLanguagePreference).
+    pub language_provider: Arc<dyn WpLanguageProvider>,
 }
 
 pub trait IsWpApiClientDelegate {

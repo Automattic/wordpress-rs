@@ -10,6 +10,7 @@ extension JetpackConnectionClient {
         apiRootUrl: ParsedUrl,
         urlSession: URLSession,
         authentication: WpAuthentication,
+        languageProvider: WpLanguageProvider,
         middlewarePipeline: MiddlewarePipeline = .default,
         appNotifier: WpAppNotifier? = nil
     ) {
@@ -19,7 +20,8 @@ extension JetpackConnectionClient {
                 authProvider: .staticWithAuth(auth: authentication),
                 requestExecutor: WpRequestExecutor(urlSession: urlSession),
                 middlewarePipeline: middlewarePipeline,
-                appNotifier: appNotifier ?? EmptyAppNotifier()
+                appNotifier: appNotifier ?? EmptyAppNotifier(),
+                languageProvider: languageProvider
             )
         )
     }

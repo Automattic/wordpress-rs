@@ -13,12 +13,16 @@ import uniffi.wp_api.WpApiException
 import uniffi.wp_api.WpApiMiddlewarePipeline
 import uniffi.wp_api.WpAppNotifier
 import uniffi.wp_api.WpAuthenticationProvider
+import uniffi.wp_api.WpLanguageProvider
 import uniffi.wp_api.WpOrgSiteApiUrlResolver
 import java.net.URL
 
+// Trailing params are all optional config with defaults; the count is benign here.
+@Suppress("LongParameterList")
 class JetpackApiClient(
     apiUrlResolver: ApiUrlResolver,
     authProvider: WpAuthenticationProvider,
+    private val languageProvider: WpLanguageProvider,
     private val requestExecutor: RequestExecutor,
     private val appNotifier: WpAppNotifier = EmptyAppNotifier(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -27,6 +31,7 @@ class JetpackApiClient(
     constructor(
         wpOrgSiteApiRootUrl: URL,
         authProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         requestExecutor: RequestExecutor,
         appNotifier: WpAppNotifier = EmptyAppNotifier(),
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -34,6 +39,7 @@ class JetpackApiClient(
     ) : this(
         apiUrlResolver = WpOrgSiteApiUrlResolver(apiRootUrl = ParsedUrl.parse(wpOrgSiteApiRootUrl.toString())),
         authProvider,
+        languageProvider,
         requestExecutor,
         appNotifier,
         dispatcher,
@@ -44,11 +50,10 @@ class JetpackApiClient(
      * Convenience constructor that accepts a list of OkHttp interceptors.
      * Uses [WpRequestExecutor] internally with the provided interceptors.
      */
-    // Trailing params are all optional config with defaults; the count is benign here.
-    @Suppress("LongParameterList")
     constructor(
         wpOrgSiteApiRootUrl: URL,
         authProvider: WpAuthenticationProvider,
+        languageProvider: WpLanguageProvider,
         interceptors: List<Interceptor>,
         networkAvailabilityProvider: NetworkAvailabilityProvider,
         appNotifier: WpAppNotifier = EmptyAppNotifier(),
@@ -57,6 +62,7 @@ class JetpackApiClient(
     ) : this(
         wpOrgSiteApiRootUrl,
         authProvider,
+        languageProvider,
         requestExecutor = WpRequestExecutor(interceptors, networkAvailabilityProvider),
         appNotifier,
         dispatcher,
@@ -71,7 +77,8 @@ class JetpackApiClient(
                 authProvider,
                 requestExecutor = requestExecutor,
                 middlewarePipeline = WpApiMiddlewarePipeline(emptyList()),
-                appNotifier
+                appNotifier,
+                languageProvider
             )
         )
     }
