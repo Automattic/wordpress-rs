@@ -772,7 +772,7 @@ impl WPComLanguage {
             Self::Khmer => "ភាសាខ្មែរ",
             Self::Kannada => "ಕನ್ನಡ",
             Self::Korean => "한국어",
-            Self::CentralKurdish => "كوردی‎",
+            Self::CentralKurdish => "کوردیی ناوەندی",
             Self::Latin => "Latine",
             Self::Limburgish => "Limburgs",
             Self::Lao => "ພາສາລາວ",
