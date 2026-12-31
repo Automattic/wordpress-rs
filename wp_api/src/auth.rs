@@ -1,4 +1,4 @@
-use http::{HeaderMap, HeaderValue};
+use http::HeaderMap;
 use std::fmt::Debug;
 use std::sync::{Arc, RwLock};
 
@@ -7,7 +7,7 @@ use crate::login::url_discovery::AutoDiscoveryAttemptFailure;
 use crate::prelude::WpLoginClient;
 use crate::{
     login::{nonce::WpRestNonceRetrieval, url_discovery::AutoDiscoveryAttemptSuccess},
-    request::RequestExecutor,
+    request::{RequestExecutor, header_value_from_text},
 };
 
 // Has custom `Debug` trait implementation, which leaves out the credential
@@ -67,18 +67,18 @@ impl WpAuthentication {
             // its place, and `h2`, which the reqwest executor uses for HTTP/2, never adds it
             // to its header compression table.
             Self::AuthorizationHeader { token } => {
-                let mut value = HeaderValue::from_str(&format!("Basic {token}"))
+                let mut value = header_value_from_text(&format!("Basic {token}"))
                 .expect("It shouldn't be possible to build WpAuthentication::AuthorizationHeader with an invalid token");
                 value.set_sensitive(true);
                 headers.insert(http::header::AUTHORIZATION, value);
             }
             Self::Bearer { token } => {
-                let mut value = HeaderValue::from_str(&format!("Bearer {token}")).expect("It shouldn't be possible to build WpAuthentication::Bearer with an invalid token");
+                let mut value = header_value_from_text(&format!("Bearer {token}")).expect("It shouldn't be possible to build WpAuthentication::Bearer with an invalid token");
                 value.set_sensitive(true);
                 headers.insert(http::header::AUTHORIZATION, value);
             }
             Self::Nonce { nonce } => {
-                let mut value = HeaderValue::from_str(nonce).expect("It shouldn't be possible to build WpAuthentication::Nonce with an invalid nonce");
+                let mut value = header_value_from_text(nonce).expect("It shouldn't be possible to build WpAuthentication::Nonce with an invalid nonce");
                 value.set_sensitive(true);
                 headers.insert("X-WP-Nonce", value);
             }
@@ -428,6 +428,34 @@ mod tests {
         let value = headers.get(header).expect("the header was inserted");
 
         assert!(value.is_sensitive());
+    }
+
+    #[rstest]
+    #[case::bearer(
+        WpAuthentication::Bearer { token: "tökén".to_string() },
+        "Authorization",
+        "Bearer tökén"
+    )]
+    #[case::authorization_header(
+        WpAuthentication::AuthorizationHeader { token: "tökén".to_string() },
+        "Authorization",
+        "Basic tökén"
+    )]
+    #[case::nonce(
+        WpAuthentication::Nonce { nonce: "\u{FEFF}abc123def0".to_string() },
+        "X-WP-Nonce",
+        "\u{FEFF}abc123def0"
+    )]
+    fn credentials_that_arent_ascii_are_inserted_as_utf8(
+        #[case] authentication: WpAuthentication,
+        #[case] header: &str,
+        #[case] expected: &str,
+    ) {
+        let mut headers = HeaderMap::new();
+        authentication.insert_header(&mut headers);
+        let value = headers.get(header).expect("the header was inserted");
+
+        assert_eq!(value.as_bytes(), expected.as_bytes());
     }
 
     mod dynamic_refresh_retry_tests {

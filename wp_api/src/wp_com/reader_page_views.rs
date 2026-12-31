@@ -7,7 +7,10 @@
 
 use crate::{
     posts::PostId,
-    request::{RequestMethod, WpNetworkHeaderMap, WpNetworkRequest, endpoint::WpEndpointUrl},
+    request::{
+        RequestMethod, WpNetworkHeaderMap, WpNetworkRequest, endpoint::WpEndpointUrl,
+        header_value_from_text,
+    },
     wp_com::WpComSiteId,
 };
 use http::{
@@ -62,7 +65,7 @@ fn user_agent_header(user_agent: &str) -> Option<HeaderValue> {
     if user_agent.is_empty() || user_agent.to_ascii_lowercase().contains("wordpress") {
         return None;
     }
-    HeaderValue::from_str(user_agent).ok()
+    header_value_from_text(user_agent).ok()
 }
 
 impl ReaderPageView {
@@ -209,6 +212,7 @@ mod tests {
             USER_AGENT_OF_AN_APP,
             "Example/1.0 CFNetwork/3826.500.111 Darwin/27.2.0",
             "  wp-rs-example/1.0  ",
+            "Exämple/1.0",
         ] {
             assert!(
                 reader_page_view_user_agent_counts(user_agent),
