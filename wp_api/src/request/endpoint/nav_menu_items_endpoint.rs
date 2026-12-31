@@ -244,9 +244,9 @@ mod tests {
         }
     }
 
-    const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_EDIT_CONTEXT: &str = "_fields=title%2Cid%2Ctype_label%2Ctype%2Cstatus%2Cparent%2Cattr_title%2Cclasses%2Cdescription%2Cmenu_order%2Cobject%2Cobject_id%2Ctarget%2Curl%2Cxfn%2Cinvalid%2Cmenus";
+    const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_EDIT_CONTEXT: &str = "_fields=title%2Cid%2Ctype_label%2Ctype%2Cstatus%2Cparent%2Cattr_title%2Cclasses%2Cdescription%2Cmenu_order%2Cobject%2Cobject_id%2Ctarget%2Curl%2Cxfn%2Cinvalid%2Cmenus%2Cmeta";
     const ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_EDIT_CONTEXT: &[SparseNavMenuItemFieldWithEditContext;
-         17] = &[
+         18] = &[
         SparseNavMenuItemFieldWithEditContext::Title,
         SparseNavMenuItemFieldWithEditContext::Id,
         SparseNavMenuItemFieldWithEditContext::TypeLabel,
@@ -264,6 +264,7 @@ mod tests {
         SparseNavMenuItemFieldWithEditContext::Xfn,
         SparseNavMenuItemFieldWithEditContext::Invalid,
         SparseNavMenuItemFieldWithEditContext::Menus,
+        SparseNavMenuItemFieldWithEditContext::Meta,
     ];
 
     const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_EMBED_CONTEXT: &str = "_fields=title%2Cid%2Ctype_label%2Ctype%2Cstatus%2Cparent%2Cattr_title%2Cclasses%2Cdescription%2Cmenu_order%2Cobject%2Cobject_id%2Ctarget%2Curl%2Cxfn%2Cinvalid";
@@ -287,9 +288,9 @@ mod tests {
         SparseNavMenuItemFieldWithEmbedContext::Invalid,
     ];
 
-    const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_VIEW_CONTEXT: &str = "_fields=title%2Cid%2Ctype_label%2Ctype%2Cstatus%2Cparent%2Cattr_title%2Cclasses%2Cdescription%2Cmenu_order%2Cobject%2Cobject_id%2Ctarget%2Curl%2Cxfn%2Cinvalid%2Cmenus";
+    const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_VIEW_CONTEXT: &str = "_fields=title%2Cid%2Ctype_label%2Ctype%2Cstatus%2Cparent%2Cattr_title%2Cclasses%2Cdescription%2Cmenu_order%2Cobject%2Cobject_id%2Ctarget%2Curl%2Cxfn%2Cinvalid%2Cmenus%2Cmeta";
     const ALL_SPARSE_NAV_MENU_ITEM_FIELDS_WITH_VIEW_CONTEXT: &[SparseNavMenuItemFieldWithViewContext;
-         17] = &[
+         18] = &[
         SparseNavMenuItemFieldWithViewContext::Title,
         SparseNavMenuItemFieldWithViewContext::Id,
         SparseNavMenuItemFieldWithViewContext::TypeLabel,
@@ -307,6 +308,7 @@ mod tests {
         SparseNavMenuItemFieldWithViewContext::Xfn,
         SparseNavMenuItemFieldWithViewContext::Invalid,
         SparseNavMenuItemFieldWithViewContext::Menus,
+        SparseNavMenuItemFieldWithViewContext::Meta,
     ];
 
     #[fixture]
