@@ -530,8 +530,8 @@ impl Debug for DebugHeaderValue<'_> {
 /// Makes a header value from text that may not be ASCII, such as a token an app passes in or a
 /// header a site sends. The value holds the text as UTF-8.
 ///
-/// Use it in place of `HeaderValue::from_str`, which accepts only ASCII. A control character other
-/// than a tab is an error, as it is there.
+/// Use it in place of `HeaderValue::from_str`, which accepts only ASCII from `http` 1.6.0 on. A
+/// control character other than a tab is an error, as it is there.
 pub(crate) fn header_value_from_text(text: &str) -> Result<HeaderValue, InvalidHeaderValue> {
     HeaderValue::from_bytes(text.as_bytes())
 }
@@ -1883,7 +1883,8 @@ mod tests {
         );
     }
 
-    // The Kotlin executor turns off OkHttp's own checks and relies on the header map to reject these.
+    // The Kotlin executor turns off OkHttp's checks of header values, and relies on the header map
+    // to reject these.
     #[rstest]
     #[case::line_feed("a\nb")]
     #[case::carriage_return("a\rb")]
