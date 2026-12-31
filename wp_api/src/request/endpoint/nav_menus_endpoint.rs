@@ -232,6 +232,7 @@ mod tests {
         SparseNavMenuFieldWithEditContext::Slug,
         SparseNavMenuFieldWithEditContext::Locations,
         SparseNavMenuFieldWithEditContext::AutoAdd,
+        SparseNavMenuFieldWithEditContext::Meta,
     ];
 
     const ALL_SPARSE_NAV_MENU_FIELDS_WITH_EMBED_CONTEXT: &[SparseNavMenuFieldWithEmbedContext] = &[
@@ -247,14 +248,15 @@ mod tests {
         SparseNavMenuFieldWithViewContext::Slug,
         SparseNavMenuFieldWithViewContext::Locations,
         SparseNavMenuFieldWithViewContext::AutoAdd,
+        SparseNavMenuFieldWithViewContext::Meta,
     ];
 
     const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_FIELDS_WITH_EDIT_CONTEXT: &str =
-        "_fields=id%2Cdescription%2Cname%2Cslug%2Clocations%2Cauto_add";
+        "_fields=id%2Cdescription%2Cname%2Cslug%2Clocations%2Cauto_add%2Cmeta";
     const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_FIELDS_WITH_EMBED_CONTEXT: &str =
         "_fields=id%2Cname%2Cslug";
     const EXPECTED_QUERY_PAIRS_FOR_ALL_SPARSE_NAV_MENU_FIELDS_WITH_VIEW_CONTEXT: &str =
-        "_fields=id%2Cdescription%2Cname%2Cslug%2Clocations%2Cauto_add";
+        "_fields=id%2Cdescription%2Cname%2Cslug%2Clocations%2Cauto_add%2Cmeta";
 
     fn expected_query_pairs_for_nav_menu_list_params_with_all_fields() -> String {
         "page=2&per_page=2&search=foo&exclude=1%2C2&include=1%2C2&offset=2&order=asc&orderby=name&hide_empty=false&post=123&slug=primary%2Cfooter".to_string()
