@@ -4,12 +4,12 @@ use crate::{
     request::{
         NetworkRequestAccessor, RequestContext, RequestExecutor, RequestMethod,
         WpMultipartFormField, WpMultipartFormRequest, WpNetworkHeaderMap, WpNetworkRequest,
-        WpNetworkResponse, endpoint::WpEndpointUrl, user_agent,
+        WpNetworkResponse, endpoint::WpEndpointUrl, header_value_from_text, user_agent,
     },
 };
 use async_trait::async_trait;
 use h2::Error as Http2Error;
-use http::{HeaderMap, HeaderValue};
+use http::HeaderMap;
 use hyper::Error as HyperError;
 use reqwest::multipart::Part;
 use rustls::{CertificateError, Error as TlsError};
@@ -146,7 +146,7 @@ impl RequestExecutor for ReqwestRequestExecutor {
                     if let Some(mime_type) = &file.mime_type {
                         file_header_map.insert(
                             http::header::CONTENT_TYPE,
-                            HeaderValue::from_str(mime_type).unwrap(),
+                            header_value_from_text(mime_type).unwrap(),
                         );
                     }
                     let part = Part::file(file_path)

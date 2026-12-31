@@ -18,7 +18,7 @@ use endpoint::{
         ApplicationPasswordsRequestRetrieveCurrentWithEditContextResponse,
     },
 };
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, header::InvalidHeaderValue};
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -527,6 +527,14 @@ impl Debug for DebugHeaderValue<'_> {
     }
 }
 
+/// Makes a header value from text that may not be ASCII, such as a token an app passes in or a
+/// header a site sends. The value holds the text as UTF-8.
+///
+/// `HeaderValue::from_str` accepts only ASCII. Both reject control characters other than a tab.
+pub(crate) fn header_value_from_text(text: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+    HeaderValue::from_bytes(text.as_bytes())
+}
+
 impl WpNetworkHeaderMap {
     pub fn new(header_map: HeaderMap) -> Self {
         Self { inner: header_map }
@@ -556,7 +564,7 @@ impl WpNetworkHeaderMap {
             })
             .map(|header_value| {
                 if let Ok(header_name) = HeaderName::from_bytes(header_name.as_bytes()) {
-                    if let Ok(header_value) = HeaderValue::from_str(header_value) {
+                    if let Ok(header_value) = header_value_from_text(header_value) {
                         // Using [http::HeaderMap::append] is important here because `insert` will
                         // remove any existing values
                         Ok((header_name, header_value))
@@ -1857,6 +1865,36 @@ mod tests {
         );
         assert_header_map_values(&header_map, "Retry-After", vec!["120"]);
         assert_header_map_values(&header_map, "User-Agent", vec![]);
+    }
+
+    // The Swift and Kotlin executors build a response's headers this way, so a value it rejects
+    // fails the whole response.
+    #[test]
+    fn test_header_map_keeps_a_value_that_isnt_ascii() {
+        let file_name = r#"attachment; filename="café.jpg""#.to_string();
+        let header_map = WpNetworkHeaderMap::from_multi_map(
+            [("Content-Disposition".to_string(), vec![file_name.clone()])].into(),
+        )
+        .expect("a non-ASCII value is valid");
+        assert_eq!(
+            header_map.to_map().get("content-disposition"),
+            Some(&vec![file_name])
+        );
+    }
+
+    // The Kotlin executor turns off OkHttp's own checks and relies on this one.
+    #[rstest]
+    #[case::line_feed("a\nb")]
+    #[case::carriage_return("a\rb")]
+    #[case::nul("a\0b")]
+    fn test_header_map_rejects_a_control_character(#[case] value: &str) {
+        assert_eq!(
+            WpNetworkHeaderMap::from_map([("X-Test".to_string(), value.to_string())].into())
+                .expect_err("a control character isn't valid"),
+            WpNetworkHeaderMapError::InvalidHeaderValue {
+                header_value: value.to_string()
+            }
+        );
     }
 
     #[rstest]
