@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Internal:** `CODEOWNERS` requests reviews from the apps-infrastructure team instead of apps-infra-tooling.
 - **Internal:** Bumped the pinned stable Rust toolchain from `1.100.1` to `1.101.0`.
-- **Internal:** Updated `http` from `1.5.0` to `1.6.0`, whose `HeaderValue::from_str` accepts only ASCII. The library makes header values from UTF-8 bytes where the text can come from an app or a site, so a non-ASCII token, nonce, `User-Agent` or response header works as before.
+- **Internal:** Updated `http` from `1.5.0` to `1.6.0`, whose `HeaderValue::from_str` accepts only ASCII. A token, nonce, `User-Agent` or response header that isn't ASCII still works, because the library no longer uses `from_str` for them.
 - A post that a page of the Following, site or feed stream, or of the saved list, can't read no longer fails the page. It's listed in the page's `unreadable_posts`, with its IDs and date when those can be read. A date that can't be read is kept as text in `ReaderUnreadablePost.unreadable_date`. A date in a page's `date_range` that can't be read is kept as text in `ReaderDateRange.unreadable_before` or `unreadable_after`.
 - A Reader post's negative comment count, or its featured image's negative width or height, reads as `None`. WordPress.com has sent both.
 - **BREAKING:** `ReaderSavedPostsResponse.found` is a `u64` instead of an optional one, so Swift and Kotlin see a number that can't be `nil` or `null`. A page of the saved list without `posts` or `found` is an error.

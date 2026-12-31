@@ -530,7 +530,8 @@ impl Debug for DebugHeaderValue<'_> {
 /// Makes a header value from text that may not be ASCII, such as a token an app passes in or a
 /// header a site sends. The value holds the text as UTF-8.
 ///
-/// `HeaderValue::from_str` accepts only ASCII. Both reject control characters other than a tab.
+/// Use it in place of `HeaderValue::from_str`, which accepts only ASCII. A control character other
+/// than a tab is an error, as it is there.
 pub(crate) fn header_value_from_text(text: &str) -> Result<HeaderValue, InvalidHeaderValue> {
     HeaderValue::from_bytes(text.as_bytes())
 }
@@ -1867,8 +1868,8 @@ mod tests {
         assert_header_map_values(&header_map, "User-Agent", vec![]);
     }
 
-    // The Swift and Kotlin executors build a response's headers this way, so a value it rejects
-    // fails the whole response.
+    // The executors build a response's headers with `from_map` in Swift and `from_multi_map` in
+    // Kotlin. A value that's rejected there fails the whole response.
     #[test]
     fn test_header_map_keeps_a_value_that_isnt_ascii() {
         let file_name = r#"attachment; filename="café.jpg""#.to_string();
@@ -1882,7 +1883,7 @@ mod tests {
         );
     }
 
-    // The Kotlin executor turns off OkHttp's own checks and relies on this one.
+    // The Kotlin executor turns off OkHttp's own checks and relies on the header map to reject these.
     #[rstest]
     #[case::line_feed("a\nb")]
     #[case::carriage_return("a\rb")]
